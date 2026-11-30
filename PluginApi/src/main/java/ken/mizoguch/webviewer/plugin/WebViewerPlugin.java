@@ -19,33 +19,110 @@ import javafx.stage.Stage;
 public interface WebViewerPlugin {
 
     // webviewer -> plugin
+    /**
+     * Initializes this plug-in with its host WebViewer.
+     * Invoked on the JavaFX Application Thread.
+     *
+     * @param webViewer host WebViewer instance
+     */
     void initialize(WebViewerPlugin webViewer);
 
+    /**
+     * Returns the JavaScript property name under {@code window} where {@link #jsApi()} is bound.
+     * May be invoked before {@link #initialize(WebViewerPlugin)} to check for duplicate names.
+     *
+     * @return member name, or {@code null}/empty if no JavaScript object is exposed
+     */
     String functionName();
 
+    /**
+     * Notifies this plug-in of the WebEngine load worker state for trusted pages.
+     * Invoked on the JavaFX Application Thread.
+     *
+     * @param state current load worker state (never {@code SUCCEEDED} for untrusted origins)
+     */
     void state(Worker.State state);
 
+    /**
+     * Releases resources held by this plug-in.
+     * May be invoked either on the JavaFX Application Thread during normal window shutdown
+     * or on a JVM shutdown hook thread during non-UI fallback cleanup.
+     */
     void close();
 
+    /**
+     * Returns the facade object bound onto {@code window.<functionName>} in WebView JavaScript.
+     * Built-in plug-ins override this to expose only intended script API methods while hiding host
+     * lifecycle and internal accessors.
+     *
+     * @return object exposed to WebView JavaScript
+     */
+    default Object jsApi() {
+        return this;
+    }
+
     // plugin -> webviewer
+    /**
+     * Returns the primary JavaFX stage hosting the WebView.
+     *
+     * @return host stage, or {@code null} when detached
+     */
     Stage stage();
 
+    /**
+     * Returns the window icon list shared by the host stage.
+     *
+     * @return icon list, or {@code null} when detached
+     */
     List<Image> icons();
 
+    /**
+     * Returns the JavaFX {@link WebEngine} for the host WebView.
+     *
+     * @return host web engine, or {@code null} when detached
+     */
     WebEngine webEngine();
 
+    /**
+     * Returns the root web directory trusted for script bridge injection.
+     *
+     * @return web root directory path, or {@code null} when detached
+     */
     Path webPath();
 
     // console
+    /**
+     * Writes an exception stack trace to the host console log.
+     *
+     * @param name logger/source name
+     * @param throwable exception to log
+     */
     void writeStackTrace(String name, Throwable throwable);
 
+    /**
+     * Writes a log message to the host console log.
+     *
+     * @param name logger/source name
+     * @param msg message text
+     * @param err {@code true} to log as an error/warning
+     */
     void write(String name, String msg, boolean err);
 
     // localization
+    /**
+     * Returns the active display locale configured for the host application.
+     *
+     * @return active locale ({@link Locale#JAPANESE} or {@link Locale#ENGLISH})
+     */
     default Locale locale() {
         String prop = System.getProperty("decotofu.language");
         if (prop != null) {
-            return "ja".equalsIgnoreCase(prop.trim()) ? Locale.JAPANESE : Locale.ENGLISH;
+            String norm = prop.trim().toLowerCase(Locale.ROOT);
+            if ("ja".equals(norm) || "japanese".equals(norm)
+                    || norm.startsWith("ja-") || norm.startsWith("ja_")) {
+                return Locale.JAPANESE;
+            }
+            return Locale.ENGLISH;
         }
         Locale display = Locale.getDefault(Locale.Category.DISPLAY);
         if ((display != null) && "ja".equalsIgnoreCase(display.getLanguage())) {
@@ -54,6 +131,12 @@ public interface WebViewerPlugin {
         return Locale.ENGLISH;
     }
 
+    /**
+     * Called when the application display language changes at runtime.
+     * Invoked on the JavaFX Application Thread.
+     *
+     * @param locale newly selected display locale
+     */
     default void onLanguageChanged(Locale locale) {
     }
 }
