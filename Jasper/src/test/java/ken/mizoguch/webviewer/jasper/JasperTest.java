@@ -1,17 +1,26 @@
 package ken.mizoguch.webviewer.jasper;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.google.gson.JsonSyntaxException;
 import java.io.IOException;
 import java.io.ObjectOutputStream;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import javafx.concurrent.Worker;
 import javafx.scene.image.Image;
 import javafx.scene.web.WebEngine;
 import javafx.stage.Stage;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
+import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import net.sf.jasperreports.engine.JRException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,6 +29,7 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -174,6 +184,76 @@ public class JasperTest {
         jasper_.clearData();
         // method should not throw regardless of whether a default printer exists
         jasper_.getDefaultPrintService();
+    }
+
+    @Test
+    public void renderPageNestedParametersStatusAndJsApiWork() throws Exception {
+        assertNull(jasper_.pageCount());
+        assertNotNull(jasper_.lastError());
+
+        String jrxml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                + "<jasperReport name=\"render\" pageWidth=\"300\" pageHeight=\"200\" "
+                + "columnWidth=\"260\" leftMargin=\"20\" rightMargin=\"20\" topMargin=\"20\" bottomMargin=\"20\">\n"
+                + "  <parameter name=\"meta\" class=\"java.util.Map\"/>\n"
+                + "  <field name=\"item\" class=\"java.lang.String\"/>\n"
+                + "  <title height=\"30\"><element kind=\"textField\" x=\"0\" y=\"0\" width=\"240\" height=\"20\">"
+                + "<expression><![CDATA[$P{meta}.get(\"label\")]]></expression></element></title>\n"
+                + "  <detail><band height=\"20\"><element kind=\"textField\" x=\"0\" y=\"0\" width=\"240\" height=\"20\">"
+                + "<expression><![CDATA[$F{item}]]></expression></element></band></detail>\n"
+                + "</jasperReport>\n";
+        Files.writeString(tempDir.resolve("render.jrxml"), jrxml);
+        jasper_.jrxml("render.jrxml");
+        assertTrue(jasper_.hasReport());
+
+        jasper_.setParameters("{\"meta\":{\"label\":\"Nested\",\"tags\":[\"a\",\"b\"]}}");
+        jasper_.setCsvDataWithHeader("item\nRow1\n", true);
+
+        Integer pages = jasper_.pageCount();
+        assertEquals(1, pages);
+
+        String base64 = jasper_.renderPageBase64(0, 1.0d);
+        assertNotNull(base64);
+        byte[] decoded = Base64.getDecoder().decode(base64);
+        assertTrue(decoded.length > 8);
+        assertEquals((byte) 0x89, decoded[0]);
+        assertEquals((byte) 'P', decoded[1]);
+
+        String dataUrl = jasper_.renderPageDataUrl(0, 1.0d);
+        assertNotNull(dataUrl);
+        assertTrue(dataUrl.startsWith("data:image/png;base64,"));
+
+        assertNull(jasper_.renderPageBase64(-1, 1.0d));
+        assertNull(jasper_.renderPageBase64(5, 1.0d));
+        assertNull(jasper_.renderPageBase64(0, 0.0d));
+        assertNull(jasper_.renderPageBase64(0, Double.NaN));
+        assertNull(jasper_.renderPageBase64(0, 5.0d));
+        assertNotNull(jasper_.lastError());
+
+        JsonObject status = JsonParser.parseString(jasper_.status()).getAsJsonObject();
+        assertTrue(status.get("reportLoaded").getAsBoolean());
+        assertEquals(1, status.get("parameterCount").getAsInt());
+        assertTrue(status.get("hasData").getAsBoolean());
+        assertEquals("csv", status.get("dataKind").getAsString());
+
+        PluginI18n.Bundle bundle = PluginI18n.bundle(Jasper.class);
+        assertEquals(bundle.englishKeys(), bundle.japaneseKeys());
+
+        Object api = jasper_.jsApi();
+        assertNotNull(api);
+        Set<String> exposed = Arrays.stream(api.getClass().getMethods())
+                .filter(m -> m.getDeclaringClass() != Object.class && Modifier.isPublic(m.getModifiers()))
+                .map(Method::getName)
+                .collect(Collectors.toSet());
+        assertTrue(exposed.contains("pageCount"));
+        assertTrue(exposed.contains("renderPageBase64"));
+        assertTrue(exposed.contains("renderPageDataUrl"));
+        assertTrue(exposed.contains("status"));
+        assertTrue(exposed.contains("lastError"));
+        assertTrue(exposed.contains("close"));
+        for (String hidden : List.of("initialize", "functionName", "state", "onLanguageChanged",
+                "onThemeChanged", "jsApi")) {
+            assertFalse(exposed.contains(hidden), "Hidden method exposed: " + hidden);
+        }
     }
 
     private static final class Recorder implements WebViewerPlugin {

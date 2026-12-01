@@ -1,25 +1,32 @@
 package ken.mizoguch.webviewer.onlineart;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 import javafx.application.Platform;
 import javafx.concurrent.Worker;
 import javafx.scene.image.Image;
 import javafx.scene.web.WebEngine;
 import javafx.stage.Stage;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
+import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -531,5 +538,66 @@ public class OnlineArtTest {
         assertEquals(Boolean.FALSE, callFx(() -> onlineArt_.setRelayAll("{bad")));
         assertEquals(Boolean.FALSE, callFx(() -> onlineArt_.setRegisterAll("{bad")));
         assertEquals(2, recorder_.traces().size());
+    }
+
+    public static final class ForeignPort {
+
+        private final InputStream in_ = new ByteArrayInputStream(new byte[]{1, 2});
+        private final OutputStream out_ = new ByteArrayOutputStream();
+
+        public InputStream getInputStream() {
+            return in_;
+        }
+
+        public OutputStream getOutputStream() {
+            return out_;
+        }
+    }
+
+    @Test
+    @DisplayName("cross-classloader setSerialPortObject, self-contained port list/close, status, lastError, and jsApi work")
+    void foreignSerialPortStatusLastErrorAndJsApiWork() throws Exception {
+        assertTrue(JsonParser.parseString(onlineArt_.getPortNames()).isJsonArray());
+        assertFalse(onlineArt_.openSerial("", 9600));
+        assertNotNull(onlineArt_.lastError());
+
+        ForeignPort foreign = new ForeignPort();
+        assertEquals(Boolean.TRUE, onlineArt_.setSerialPortObject(foreign));
+        assertTrue(onlineArt_.isSerialPortSet());
+
+        assertEquals(Boolean.TRUE, onlineArt_.setSerialPortObject(null));
+        assertFalse(onlineArt_.isSerialPortSet());
+
+        assertEquals(Boolean.FALSE, onlineArt_.setSerialPortObject("not a port"));
+        assertEquals(Boolean.FALSE, callFx(() -> onlineArt_.linkStart(-1, 1)));
+        assertNotNull(onlineArt_.lastError());
+
+        JsonObject status = JsonParser.parseString(onlineArt_.status()).getAsJsonObject();
+        assertFalse(status.get("linkRunning").getAsBoolean());
+        assertFalse(status.get("serialPortSet").getAsBoolean());
+        assertEquals(onlineArt_.lastError(), status.get("lastError").getAsString());
+
+        PluginI18n.Bundle bundle = PluginI18n.bundle(OnlineArt.class);
+        assertEquals(bundle.englishKeys(), bundle.japaneseKeys());
+
+        Object api = onlineArt_.jsApi();
+        assertNotNull(api);
+        Set<String> exposed = Arrays.stream(api.getClass().getMethods())
+                .filter(m -> m.getDeclaringClass() != Object.class && Modifier.isPublic(m.getModifiers()))
+                .map(Method::getName)
+                .collect(Collectors.toSet());
+        assertTrue(exposed.contains("setSerialPort"));
+        assertTrue(exposed.contains("openSerial"));
+        assertTrue(exposed.contains("closeSerial"));
+        assertTrue(exposed.contains("getPortNames"));
+        assertTrue(exposed.contains("status"));
+        assertTrue(exposed.contains("lastError"));
+        assertTrue(exposed.contains("close"));
+        for (String hidden : List.of("addOnlineArtListener", "removeOnlineArtListener", "receiveRequestOnlineArt",
+                "receiveResponseOnlineArt", "sendRequestOnlineArt", "sendResponseOnlineArt", "sendRetryOnlineArt",
+                "awaitTermination", "initialize", "functionName", "state", "onLanguageChanged", "onThemeChanged",
+                "jsApi", "start", "cancel", "restart", "reset", "isRunning", "stateProperty")) {
+            assertFalse(exposed.contains(hidden), "Hidden method exposed: " + hidden);
+        }
     }
 }

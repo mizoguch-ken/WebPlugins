@@ -1,16 +1,27 @@
 package ken.mizoguch.webviewer.serial;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.stream.Collectors;
+import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -152,6 +163,48 @@ class SerialTest {
             serial.dataAvailable(null);
             assertTrue(serial.setCharset("UTF-8"));
             assertEquals("hello", serial.readString(5));
+        } finally {
+            serial.close();
+        }
+    }
+
+    @Test
+    void portDetailsStatusLastErrorAndJsApiWork() {
+        Serial serial = new Serial();
+        try {
+            JsonArray details = JsonParser.parseString(serial.getPortDetails()).getAsJsonArray();
+            for (var el : details) {
+                JsonObject obj = el.getAsJsonObject();
+                assertTrue(obj.has("name"));
+                assertTrue(obj.has("isCurrentlyOwned"));
+            }
+
+            assertFalse(serial.setNewLineCharacter(""));
+            assertNotNull(serial.lastError());
+
+            JsonObject status = JsonParser.parseString(serial.status()).getAsJsonObject();
+            assertFalse(status.get("opened").getAsBoolean());
+            assertEquals("UTF-8", status.get("charset").getAsString());
+            assertEquals(serial.lastError(), status.get("lastError").getAsString());
+
+            PluginI18n.Bundle bundle = PluginI18n.bundle(Serial.class);
+            assertEquals(bundle.englishKeys(), bundle.japaneseKeys());
+
+            Object api = serial.jsApi();
+            assertNotNull(api);
+            Set<String> exposed = Arrays.stream(api.getClass().getMethods())
+                    .filter(m -> m.getDeclaringClass() != Object.class && Modifier.isPublic(m.getModifiers()))
+                    .map(Method::getName)
+                    .collect(Collectors.toSet());
+            assertTrue(exposed.contains("open"));
+            assertTrue(exposed.contains("close"));
+            assertTrue(exposed.contains("getPortDetails"));
+            assertTrue(exposed.contains("status"));
+            assertTrue(exposed.contains("lastError"));
+            for (String hidden : List.of("serialEvent", "setState", "initialize", "functionName", "state",
+                    "onLanguageChanged", "onThemeChanged", "jsApi")) {
+                assertFalse(exposed.contains(hidden), "Hidden method exposed: " + hidden);
+            }
         } finally {
             serial.close();
         }

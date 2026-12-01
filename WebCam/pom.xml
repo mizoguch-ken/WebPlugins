@@ -17,7 +17,7 @@
         <mainClass>ken.mizoguch.webviewer.webcam.WebCam</mainClass>
         <shade.skip>false</shade.skip>
         <!-- the images of the camera are shown in the page with the swing bridge -->
-        <javafx.modules>javafx.base,javafx.graphics,javafx.web,javafx.swing</javafx.modules>
+        <javafx.modules>javafx.base,javafx.controls,javafx.graphics,javafx.web,javafx.swing</javafx.modules>
         <!-- only the natives of one platform are shaded in the jar of the plug-in : the jar of
         an other platform is built with -Djavacpp.platform=[platform], as linux-x86_64 -->
         <javacpp.platform>windows-x86_64</javacpp.platform>

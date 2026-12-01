@@ -122,7 +122,9 @@ public interface WebViewerPlugin {
                     || norm.startsWith("ja-") || norm.startsWith("ja_")) {
                 return Locale.JAPANESE;
             }
-            return Locale.ENGLISH;
+            if (!norm.isEmpty() && !"auto".equals(norm)) {
+                return Locale.ENGLISH;
+            }
         }
         Locale display = Locale.getDefault(Locale.Category.DISPLAY);
         if ((display != null) && "ja".equalsIgnoreCase(display.getLanguage())) {
@@ -138,5 +140,38 @@ public interface WebViewerPlugin {
      * @param locale newly selected display locale
      */
     default void onLanguageChanged(Locale locale) {
+    }
+
+    // theme
+    /**
+     * Returns the active visual theme id configured for the host application.
+     *
+     * @return {@code "dark"} or {@code "light"}
+     */
+    default String theme() {
+        String prop = System.getProperty("decotofu.theme");
+        if ((prop != null) && "dark".equalsIgnoreCase(prop.trim())) {
+            return "dark";
+        }
+        return "light";
+    }
+
+    /**
+     * Returns the external URL of the host application's active JavaFX theme stylesheet,
+     * if available.
+     *
+     * @return stylesheet external URL, or {@code null} when unavailable
+     */
+    default String themeStylesheetUrl() {
+        return null;
+    }
+
+    /**
+     * Called when the application visual theme changes at runtime.
+     * Invoked on the JavaFX Application Thread.
+     *
+     * @param theme newly selected theme id ({@code "light"} or {@code "dark"})
+     */
+    default void onThemeChanged(String theme) {
     }
 }

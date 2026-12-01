@@ -148,4 +148,42 @@ public class HostRef {
         WebViewerPlugin viewer = webViewer_;
         return (viewer != null) ? PluginI18n.resolveLocale(viewer) : PluginI18n.resolveLocale();
     }
+
+    /**
+     * the visual theme of the WebViewer
+     *
+     * @return the resolved theme id ({@code "light"} or {@code "dark"})
+     */
+    public String theme() {
+        WebViewerPlugin viewer = webViewer_;
+        return PluginTheme.resolve(viewer);
+    }
+
+    /**
+     * external stylesheet URL of the active host theme, or {@code null}
+     *
+     * @return stylesheet URL or {@code null}
+     */
+    public String themeStylesheetUrl() {
+        WebViewerPlugin viewer = webViewer_;
+        return (viewer != null) ? viewer.themeStylesheetUrl() : null;
+    }
+
+    /**
+     * notifies shared kit dialogs of a host display language change
+     *
+     * @param locale newly selected display locale
+     */
+    public void onLanguageChanged(Locale locale) {
+        LicenseDialog.refreshOpenDialogsLocale();
+    }
+
+    /**
+     * notifies shared kit dialogs of a host visual theme change
+     *
+     * @param theme newly selected theme id
+     */
+    public void onThemeChanged(String theme) {
+        LicenseDialog.applyThemeToOpenDialogs(theme);
+    }
 }

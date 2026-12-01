@@ -5,7 +5,7 @@
         <title>DevTools</title>
         <link rel="stylesheet" href="devtools.css">
     </head>
-    <body>
+    <body class="theme-dark">
         <div id="bar">
             <div id="tabs">
                 <button class="tab on" id="tab-console" data-i18n="tab.console">Console</button>
@@ -15,7 +15,11 @@
                 <button class="tab" id="tab-storage" data-i18n="tab.storage">Storage</button>
                 <button class="tab" id="tab-about" data-i18n="tab.about">About</button>
             </div>
-            <div id="state">...</div>
+            <div id="bar-right">
+                <div id="metrics"></div>
+                <div id="state">...</div>
+                <button id="themeToggle" data-i18n="btn.theme">Theme</button>
+            </div>
         </div>
 
         <div class="panel" id="panel-console">
@@ -28,9 +32,11 @@
                     <option value="warn">warn</option>
                     <option value="error">error</option>
                 </select>
-                <label><input type="checkbox" id="stamp"> <span data-i18n="console.time">time</span></label>
+                <label class="chk"><input type="checkbox" id="stamp"> <span data-i18n="console.time">time</span></label>
                 <button id="clear" data-i18n="btn.clear">Clear</button>
+                <button id="copyLog" data-i18n="btn.copy">Copy</button>
                 <button id="save" data-i18n="btn.save">Save</button>
+                <button id="exportLog" data-i18n="btn.export">Export...</button>
                 <span id="saved"></span>
             </div>
             <div class="list" id="log"></div>
@@ -48,8 +54,9 @@
                 <button id="find" data-i18n="btn.find">Find</button>
             </div>
             <div id="crumbs"></div>
-            <div id="split">
+            <div class="split" id="el-split">
                 <div class="list" id="tree"></div>
+                <div class="splitter" id="el-splitter"></div>
                 <div class="list" id="props"></div>
             </div>
         </div>
@@ -61,8 +68,9 @@
                 <input type="text" id="srcWord" class="grow" placeholder="a word of the sources" data-i18n-placeholder="ph.srcWord">
                 <button id="srcFind" data-i18n="btn.find">Find</button>
             </div>
-            <div id="split">
+            <div class="split" id="src-split">
                 <div class="list" id="srclist"></div>
+                <div class="splitter" id="src-splitter"></div>
                 <textarea id="srccode" spellcheck="false"></textarea>
             </div>
             <div class="tools">
@@ -87,10 +95,12 @@
                     <option value="media" data-i18n="net.kind.media">media of the page</option>
                     <option value="file" data-i18n="net.kind.file">files of the engine</option>
                 </select>
-                <label><input type="checkbox" id="netBad"> <span data-i18n="net.errorsOnly">errors only</span></label>
+                <label class="chk"><input type="checkbox" id="netBad"> <span data-i18n="net.errorsOnly">errors only</span></label>
                 <button id="netFiles" data-i18n="btn.netFiles">Files of the page</button>
                 <button id="netClear" data-i18n="btn.clear">Clear</button>
+                <button id="netCopy" data-i18n="btn.copy">Copy</button>
                 <button id="netSave" data-i18n="btn.save">Save</button>
+                <button id="netExport" data-i18n="btn.export">Export...</button>
             </div>
             <div class="list" id="netlist">
                 <table class="grid">

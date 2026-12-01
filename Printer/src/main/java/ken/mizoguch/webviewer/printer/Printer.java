@@ -16,6 +16,7 @@ import java.util.Locale;
 import java.util.Set;
 import javafx.application.Platform;
 import javafx.concurrent.Worker.State;
+import javafx.geometry.Bounds;
 import javafx.print.JobSettings;
 import javafx.print.PageLayout;
 import javafx.print.PageOrientation;
@@ -32,6 +33,7 @@ import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.text.Font;
 import javafx.scene.text.Text;
+import javafx.scene.transform.Scale;
 import javafx.scene.web.WebEngine;
 import javafx.scene.web.WebView;
 import javafx.stage.Stage;
@@ -76,6 +78,7 @@ public class Printer extends PluginSupport {
     private static final String IMAGE = "image";
     private static final String DIALOG = "dialog";
     private static final String WEB_PAGE = "webpage";
+    private static final String WEB_PAGE_DIALOG = "webpageDialog";
     private static final String PAGE_SETUP = "pageSetup";
     private static final int TEXT_FILE_MAX_BYTES = 4 * 1024 * 1024;
 
@@ -122,8 +125,10 @@ public class Printer extends PluginSupport {
     private Integer copies_;
     private PageRange range_;
     private String jobName_;
+    private String fontFamily_;
     private double fontSize_;
     private int lineWidth_;
+    private boolean fitToPage_;
 
     /**
      * the margins the page gave, in points : the left one, the right one, the top one and the
@@ -135,6 +140,8 @@ public class Printer extends PluginSupport {
     private volatile boolean working_;
     private volatile String work_;
     private volatile String result_;
+    private volatile String lastError_;
+    private final JsApi jsApi_ = new JsApi();
 
     /**
      * the job which runs : the thread of the page writes it, the page stops it
@@ -149,13 +156,51 @@ public class Printer extends PluginSupport {
         jobName_ = FUNCTION_NAME;
         fontSize_ = FONT_SIZE;
         lineWidth_ = PrintPages.LINE_CHARACTERS;
+        fitToPage_ = false;
     }
 
     /**
      * show the licenses of the libraries the plug-in ships with
      */
     public void licenses() {
-        new Licenses().show();
+        new Licenses().show(this);
+    }
+
+    /**
+     * return the last error message emitted by the plug-in, or null when none
+     *
+     * @return last error message or null
+     */
+    public String lastError() {
+        return lastError_;
+    }
+
+    /**
+     * return a compact JSON status snapshot combining current state, lastError, and print settings
+     *
+     * @return JSON status object
+     */
+    public String status() {
+        JsonObject status = new JsonObject();
+        javafx.print.Printer printer = chosenPrinter();
+        String work = work_;
+
+        status.addProperty("working", working_);
+        status.addProperty("work", (working_ && (work != null)) ? work : "idle");
+        status.addProperty("printer", (printer == null) ? null : printer.getName());
+        status.addProperty("paper", paper());
+        status.addProperty("orientation", orientation());
+        status.addProperty("sides", sides());
+        status.addProperty("color", color());
+        status.addProperty("copies", copies());
+        status.addProperty("pageRange", (range_ == null) ? null : rangeText());
+        status.addProperty("jobName", jobName_);
+        status.addProperty("fontFamily", fontFamily_);
+        status.addProperty("fontSize", fontSize_);
+        status.addProperty("lineWidth", lineWidth_);
+        status.addProperty("fitToPage", fitToPage_);
+        status.addProperty("lastError", lastError_);
+        return gson_.toJson(status);
     }
 
     /**
@@ -204,7 +249,7 @@ public class Printer extends PluginSupport {
         javafx.print.Printer printer = Printers.named(name);
 
         if (printer == null) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.name.incorrect", name), true);
+            logError(I18N.get(this, "printer.name.incorrect", name));
             return false;
         }
         printerName_ = printer.getName();
@@ -223,7 +268,7 @@ public class Printer extends PluginSupport {
         javafx.print.Printer printer = chosenPrinter();
 
         if (printer == null) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.notFound"), true);
+            logError(I18N.get(this, "printer.notFound"));
             return gson_.toJson(names);
         }
         for (Paper paper : Printers.papers(printer)) {
@@ -260,7 +305,7 @@ public class Printer extends PluginSupport {
         javafx.print.Printer printer = chosenPrinter();
 
         if (printer == null) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.notFound"), true);
+            logError(I18N.get(this, "printer.notFound"));
             return false;
         }
         if (name == null) {
@@ -270,7 +315,7 @@ public class Printer extends PluginSupport {
         Paper paper = Printers.paper(printer, name);
 
         if (paper == null) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.paper.incorrect", name), true);
+            logError(I18N.get(this, "printer.paper.incorrect", name));
             return false;
         }
         paperName_ = paper.getName();
@@ -307,7 +352,7 @@ public class Printer extends PluginSupport {
         PageOrientation read = orientationOf(name);
 
         if (read == null) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.orientation.incorrect", name), true);
+            logError(I18N.get(this, "printer.orientation.incorrect", name));
             return false;
         }
         orientation_ = read;
@@ -344,13 +389,13 @@ public class Printer extends PluginSupport {
         PrintSides read = sidesOf(name);
 
         if (read == null) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.sides.incorrect", name), true);
+            logError(I18N.get(this, "printer.sides.incorrect", name));
             return false;
         }
         Set<PrintSides> supported = availableSides();
 
         if ((supported != null) && !supported.contains(read)) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.sides.unsupported", name), true);
+            logError(I18N.get(this, "printer.sides.unsupported", name));
             return false;
         }
         sides_ = read;
@@ -386,7 +431,7 @@ public class Printer extends PluginSupport {
         Set<PrintColor> supported = availableColors();
 
         if ((supported != null) && !supported.contains(read)) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.color.unsupported", color), true);
+            logError(I18N.get(this, "printer.color.unsupported", color));
             return false;
         }
         color_ = read;
@@ -470,7 +515,7 @@ public class Printer extends PluginSupport {
             max = COPIES_MAX;
         }
         if ((value < 1) || (value > max)) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.copies.incorrect", value), true);
+            logError(I18N.get(this, "printer.copies.incorrect", value));
             return false;
         }
         copies_ = Integer.valueOf(value);
@@ -518,7 +563,7 @@ public class Printer extends PluginSupport {
 
         for (double margin : millimeters) {
             if (!Double.isFinite(margin) || (margin < 0d) || (margin > MARGIN_MM_MAX)) {
-                write(FUNCTION_NAME, I18N.get(this, "printer.margin.incorrect", margin), true);
+                logError(I18N.get(this, "printer.margin.incorrect", margin));
                 return false;
             }
         }
@@ -549,13 +594,13 @@ public class Printer extends PluginSupport {
             return true;
         }
         if ((first.intValue() < 1) || (last.intValue() < first.intValue())) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.pageRange.incorrect", first, last), true);
+            logError(I18N.get(this, "printer.pageRange.incorrect", first, last));
             return false;
         }
         PrinterAttributes attributes = attributes();
 
         if ((attributes != null) && !attributes.supportsPageRanges()) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.pageRange.unsupported"), true);
+            logError(I18N.get(this, "printer.pageRange.unsupported"));
             return false;
         }
         range_ = new PageRange(first.intValue(), last.intValue());
@@ -582,10 +627,37 @@ public class Printer extends PluginSupport {
         }
         String trimmed = name.trim();
         if (trimmed.isEmpty()) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.jobName.incorrect"), true);
+            logError(I18N.get(this, "printer.jobName.incorrect"));
             return false;
         }
         jobName_ = trimmed;
+        return true;
+    }
+
+    /**
+     *
+     * @return configured font family for text printing, or null for default
+     */
+    public String fontFamily() {
+        return fontFamily_;
+    }
+
+    /**
+     *
+     * @param family font family name (null resets to default)
+     * @return true when valid, false when empty/blank
+     */
+    public Boolean setFontFamily(String family) {
+        if (family == null) {
+            fontFamily_ = null;
+            return true;
+        }
+        String trimmed = family.trim();
+        if (trimmed.isEmpty()) {
+            logError(I18N.get(this, "printer.fontFamily.incorrect", family));
+            return false;
+        }
+        fontFamily_ = trimmed;
         return true;
     }
 
@@ -609,7 +681,7 @@ public class Printer extends PluginSupport {
         }
         double value = points.doubleValue();
         if (!Double.isFinite(value) || (value <= 0d) || (value > FONT_SIZE_MAX)) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.fontSize.incorrect", points), true);
+            logError(I18N.get(this, "printer.fontSize.incorrect", points));
             return false;
         }
         fontSize_ = value;
@@ -636,10 +708,28 @@ public class Printer extends PluginSupport {
         }
         int value = chars.intValue();
         if ((value <= 0) || (value > LINE_WIDTH_MAX)) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.lineWidth.incorrect", chars), true);
+            logError(I18N.get(this, "printer.lineWidth.incorrect", chars));
             return false;
         }
         lineWidth_ = value;
+        return true;
+    }
+
+    /**
+     *
+     * @return true when page/dialog printing scales down oversized nodes to fit printable bounds
+     */
+    public Boolean fitToPage() {
+        return fitToPage_;
+    }
+
+    /**
+     *
+     * @param fit true to scale down oversized page nodes to fit printable area
+     * @return true
+     */
+    public Boolean setFitToPage(Boolean fit) {
+        fitToPage_ = Boolean.TRUE.equals(fit);
         return true;
     }
 
@@ -651,7 +741,7 @@ public class Printer extends PluginSupport {
     public Boolean reset() {
         synchronized (workLock_) {
             if (working_) {
-                write(FUNCTION_NAME, I18N.get(this, "printer.alreadyPrinting"), true);
+                logError(I18N.get(this, "printer.alreadyPrinting"));
                 return false;
             }
             printerName_ = null;
@@ -663,8 +753,10 @@ public class Printer extends PluginSupport {
             range_ = null;
             margins_ = null;
             jobName_ = FUNCTION_NAME;
+            fontFamily_ = null;
             fontSize_ = FONT_SIZE;
             lineWidth_ = PrintPages.LINE_CHARACTERS;
+            fitToPage_ = false;
             return true;
         }
     }
@@ -691,8 +783,10 @@ public class Printer extends PluginSupport {
         info.addProperty("copies", copies());
         info.addProperty("pageRange", (range_ == null) ? null : rangeText());
         info.addProperty("jobName", jobName_);
+        info.addProperty("fontFamily", fontFamily_);
         info.addProperty("fontSize", fontSize_);
         info.addProperty("lineWidth", lineWidth_);
+        info.addProperty("fitToPage", fitToPage_);
 
         if (layout != null) {
             info.addProperty("printableWidth", rounded(toMillimeters(layout.getPrintableWidth())));
@@ -752,7 +846,7 @@ public class Printer extends PluginSupport {
      */
     public Boolean printText(String text) {
         if ((text == null) || text.trim().isEmpty()) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.text.empty"), true);
+            logError(I18N.get(this, "printer.text.empty"));
             return false;
         }
         return start(TEXT, text, null);
@@ -770,11 +864,11 @@ public class Printer extends PluginSupport {
         Path file = SandboxPath.resolve(webPath_, webPath_, path);
 
         if (file == null) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.path.incorrect", path), true);
+            logError(I18N.get(this, "printer.path.incorrect", path));
             return false;
         }
         if (!Files.isRegularFile(file) || !Files.isReadable(file)) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.file.notFound", path), true);
+            logError(I18N.get(this, "printer.file.notFound", path));
             return false;
         }
         return start(IMAGE, null, file);
@@ -788,35 +882,58 @@ public class Printer extends PluginSupport {
      * @return false when the plug-in holds no window, no printer or an other print
      */
     public Boolean printDialog() {
+        return startDialog(DIALOG);
+    }
+
+    /**
+     * the dialog of the computer for printing the full WebEngine HTML document via {@code WebEngine.print(PrinterJob)}
+     *
+     * @return false when the plug-in holds no window, no web engine, no printer, or an other print
+     */
+    public Boolean printWebPageDialog() {
+        return startDialog(WEB_PAGE_DIALOG);
+    }
+
+    private Boolean startDialog(String kind) {
         if (working_) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.alreadyPrinting"), true);
+            logError(I18N.get(this, "printer.alreadyPrinting"));
             return false;
         }
         Stage stage = stage();
 
         if (stage == null) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.window.missing"), true);
+            logError(I18N.get(this, "printer.window.missing"));
             return false;
         }
         if (chosenPrinter() == null) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.notFound"), true);
+            logError(I18N.get(this, "printer.notFound"));
             return false;
         }
-        if (pageNode() == null) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.window.noContent"), true);
+        if ((DIALOG.equals(kind) && (pageNode() == null))
+                || (WEB_PAGE_DIALOG.equals(kind) && (webEngine() == null))) {
+            logError(I18N.get(this, "printer.window.noContent"));
             return false;
         }
         synchronized (workLock_) {
             if (working_) {
-                write(FUNCTION_NAME, I18N.get(this, "printer.alreadyPrinting"), true);
+                logError(I18N.get(this, "printer.alreadyPrinting"));
                 return false;
             }
             working_ = true;
-            work_ = DIALOG;
+            work_ = kind;
             result_ = null;
         }
-        Platform.runLater(() -> printWithDialog(stage));
-        return true;
+        try {
+            Platform.runLater(() -> printWithDialog(stage, kind));
+            return true;
+        } catch (IllegalStateException ex) {
+            synchronized (workLock_) {
+                working_ = false;
+                work_ = null;
+            }
+            logException(ex);
+            return false;
+        }
     }
 
     /**
@@ -829,7 +946,7 @@ public class Printer extends PluginSupport {
         PrinterJob job = job_;
 
         if (!working_ || (job == null)) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.nothingToStop"), true);
+            logError(I18N.get(this, "printer.nothingToStop"));
             return false;
         }
         job.cancelJob();
@@ -846,11 +963,11 @@ public class Printer extends PluginSupport {
     public Boolean printTextFile(String path, String charset) {
         Path file = SandboxPath.resolve(webPath_, webPath_, path);
         if (file == null) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.path.incorrect", path), true);
+            logError(I18N.get(this, "printer.path.incorrect", path));
             return false;
         }
         if (!Files.isRegularFile(file) || !Files.isReadable(file)) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.file.notFound", path), true);
+            logError(I18N.get(this, "printer.file.notFound", path));
             return false;
         }
         Charset resolvedCharset;
@@ -860,18 +977,18 @@ public class Printer extends PluginSupport {
             try {
                 resolvedCharset = Charset.forName(charset);
             } catch (IllegalCharsetNameException | UnsupportedCharsetException ex) {
-                write(FUNCTION_NAME, I18N.get(this, "printer.charset.incorrect", charset), true);
+                logError(I18N.get(this, "printer.charset.incorrect", charset));
                 return false;
             }
         }
         try {
             if (Files.size(file) > TEXT_FILE_MAX_BYTES) {
-                write(FUNCTION_NAME, I18N.get(this, "printer.text.tooLong", path), true);
+                logError(I18N.get(this, "printer.text.tooLong", path));
                 return false;
             }
             return printText(Files.readString(file, resolvedCharset));
         } catch (IOException ex) {
-            writeStackTrace(FUNCTION_NAME, ex);
+            logException(ex);
             return false;
         }
     }
@@ -892,29 +1009,38 @@ public class Printer extends PluginSupport {
      */
     public Boolean pageSetupDialog() {
         if (working_) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.alreadyPrinting"), true);
+            logError(I18N.get(this, "printer.alreadyPrinting"));
             return false;
         }
         Stage stage = stage();
         if (stage == null) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.window.missing"), true);
+            logError(I18N.get(this, "printer.window.missing"));
             return false;
         }
         if (chosenPrinter() == null) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.notFound"), true);
+            logError(I18N.get(this, "printer.notFound"));
             return false;
         }
         synchronized (workLock_) {
             if (working_) {
-                write(FUNCTION_NAME, I18N.get(this, "printer.alreadyPrinting"), true);
+                logError(I18N.get(this, "printer.alreadyPrinting"));
                 return false;
             }
             working_ = true;
             work_ = PAGE_SETUP;
             result_ = null;
         }
-        Platform.runLater(() -> setupWithDialog(stage));
-        return true;
+        try {
+            Platform.runLater(() -> setupWithDialog(stage));
+            return true;
+        } catch (IllegalStateException ex) {
+            synchronized (workLock_) {
+                working_ = false;
+                work_ = null;
+            }
+            logException(ex);
+            return false;
+        }
     }
 
     /**
@@ -928,25 +1054,25 @@ public class Printer extends PluginSupport {
      */
     private Boolean start(String kind, String text, Path file) {
         if (working_) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.alreadyPrinting"), true);
+            logError(I18N.get(this, "printer.alreadyPrinting"));
             return false;
         }
         if (stage() == null) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.window.missing"), true);
+            logError(I18N.get(this, "printer.window.missing"));
             return false;
         }
         if (chosenPrinter() == null) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.notFound"), true);
+            logError(I18N.get(this, "printer.notFound"));
             return false;
         }
         if ((PAGE.equals(kind) && (pageNode() == null))
                 || (WEB_PAGE.equals(kind) && (webEngine() == null))) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.window.noContent"), true);
+            logError(I18N.get(this, "printer.window.noContent"));
             return false;
         }
         synchronized (workLock_) {
             if (working_) {
-                write(FUNCTION_NAME, I18N.get(this, "printer.alreadyPrinting"), true);
+                logError(I18N.get(this, "printer.alreadyPrinting"));
                 return false;
             }
             working_ = true;
@@ -955,8 +1081,17 @@ public class Printer extends PluginSupport {
         }
         // the paper is written in a thread of the page : the printers of javafx are read outside of
         // the moments where the page is laid out, and the page keeps working while it prints
-        Platform.runLater(() -> printWork(kind, text, file));
-        return true;
+        try {
+            Platform.runLater(() -> printWork(kind, text, file));
+            return true;
+        } catch (IllegalStateException ex) {
+            synchronized (workLock_) {
+                working_ = false;
+                work_ = null;
+            }
+            logException(ex);
+            return false;
+        }
     }
 
     /**
@@ -1032,7 +1167,7 @@ public class Printer extends PluginSupport {
             case PAGE: {
                 Node node = pageNode();
 
-                return ((node != null) && job.printPage(node)) ? 1 : 0;
+                return ((node != null) && printScaledNode(job, page, node, false)) ? 1 : 0;
             }
             case WEB_PAGE: {
                 WebEngine engine = webEngine();
@@ -1100,7 +1235,7 @@ public class Printer extends PluginSupport {
                     // ignore cleanup failure
                 }
             }
-            writeStackTrace(FUNCTION_NAME, ex);
+            logException(ex);
             failed(PAGE_SETUP, (ex.getMessage() == null) ? ex.getClass().getSimpleName() : ex.getMessage());
         } finally {
             synchronized (workLock_) {
@@ -1112,44 +1247,56 @@ public class Printer extends PluginSupport {
     }
 
     /**
-     * the paper given to the printer with the dialog of the computer : the settings of the dialog
-     * are kept as the user left them, so the plug-in writes none of its own choices
+     * the paper given to the printer with the dialog of the computer : pre-populates current
+     * plug-in choices and lets the user confirm/adjust them in the OS print dialog
      *
      * @param stage window of the WebViewer, which holds the window of the dialog
+     * @param kind dialog work kind ({@link #DIALOG} or {@link #WEB_PAGE_DIALOG})
      */
-    private void printWithDialog(Stage stage) {
+    private void printWithDialog(Stage stage, String kind) {
         PrinterJob job = null;
 
         try {
             javafx.print.Printer printer = chosenPrinter();
 
             if (printer == null) {
-                failed(DIALOG, I18N.get(this, "printer.notFound"));
+                failed(kind, I18N.get(this, "printer.notFound"));
                 return;
             }
             job = PrinterJob.createPrinterJob(printer);
             if (job == null) {
-                failed(DIALOG, I18N.get(this, "printer.job.refused"));
+                failed(kind, I18N.get(this, "printer.job.refused"));
                 return;
             }
             job_ = job;
+            apply(job, printer);
             if (!job.showPrintDialog(stage)) {
                 job.cancelJob();
-                ended(DIALOG, 0, "canceled");
+                ended(kind, 0, "canceled");
                 return;
             }
-            Node node = pageNode();
-
-            if ((node == null) || !job.printPage(node)) {
-                job.cancelJob();
-                failed(DIALOG, I18N.get(this, "printer.nothingPrinted"));
-                return;
+            if (WEB_PAGE_DIALOG.equals(kind)) {
+                WebEngine engine = webEngine();
+                if (engine == null) {
+                    job.cancelJob();
+                    failed(kind, I18N.get(this, "printer.window.noContent"));
+                    return;
+                }
+                engine.print(job);
+            } else {
+                Node node = pageNode();
+                PageLayout dialogLayout = job.getJobSettings().getPageLayout();
+                if ((node == null) || !printScaledNode(job, dialogLayout, node, false)) {
+                    job.cancelJob();
+                    failed(kind, I18N.get(this, "printer.nothingPrinted"));
+                    return;
+                }
             }
             if (!job.endJob()) {
-                failed(DIALOG, I18N.get(this, "printer.job.notSpooled"));
+                failed(kind, I18N.get(this, "printer.job.notSpooled"));
                 return;
             }
-            ended(DIALOG, 1, nameOf(job.getJobStatus()));
+            ended(kind, 1, nameOf(job.getJobStatus()));
         } catch (RuntimeException ex) {
             if (job != null) {
                 try {
@@ -1158,13 +1305,36 @@ public class Printer extends PluginSupport {
                     // the job is left as the printer holds it
                 }
             }
-            writeStackTrace(FUNCTION_NAME, ex);
-            failed(DIALOG, (ex.getMessage() == null) ? ex.getClass().getSimpleName() : ex.getMessage());
+            logException(ex);
+            failed(kind, (ex.getMessage() == null) ? ex.getClass().getSimpleName() : ex.getMessage());
         } finally {
             synchronized (workLock_) {
                 job_ = null;
                 working_ = false;
                 work_ = null;
+            }
+        }
+    }
+
+    private boolean printScaledNode(PrinterJob job, PageLayout page, Node node, boolean explicitLayout) {
+        Scale fitScale = null;
+        if (fitToPage_ && (page != null)) {
+            Bounds bounds = node.getBoundsInLocal();
+            if (bounds != null) {
+                double scale = PrintPages.computeFitScale(
+                        bounds.getWidth(), bounds.getHeight(),
+                        page.getPrintableWidth(), page.getPrintableHeight());
+                if (scale < 1.0d) {
+                    fitScale = new Scale(scale, scale);
+                    node.getTransforms().add(fitScale);
+                }
+            }
+        }
+        try {
+            return (explicitLayout && (page != null)) ? job.printPage(page, node) : job.printPage(node);
+        } finally {
+            if (fitScale != null) {
+                node.getTransforms().remove(fitScale);
             }
         }
     }
@@ -1231,9 +1401,9 @@ public class Printer extends PluginSupport {
      * @return the pages written to the printer
      */
     private int printTextPages(PrinterJob job, PageLayout page, String text) {
-        List<String> lines = PrintPages.read(text, lineWidth_);
+        List<String> lines = PrintPages.readByDisplayWidth(text, lineWidth_);
         int linesPerPage = PrintPages.linesPerPage(page.getPrintableHeight(), fontSize_);
-        Font font = Font.font(fontSize_);
+        Font font = (fontFamily_ != null) ? Font.font(fontFamily_, fontSize_) : Font.font(fontSize_);
         int printed = 0;
 
         for (List<String> part : PrintPages.pages(lines, linesPerPage)) {
@@ -1243,6 +1413,7 @@ public class Printer extends PluginSupport {
             Text node = new Text(String.join("\n", part));
 
             node.setFont(font);
+            node.setWrappingWidth(page.getPrintableWidth());
             // the line of the characters of javafx is their bottom : the first line of a page has to
             // leave the room above it inside the page
             node.setY(PrintPages.baseline(fontSize_));
@@ -1269,7 +1440,7 @@ public class Printer extends PluginSupport {
                 page.getPrintableHeight(), true, false);
 
         if (image.isError() || (image.getWidth() <= 0d) || (image.getHeight() <= 0d)) {
-            write(FUNCTION_NAME, I18N.get(this, "printer.image.unreadable", file.getFileName()), true);
+            logError(I18N.get(this, "printer.image.unreadable", file.getFileName()));
             return 0;
         }
         ImageView view = new ImageView(image);
@@ -1312,7 +1483,7 @@ public class Printer extends PluginSupport {
         end.addProperty("status", "error");
         end.addProperty("error", reason);
         result_ = gson_.toJson(end);
-        write(FUNCTION_NAME, I18N.get(this, "printer.failed", kind, reason), true);
+        logError(I18N.get(this, "printer.failed", kind, reason));
         done_.send("'" + kind + "'," + ScriptValue.literal(result_));
     }
 
@@ -1330,7 +1501,7 @@ public class Printer extends PluginSupport {
             }
             return Printers.current();
         } catch (RuntimeException ex) {
-            writeStackTrace(FUNCTION_NAME, ex);
+            logException(ex);
             return null;
         }
     }
@@ -1528,6 +1699,23 @@ public class Printer extends PluginSupport {
      *
      * @param webViewer the WebViewer which loads the plug-in
      */
+    private void logError(String message) {
+        lastError_ = message;
+        write(FUNCTION_NAME, message, true);
+    }
+
+    private void logException(Throwable ex) {
+        lastError_ = ((ex.getMessage() != null) && !ex.getMessage().isEmpty())
+                ? ex.getMessage()
+                : ex.getClass().getSimpleName();
+        writeStackTrace(FUNCTION_NAME, ex);
+    }
+
+    @Override
+    public Object jsApi() {
+        return jsApi_;
+    }
+
     @Override
     public void initialize(WebViewerPlugin webViewer) {
         super.initialize(webViewer);
@@ -1566,12 +1754,218 @@ public class Printer extends PluginSupport {
             try {
                 job.cancelJob();
             } catch (RuntimeException ex) {
-                writeStackTrace(FUNCTION_NAME, ex);
+                logException(ex);
             }
         }
         working_ = false;
         work_ = null;
         result_ = null;
         done_.clear();
+    }
+
+    /**
+     * JavaScript-facing facade hiding WebViewer host and lifecycle internals.
+     */
+    public final class JsApi {
+
+        public void licenses() {
+            Printer.this.licenses();
+        }
+
+        public String lastError() {
+            return Printer.this.lastError();
+        }
+
+        public String status() {
+            return Printer.this.status();
+        }
+
+        public String printers() {
+            return Printer.this.printers();
+        }
+
+        public String printer() {
+            return Printer.this.printer();
+        }
+
+        public Boolean setPrinter(String name) {
+            return Printer.this.setPrinter(name);
+        }
+
+        public String papers() {
+            return Printer.this.papers();
+        }
+
+        public String paper() {
+            return Printer.this.paper();
+        }
+
+        public Boolean setPaper(String name) {
+            return Printer.this.setPaper(name);
+        }
+
+        public String orientation() {
+            return Printer.this.orientation();
+        }
+
+        public Boolean setOrientation(String name) {
+            return Printer.this.setOrientation(name);
+        }
+
+        public String sides() {
+            return Printer.this.sides();
+        }
+
+        public Boolean setSides(String name) {
+            return Printer.this.setSides(name);
+        }
+
+        public String color() {
+            return Printer.this.color();
+        }
+
+        public Boolean setColor(Boolean color) {
+            return Printer.this.setColor(color);
+        }
+
+        public String supportedSides() {
+            return Printer.this.supportedSides();
+        }
+
+        public String supportedColors() {
+            return Printer.this.supportedColors();
+        }
+
+        public Integer maxCopies() {
+            return Printer.this.maxCopies();
+        }
+
+        public Boolean supportsPageRanges() {
+            return Printer.this.supportsPageRanges();
+        }
+
+        public int copies() {
+            return Printer.this.copies();
+        }
+
+        public Boolean setCopies(int value) {
+            return Printer.this.setCopies(value);
+        }
+
+        public String margin() {
+            return Printer.this.margin();
+        }
+
+        public Boolean setMargin(Double top, Double right, Double bottom, Double left) {
+            return Printer.this.setMargin(top, right, bottom, left);
+        }
+
+        public String pageRange() {
+            return Printer.this.pageRange();
+        }
+
+        public Boolean setPageRange(Integer first, Integer last) {
+            return Printer.this.setPageRange(first, last);
+        }
+
+        public String jobName() {
+            return Printer.this.jobName();
+        }
+
+        public Boolean setJobName(String name) {
+            return Printer.this.setJobName(name);
+        }
+
+        public String fontFamily() {
+            return Printer.this.fontFamily();
+        }
+
+        public Boolean setFontFamily(String family) {
+            return Printer.this.setFontFamily(family);
+        }
+
+        public Double fontSize() {
+            return Printer.this.fontSize();
+        }
+
+        public Boolean setFontSize(Double points) {
+            return Printer.this.setFontSize(points);
+        }
+
+        public Integer lineWidth() {
+            return Printer.this.lineWidth();
+        }
+
+        public Boolean setLineWidth(Integer chars) {
+            return Printer.this.setLineWidth(chars);
+        }
+
+        public Boolean fitToPage() {
+            return Printer.this.fitToPage();
+        }
+
+        public Boolean setFitToPage(Boolean fit) {
+            return Printer.this.setFitToPage(fit);
+        }
+
+        public Boolean reset() {
+            return Printer.this.reset();
+        }
+
+        public String info() {
+            return Printer.this.info();
+        }
+
+        public Boolean isIdle() {
+            return Printer.this.isIdle();
+        }
+
+        public String result() {
+            return Printer.this.result();
+        }
+
+        public void setNotifyDone(String func) {
+            Printer.this.setNotifyDone(func);
+        }
+
+        public Boolean print() {
+            return Printer.this.print();
+        }
+
+        public Boolean printText(String text) {
+            return Printer.this.printText(text);
+        }
+
+        public Boolean printTextFile(String path, String charset) {
+            return Printer.this.printTextFile(path, charset);
+        }
+
+        public Boolean printImage(String path) {
+            return Printer.this.printImage(path);
+        }
+
+        public Boolean printDialog() {
+            return Printer.this.printDialog();
+        }
+
+        public Boolean printWebPage() {
+            return Printer.this.printWebPage();
+        }
+
+        public Boolean printWebPageDialog() {
+            return Printer.this.printWebPageDialog();
+        }
+
+        public Boolean pageSetupDialog() {
+            return Printer.this.pageSetupDialog();
+        }
+
+        public Boolean stop() {
+            return Printer.this.stop();
+        }
+
+        public void close() {
+            Printer.this.close();
+        }
     }
 }

@@ -4,12 +4,16 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.stream.Collectors;
 import javafx.application.Platform;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 
@@ -289,6 +293,52 @@ public class DbgTest {
         } finally {
             System.clearProperty(PluginI18n.PROPERTY_LANGUAGE);
             Locale.setDefault(Locale.Category.DISPLAY, Locale.US);
+            plugin.close();
+        }
+    }
+
+    @Test
+    public void jsApiAndPanelApiExposeOnlyIntendedMethodsAndStatusTracksLastError() {
+        Dbg plugin = new Dbg();
+        try {
+            Object pageApi = plugin.jsApi();
+            assertNotNull(pageApi);
+            assertEquals(Dbg.PageJsApi.class, pageApi.getClass());
+            Set<String> pageMethods = Arrays.stream(pageApi.getClass().getMethods())
+                    .filter(m -> m.getDeclaringClass() != Object.class)
+                    .map(Method::getName)
+                    .collect(Collectors.toSet());
+            assertTrue(pageMethods.containsAll(Set.of(
+                    "devtools", "devtoolsClose", "isDevtools", "setConsoleHook", "isConsoleHook",
+                    "journal", "cmd", "up", "clear", "clearConsole", "clearNetwork",
+                    "copyText", "save", "exportJournal", "version", "setConsoleOut", "isConsoleOut",
+                    "log", "info", "warn", "error", "debug", "licenses", "status", "lastError")));
+            for (String forbidden : Set.of("initialize", "close", "state", "stage", "icons",
+                    "webEngine", "webPath", "write", "writeStackTrace", "locale",
+                    "onLanguageChanged", "theme", "themeStylesheetUrl", "onThemeChanged",
+                    "functionName", "jsApi", "main")) {
+                assertFalse(pageMethods.contains(forbidden), "PageJsApi leaked " + forbidden);
+            }
+
+            Object panelApi = plugin.panelApi();
+            assertEquals(Dbg.PanelJsApi.class, panelApi.getClass());
+            Set<String> panelMethods = Arrays.stream(panelApi.getClass().getMethods())
+                    .filter(m -> m.getDeclaringClass() != Object.class)
+                    .map(Method::getName)
+                    .collect(Collectors.toSet());
+            assertTrue(panelMethods.containsAll(Set.of(
+                    "cmd", "journal", "save", "exportJournal", "clear", "clearConsole",
+                    "clearNetwork", "copyText", "licenses", "version", "theme", "setTheme")));
+            assertFalse(panelMethods.contains("initialize"));
+            assertFalse(panelMethods.contains("firebug"));
+
+            assertNull(plugin.lastError());
+            plugin.write("dbg", "something went wrong", true);
+            assertEquals("something went wrong", plugin.lastError());
+            String status = plugin.status();
+            assertTrue(status.contains("\"lastError\":\"something went wrong\""));
+            assertTrue(status.contains("\"theme\":\"light\"") || status.contains("\"theme\":\"dark\""));
+        } finally {
             plugin.close();
         }
     }

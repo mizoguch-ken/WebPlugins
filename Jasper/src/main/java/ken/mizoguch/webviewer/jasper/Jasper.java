@@ -6,15 +6,22 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 import com.google.gson.JsonSyntaxException;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import javafx.concurrent.Worker;
+import javax.imageio.ImageIO;
 import javax.print.PrintService;
 import javax.print.PrintServiceLookup;
 import javax.print.attribute.HashPrintServiceAttributeSet;
@@ -29,6 +36,7 @@ import net.sf.jasperreports.engine.JasperCompileManager;
 import net.sf.jasperreports.engine.JasperExportManager;
 import net.sf.jasperreports.engine.JasperFillManager;
 import net.sf.jasperreports.engine.JasperPrint;
+import net.sf.jasperreports.engine.JasperPrintManager;
 import net.sf.jasperreports.engine.JasperReport;
 import net.sf.jasperreports.engine.data.JRCsvDataSource;
 import net.sf.jasperreports.engine.design.JasperDesign;
@@ -67,7 +75,9 @@ public class Jasper extends PluginSupport {
     private String dataContent_;
     private String jsonSelectExpression_;
     private boolean csvFirstRowAsHeader_;
+    private volatile String lastError_;
     private final Gson gson_ = new Gson();
+    private final JsApi jsApi_ = new JsApi();
 
     /**
      *
@@ -85,7 +95,31 @@ public class Jasper extends PluginSupport {
      *
      */
     public void licenses() {
-        new Licenses().show();
+        new Licenses().show(this);
+    }
+
+    /**
+     * Returns the most recent error message, or null when none.
+     *
+     * @return last error message or null
+     */
+    public String lastError() {
+        return lastError_;
+    }
+
+    /**
+     * Returns a compact JSON status snapshot of current report, parameters, and data source state.
+     *
+     * @return JSON status object
+     */
+    public String status() {
+        JsonObject status = new JsonObject();
+        status.addProperty("reportLoaded", report_ != null);
+        status.addProperty("parameterCount", parameters_.size());
+        status.addProperty("hasData", dataContent_ != null);
+        status.addProperty("dataKind", dataKind_.name().toLowerCase(Locale.ROOT));
+        status.addProperty("lastError", lastError_);
+        return gson_.toJson(status);
     }
 
     /**
@@ -151,6 +185,91 @@ public class Jasper extends PluginSupport {
     }
 
     /**
+     * Fills the currently loaded report and returns its page count, or {@code null} when no report is loaded.
+     *
+     * @return rendered page count or {@code null}
+     * @throws JRException on fill failure
+     */
+    public Integer pageCount() throws JRException {
+        JasperPrint jasperPrint = fillReport();
+        if (jasperPrint == null) {
+            return null;
+        }
+        return jasperPrint.getPages().size();
+    }
+
+    /**
+     * Renders the specified 0-based report page to a PNG Base64 string at the requested zoom factor.
+     *
+     * @param pageIndex 0-based page index
+     * @param zoom finite zoom multiplier in {@code (0.0, 4.0]}
+     * @return Base64-encoded PNG image, or {@code null} on invalid argument/state
+     * @throws JRException on fill/render failure
+     */
+    public String renderPageBase64(int pageIndex, double zoom) throws JRException {
+        if (!Double.isFinite(zoom) || (zoom <= 0.0d) || (zoom > 4.0d)) {
+            logError(I18N.get(this, "jasper.zoom.incorrect", zoom));
+            return null;
+        }
+        JasperPrint jasperPrint = fillReport();
+        if (jasperPrint == null) {
+            return null;
+        }
+        int pages = jasperPrint.getPages().size();
+        if ((pageIndex < 0) || (pageIndex >= pages)) {
+            logError(I18N.get(this, "jasper.page.incorrect", pageIndex));
+            return null;
+        }
+        java.awt.Image rendered = JasperPrintManager.printPageToImage(jasperPrint, pageIndex, (float) zoom);
+        if (rendered == null) {
+            return null;
+        }
+        BufferedImage buffered = toBufferedImage(rendered);
+        if (buffered == null) {
+            return null;
+        }
+        try (ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            ImageIO.write(buffered, "png", baos);
+            return Base64.getEncoder().encodeToString(baos.toByteArray());
+        } catch (IOException ex) {
+            logException(ex);
+            return null;
+        }
+    }
+
+    /**
+     * Renders the specified 0-based report page to a PNG Data URL ({@code data:image/png;base64,...}).
+     *
+     * @param pageIndex 0-based page index
+     * @param zoom finite zoom multiplier in {@code (0.0, 4.0]}
+     * @return PNG Data URL or {@code null} on invalid argument/state
+     * @throws JRException on fill/render failure
+     */
+    public String renderPageDataUrl(int pageIndex, double zoom) throws JRException {
+        String base64 = renderPageBase64(pageIndex, zoom);
+        return (base64 == null) ? null : ("data:image/png;base64," + base64);
+    }
+
+    private static BufferedImage toBufferedImage(java.awt.Image image) {
+        if (image instanceof BufferedImage bi) {
+            return bi;
+        }
+        int width = image.getWidth(null);
+        int height = image.getHeight(null);
+        if ((width <= 0) || (height <= 0)) {
+            return null;
+        }
+        BufferedImage bi = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = bi.createGraphics();
+        try {
+            g.drawImage(image, 0, 0, null);
+        } finally {
+            g.dispose();
+        }
+        return bi;
+    }
+
+    /**
      * path of a file given by the javascript of the page
      *
      * @param path
@@ -158,12 +277,12 @@ public class Jasper extends PluginSupport {
      */
     private Path getPath(String path) {
         if (path == null) {
-            write(FUNCTION_NAME, I18N.get(this, "jasper.path.incorrectNull"), true);
+            logError(I18N.get(this, "jasper.path.incorrectNull"));
             return null;
         }
         Path file = SandboxPath.resolve(webPath(), null, path);
         if (file == null) {
-            write(FUNCTION_NAME, I18N.get(this, "jasper.path.incorrect", path), true);
+            logError(I18N.get(this, "jasper.path.incorrect", path));
         }
         return file;
     }
@@ -181,12 +300,12 @@ public class Jasper extends PluginSupport {
      */
     public void setParameters(String jsonElement) throws JsonSyntaxException {
         if (jsonElement == null) {
-            write(FUNCTION_NAME, I18N.get(this, "jasper.param.incorrect"), true);
+            logError(I18N.get(this, "jasper.param.incorrect"));
             return;
         }
         JsonElement parsed = JsonParser.parseString(jsonElement);
         if ((parsed == null) || parsed.isJsonNull()) {
-            write(FUNCTION_NAME, I18N.get(this, "jasper.param.incorrect"), true);
+            logError(I18N.get(this, "jasper.param.incorrect"));
             return;
         }
         if (parsed.isJsonObject()) {
@@ -199,27 +318,48 @@ public class Jasper extends PluginSupport {
                 }
             }
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "jasper.param.incorrect"), true);
+            logError(I18N.get(this, "jasper.param.incorrect"));
         }
     }
 
     private void readParameterObject(JsonObject object) {
         for (Map.Entry<String, JsonElement> entry : object.entrySet()) {
-            JsonElement value = entry.getValue();
+            parameters_.put(entry.getKey(), toParameterValue(entry.getValue()));
+        }
+    }
 
-            if (!value.isJsonPrimitive()) {
-                // the value of a report parameter is a boolean, a number or a string
-                continue;
-            }
+    private static Object toParameterValue(JsonElement value) {
+        if ((value == null) || value.isJsonNull()) {
+            return null;
+        }
+        if (value.isJsonPrimitive()) {
             JsonPrimitive primitive = value.getAsJsonPrimitive();
             if (primitive.isBoolean()) {
-                parameters_.put(entry.getKey(), primitive.getAsBoolean());
-            } else if (primitive.isNumber()) {
-                parameters_.put(entry.getKey(), toParameterNumber(primitive));
-            } else if (primitive.isString()) {
-                parameters_.put(entry.getKey(), primitive.getAsString());
+                return primitive.getAsBoolean();
             }
+            if (primitive.isNumber()) {
+                return toParameterNumber(primitive);
+            }
+            if (primitive.isString()) {
+                return primitive.getAsString();
+            }
+            return null;
         }
+        if (value.isJsonObject()) {
+            Map<String, Object> nested = new LinkedHashMap<>();
+            for (Map.Entry<String, JsonElement> entry : value.getAsJsonObject().entrySet()) {
+                nested.put(entry.getKey(), toParameterValue(entry.getValue()));
+            }
+            return nested;
+        }
+        if (value.isJsonArray()) {
+            List<Object> list = new ArrayList<>();
+            for (JsonElement element : value.getAsJsonArray()) {
+                list.add(toParameterValue(element));
+            }
+            return list;
+        }
+        return null;
     }
 
     private static Number toParameterNumber(JsonPrimitive primitive) {
@@ -278,7 +418,7 @@ public class Jasper extends PluginSupport {
      */
     public void setJsonDataWithSelect(String jsonElement, String selectExpression) throws JRException {
         if (jsonElement == null) {
-            write(FUNCTION_NAME, I18N.get(this, "jasper.data.incorrect"), true);
+            logError(I18N.get(this, "jasper.data.incorrect"));
             return;
         }
         createJsonDataSource(jsonElement, selectExpression);
@@ -306,7 +446,7 @@ public class Jasper extends PluginSupport {
      */
     public void setCsvDataWithHeader(String csvElement, boolean useFirstRowAsHeader) throws JRException {
         if (csvElement == null) {
-            write(FUNCTION_NAME, I18N.get(this, "jasper.data.incorrect"), true);
+            logError(I18N.get(this, "jasper.data.incorrect"));
             return;
         }
         createCsvDataSource(csvElement, useFirstRowAsHeader);
@@ -379,7 +519,7 @@ public class Jasper extends PluginSupport {
      */
     public void print(String printerName) throws JRException {
         if ((printerName == null) || printerName.isEmpty() || !hasPrintService(printerName)) {
-            write(FUNCTION_NAME, I18N.get(this, "jasper.printer.incorrect"), true);
+            logError(I18N.get(this, "jasper.printer.incorrect"));
             return;
         }
         JasperPrint jasperPrint = fillReport();
@@ -562,7 +702,7 @@ public class Jasper extends PluginSupport {
      */
     private JasperPrint fillReport() throws JRException {
         if (report_ == null) {
-            write(FUNCTION_NAME, I18N.get(this, "jasper.report.none"), true);
+            logError(I18N.get(this, "jasper.report.none"));
             return null;
         }
         Map<String, Object> params = new HashMap<>(parameters_);
@@ -571,6 +711,23 @@ public class Jasper extends PluginSupport {
             return JasperFillManager.fillReport(report_, params);
         }
         return JasperFillManager.fillReport(report_, params, dataSource);
+    }
+
+    private void logError(String message) {
+        lastError_ = message;
+        write(FUNCTION_NAME, message, true);
+    }
+
+    private void logException(Throwable ex) {
+        lastError_ = ((ex.getMessage() != null) && !ex.getMessage().isEmpty())
+                ? ex.getMessage()
+                : ex.getClass().getSimpleName();
+        writeStackTrace(FUNCTION_NAME, ex);
+    }
+
+    @Override
+    public Object jsApi() {
+        return jsApi_;
     }
 
     @Override
@@ -592,6 +749,132 @@ public class Jasper extends PluginSupport {
         report_ = null;
         clearParameters();
         clearData();
+    }
+
+    /**
+     * JavaScript-facing facade hiding WebViewer host and lifecycle internals.
+     */
+    public final class JsApi {
+
+        public void licenses() {
+            Jasper.this.licenses();
+        }
+
+        public String lastError() {
+            return Jasper.this.lastError();
+        }
+
+        public String status() {
+            return Jasper.this.status();
+        }
+
+        public void jasper(String path) throws JRException {
+            Jasper.this.jasper(path);
+        }
+
+        public void jrxml(String path) throws JRException {
+            Jasper.this.jrxml(path);
+        }
+
+        public Boolean compile(String jrxmlPath, String jasperPath) throws JRException {
+            return Jasper.this.compile(jrxmlPath, jasperPath);
+        }
+
+        public Boolean hasReport() {
+            return Jasper.this.hasReport();
+        }
+
+        public Integer pageCount() throws JRException {
+            return Jasper.this.pageCount();
+        }
+
+        public String renderPageBase64(int pageIndex, double zoom) throws JRException {
+            return Jasper.this.renderPageBase64(pageIndex, zoom);
+        }
+
+        public String renderPageDataUrl(int pageIndex, double zoom) throws JRException {
+            return Jasper.this.renderPageDataUrl(pageIndex, zoom);
+        }
+
+        public void clearParameters() {
+            Jasper.this.clearParameters();
+        }
+
+        public void setParameters(String jsonElement) throws JsonSyntaxException {
+            Jasper.this.setParameters(jsonElement);
+        }
+
+        public void clearJsonData() {
+            Jasper.this.clearJsonData();
+        }
+
+        public void clearCsvData() {
+            Jasper.this.clearCsvData();
+        }
+
+        public void clearData() {
+            Jasper.this.clearData();
+        }
+
+        public void setJsonData(String jsonElement) throws JRException {
+            Jasper.this.setJsonData(jsonElement);
+        }
+
+        public void setJsonDataWithSelect(String jsonElement, String selectExpression) throws JRException {
+            Jasper.this.setJsonDataWithSelect(jsonElement, selectExpression);
+        }
+
+        public void setCsvData(String csvElement) throws JRException {
+            Jasper.this.setCsvData(csvElement);
+        }
+
+        public void setCsvDataWithHeader(String csvElement, boolean useFirstRowAsHeader) throws JRException {
+            Jasper.this.setCsvDataWithHeader(csvElement, useFirstRowAsHeader);
+        }
+
+        public String getPrintServices() {
+            return Jasper.this.getPrintServices();
+        }
+
+        public String getDefaultPrintService() {
+            return Jasper.this.getDefaultPrintService();
+        }
+
+        public void print(String printerName) throws JRException {
+            Jasper.this.print(printerName);
+        }
+
+        public void pdf(String path) throws JRException {
+            Jasper.this.pdf(path);
+        }
+
+        public void html(String path) throws JRException {
+            Jasper.this.html(path);
+        }
+
+        public void xml(String path) throws JRException {
+            Jasper.this.xml(path);
+        }
+
+        public void xlsx(String path) throws JRException {
+            Jasper.this.xlsx(path);
+        }
+
+        public void csv(String path) throws JRException {
+            Jasper.this.csv(path);
+        }
+
+        public void docx(String path) throws JRException {
+            Jasper.this.docx(path);
+        }
+
+        public void text(String path) throws JRException {
+            Jasper.this.text(path);
+        }
+
+        public void close() {
+            Jasper.this.close();
+        }
     }
 
 }

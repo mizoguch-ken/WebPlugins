@@ -23,7 +23,7 @@
         <maven.compiler.release>21</maven.compiler.release>
 
         <!-- modules given to surefire : the JavaFX modules are not resolved by default -->
-        <javafx.modules>javafx.base,javafx.graphics,javafx.web</javafx.modules>
+        <javafx.modules>javafx.base,javafx.controls,javafx.graphics,javafx.web</javafx.modules>
 
         <!-- the shaded jar is the deliverable of a plug-in only : the api and the kit are plain
         libraries and are not shaded -->

@@ -668,4 +668,31 @@ public class PanelTest {
         assertTrue(told(panel, "return document.getElementById('about').textContent;")
                 .contains("the debugger of the page"));
     }
+
+    @Test
+    public void thePanelSupportsLightweightLangThemeAndSeparateNetworkClear() {
+        WebEngine panel = read();
+
+        told(panel, "window.dbgUi.log('{\"level\":\"error\",\"time\":1,\"src\":\"page\","
+                + "\"args\":[{\"t\":\"string\",\"v\":\"keep console row\"}]}');");
+        assertEquals("1", told(panel, "return String(document.getElementById('log').childNodes.length);"));
+
+        told(panel, "window.dbgUi.lang('{\"lang\":\"ja\"}');");
+        assertEquals("ja", told(panel, "return document.documentElement.lang;"));
+        assertEquals("コンソール", told(panel, "return document.getElementById('tab-console').textContent;"));
+        assertEquals("1", told(panel, "return String(document.getElementById('log').childNodes.length);"),
+                "lightweight lang switch must preserve existing console log rows");
+
+        told(panel, "window.dbgUi.theme('{\"theme\":\"light\"}');");
+        assertEquals("theme-light", told(panel, "return document.body.className;"));
+        told(panel, "window.dbgUi.theme('{\"theme\":\"dark\"}');");
+        assertEquals("theme-dark", told(panel, "return document.body.className;"));
+
+        told(panel, "window.__clearedNet = false; window.__clearedAll = false;"
+                + " window.dbg.clearNetwork = function () { window.__clearedNet = true; };"
+                + " window.dbg.clear = function () { window.__clearedAll = true; };"
+                + " document.getElementById('netClear').click();");
+        assertEquals("true", told(panel, "return String(window.__clearedNet);"));
+        assertEquals("false", told(panel, "return String(window.__clearedAll);"));
+    }
 }

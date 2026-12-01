@@ -1,15 +1,23 @@
 package ken.mizoguch.webviewer.printer;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import javafx.concurrent.Worker;
 import javafx.scene.image.Image;
 import javafx.scene.web.WebEngine;
 import javafx.stage.Stage;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
+import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -333,7 +341,66 @@ class PrinterTest {
         // valid file, rejected because test recorder has no window stage
         assertFalse(plugin.printTextFile("doc.txt", null));
         assertFalse(plugin.printWebPage());
+        assertFalse(plugin.printWebPageDialog());
         assertFalse(plugin.pageSetupDialog());
+    }
+
+    @Test
+    void cjkDisplayWidthWrappingFitScaleFontFamilyAndJsApiWork() {
+        assertEquals(2, PrintPages.displayWidth('あ'));
+        assertEquals(2, PrintPages.displayWidth('漢'));
+        assertEquals(1, PrintPages.displayWidth('A'));
+        assertEquals(0, PrintPages.displayWidth('\u0301'));
+
+        List<String> wrapped = PrintPages.readByDisplayWidth("あいうえおABC", 6);
+        assertEquals(List.of("あいう", "えおAB", "C"), wrapped);
+
+        assertEquals(0.5d, PrintPages.computeFitScale(1000d, 500d, 500d, 500d), 1.0e-6d);
+        assertEquals(1.0d, PrintPages.computeFitScale(200d, 100d, 500d, 500d), 1.0e-6d);
+        assertEquals(1.0d, PrintPages.computeFitScale(0d, 100d, 500d, 500d), 1.0e-6d);
+
+        assertNull(plugin.fontFamily());
+        assertFalse(plugin.setFontFamily("   "));
+        assertNotNull(plugin.lastError());
+        assertTrue(plugin.setFontFamily("Monospaced"));
+        assertEquals("Monospaced", plugin.fontFamily());
+
+        assertFalse(plugin.fitToPage());
+        assertTrue(plugin.setFitToPage(Boolean.TRUE));
+        assertTrue(plugin.fitToPage());
+
+        JsonObject info = JsonParser.parseString(plugin.info()).getAsJsonObject();
+        assertEquals("Monospaced", info.get("fontFamily").getAsString());
+        assertTrue(info.get("fitToPage").getAsBoolean());
+
+        JsonObject status = JsonParser.parseString(plugin.status()).getAsJsonObject();
+        assertFalse(status.get("working").getAsBoolean());
+        assertEquals("Monospaced", status.get("fontFamily").getAsString());
+        assertTrue(status.get("fitToPage").getAsBoolean());
+
+        assertTrue(plugin.reset());
+        assertNull(plugin.fontFamily());
+        assertFalse(plugin.fitToPage());
+
+        PluginI18n.Bundle bundle = PluginI18n.bundle(Printer.class);
+        assertEquals(bundle.englishKeys(), bundle.japaneseKeys());
+
+        Object api = plugin.jsApi();
+        assertNotNull(api);
+        Set<String> exposed = Arrays.stream(api.getClass().getMethods())
+                .filter(m -> m.getDeclaringClass() != Object.class && Modifier.isPublic(m.getModifiers()))
+                .map(Method::getName)
+                .collect(Collectors.toSet());
+        assertTrue(exposed.contains("printWebPageDialog"));
+        assertTrue(exposed.contains("setFontFamily"));
+        assertTrue(exposed.contains("setFitToPage"));
+        assertTrue(exposed.contains("status"));
+        assertTrue(exposed.contains("lastError"));
+        assertTrue(exposed.contains("close"));
+        for (String hidden : List.of("initialize", "functionName", "state", "onLanguageChanged",
+                "onThemeChanged", "jsApi")) {
+            assertFalse(exposed.contains(hidden), "Hidden method exposed: " + hidden);
+        }
     }
 
     /**

@@ -145,6 +145,26 @@ public abstract class PluginSupport implements WebViewerPlugin {
         return host_.locale();
     }
 
+    @Override
+    public void onLanguageChanged(Locale locale) {
+        host_.onLanguageChanged(locale);
+    }
+
+    @Override
+    public String theme() {
+        return host_.theme();
+    }
+
+    @Override
+    public String themeStylesheetUrl() {
+        return host_.themeStylesheetUrl();
+    }
+
+    @Override
+    public void onThemeChanged(String theme) {
+        host_.onThemeChanged(theme);
+    }
+
     /**
      * name of a function of the page the plug-in has to execute : the plug-in writes the name in
      * the javascript it executes in the page, so a name which comes from the page can not carry an

@@ -3,6 +3,7 @@ package ken.mizoguch.webviewer.serial;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonSyntaxException;
 import gnu.io.CommPort;
@@ -71,6 +72,8 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
     private final ScriptNotifier[] notifiers_;
 
     private final Gson gson_ = new Gson();
+    private volatile String lastError_;
+    private final JsApi jsApi_ = new JsApi();
 
     /**
      *
@@ -114,7 +117,33 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
      *
      */
     public void licenses() {
-        new Licenses().show();
+        new Licenses().show(this);
+    }
+
+    /**
+     * Returns the most recent error message, or null when none.
+     *
+     * @return last error message or null
+     */
+    public String lastError() {
+        return lastError_;
+    }
+
+    /**
+     * Returns a compact JSON status snapshot of current serial state and configuration.
+     *
+     * @return JSON status object
+     */
+    public String status() {
+        JsonObject status = new JsonObject();
+        status.addProperty("opened", isOpen());
+        status.addProperty("portName", getName());
+        status.addProperty("baudRate", getBaudRate());
+        status.addProperty("charset", getCharset());
+        status.addProperty("newLine", getNewLineCharacter());
+        status.addProperty("available", available());
+        status.addProperty("lastError", lastError_);
+        return gson_.toJson(status);
     }
 
     /**
@@ -192,6 +221,26 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
             }
         }
         return gson_.toJson(retPortName);
+    }
+
+    /**
+     * Lists detected ports with ownership details as a JSON array of {@code {name, isCurrentlyOwned, owner}}.
+     *
+     * @return JSON array of port descriptor objects
+     */
+    public String getPortDetails() {
+        JsonArray details = new JsonArray();
+
+        for (Enumeration<?> enm = CommPortIdentifier.getPortIdentifiers(); enm.hasMoreElements();) {
+            if (enm.nextElement() instanceof CommPortIdentifier identifier) {
+                JsonObject obj = new JsonObject();
+                obj.addProperty("name", identifier.getName());
+                obj.addProperty("isCurrentlyOwned", identifier.isCurrentlyOwned());
+                obj.addProperty("owner", identifier.getCurrentOwner());
+                details.add(obj);
+            }
+        }
+        return gson_.toJson(details);
     }
 
     /**
@@ -579,12 +628,12 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
             throws TooManyListenersException, IOException, NoSuchPortException, PortInUseException,
             UnsupportedCommOperationException {
         if (owner_) {
-            write(FUNCTION_NAME, I18N.get(this, "serial.alreadyOpen"), true);
+            logError(I18N.get(this, "serial.alreadyOpen"));
             return false;
         }
         if ((name == null) || name.trim().isEmpty() || (baud <= 0) || !Double.isFinite(stopbits)
                 || (parity == null)) {
-            write(FUNCTION_NAME, I18N.get(this, "serial.arg.incorrect"), true);
+            logError(I18N.get(this, "serial.arg.incorrect"));
             return false;
         }
 
@@ -603,13 +652,13 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
                 dataBitsParam = SerialPort.DATABITS_8;
                 break;
             default:
-                write(FUNCTION_NAME, I18N.get(this, "serial.arg.incorrect"), true);
+                logError(I18N.get(this, "serial.arg.incorrect"));
                 return false;
         }
 
         long scaledStop = Math.round(stopbits * 10.0);
         if (Math.abs((stopbits * 10.0) - scaledStop) >= 1e-6) {
-            write(FUNCTION_NAME, I18N.get(this, "serial.arg.incorrect"), true);
+            logError(I18N.get(this, "serial.arg.incorrect"));
             return false;
         }
         int stopBitsParam;
@@ -624,7 +673,7 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
                 stopBitsParam = SerialPort.STOPBITS_2;
                 break;
             default:
-                write(FUNCTION_NAME, I18N.get(this, "serial.arg.incorrect"), true);
+                logError(I18N.get(this, "serial.arg.incorrect"));
                 return false;
         }
 
@@ -646,7 +695,7 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
                 parityParam = SerialPort.PARITY_SPACE;
                 break;
             default:
-                write(FUNCTION_NAME, I18N.get(this, "serial.arg.incorrect"), true);
+                logError(I18N.get(this, "serial.arg.incorrect"));
                 return false;
         }
 
@@ -656,7 +705,7 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
             if (com != null) {
                 com.close();
             }
-            write(FUNCTION_NAME, I18N.get(this, "serial.unsupported"), true);
+            logError(I18N.get(this, "serial.unsupported"));
             return false;
         }
         port_ = (SerialPort) com;
@@ -716,14 +765,14 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
      */
     public Boolean setCharset(String charsetName) {
         if ((charsetName == null) || charsetName.trim().isEmpty()) {
-            write(FUNCTION_NAME, I18N.get(this, "serial.charset.incorrect"), true);
+            logError(I18N.get(this, "serial.charset.incorrect"));
             return false;
         }
         try {
             charset_ = Charset.forName(charsetName.trim());
             return true;
         } catch (IllegalCharsetNameException | UnsupportedCharsetException ex) {
-            writeStackTrace(FUNCTION_NAME, ex);
+            logException(ex);
             return false;
         }
     }
@@ -743,7 +792,7 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
      */
     public Boolean setNewLineCharacter(String nl) {
         if ((nl == null) || nl.isEmpty()) {
-            write(FUNCTION_NAME, I18N.get(this, "serial.newLine.incorrect"), true);
+            logError(I18N.get(this, "serial.newLine.incorrect"));
             return false;
         }
         newLineCharacter_ = nl;
@@ -839,11 +888,11 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
         try {
             parsed = JsonParser.parseString(jsonArray);
         } catch (JsonSyntaxException ex) {
-            writeStackTrace(FUNCTION_NAME, ex);
+            logException(ex);
             return false;
         }
         if ((parsed == null) || !parsed.isJsonArray()) {
-            write(FUNCTION_NAME, I18N.get(this, "serial.byteArray.incorrect"), true);
+            logError(I18N.get(this, "serial.byteArray.incorrect"));
             return false;
         }
         JsonArray array = parsed.getAsJsonArray();
@@ -851,12 +900,12 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
         for (int i = 0; i < array.size(); i++) {
             JsonElement el = array.get(i);
             if ((el == null) || !el.isJsonPrimitive() || !el.getAsJsonPrimitive().isNumber()) {
-                write(FUNCTION_NAME, I18N.get(this, "serial.byteValue.incorrect", i), true);
+                logError(I18N.get(this, "serial.byteValue.incorrect", i));
                 return false;
             }
             double d = el.getAsDouble();
             if (!Double.isFinite(d) || (d != Math.rint(d)) || (d < 0) || (d > 255)) {
-                write(FUNCTION_NAME, I18N.get(this, "serial.byteValue.outOfRange", i), true);
+                logError(I18N.get(this, "serial.byteValue.outOfRange", i));
                 return false;
             }
             bytes[i] = (byte) ((int) d);
@@ -918,7 +967,7 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
             }
         }
         if ((cleaned.length() == 0) || ((cleaned.length() % 2) != 0)) {
-            write(FUNCTION_NAME, I18N.get(this, "serial.hex.incorrect"), true);
+            logError(I18N.get(this, "serial.hex.incorrect"));
             return false;
         }
         byte[] bytes = new byte[cleaned.length() / 2];
@@ -926,7 +975,7 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
             int hi = Character.digit(cleaned.charAt(i * 2), 16);
             int lo = Character.digit(cleaned.charAt((i * 2) + 1), 16);
             if ((hi < 0) || (lo < 0)) {
-                write(FUNCTION_NAME, I18N.get(this, "serial.hex.charIncorrect"), true);
+                logError(I18N.get(this, "serial.hex.charIncorrect"));
                 return false;
             }
             bytes[i] = (byte) ((hi << 4) | lo);
@@ -1236,6 +1285,23 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
         }
     }
 
+    private void logError(String message) {
+        lastError_ = message;
+        write(FUNCTION_NAME, message, true);
+    }
+
+    private void logException(Throwable ex) {
+        lastError_ = ((ex.getMessage() != null) && !ex.getMessage().isEmpty())
+                ? ex.getMessage()
+                : ex.getClass().getSimpleName();
+        writeStackTrace(FUNCTION_NAME, ex);
+    }
+
+    @Override
+    public Object jsApi() {
+        return jsApi_;
+    }
+
     /**
      *
      * @return
@@ -1280,7 +1346,7 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
             try {
                 writer.close();
             } catch (IOException ex) {
-                writeStackTrace(FUNCTION_NAME, ex);
+                logException(ex);
             }
         }
 
@@ -1290,7 +1356,7 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
             try {
                 reader.close();
             } catch (IOException ex) {
-                writeStackTrace(FUNCTION_NAME, ex);
+                logException(ex);
             }
         }
 
@@ -1319,6 +1385,219 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
             } finally {
                 port.close();
             }
+        }
+    }
+
+    /**
+     * Minimal JavaScript-facing facade hiding {@code SerialPortEventListener} and plug-in lifecycle internals.
+     */
+    public final class JsApi {
+
+        public void licenses() {
+            Serial.this.licenses();
+        }
+
+        public String lastError() {
+            return Serial.this.lastError();
+        }
+
+        public String status() {
+            return Serial.this.status();
+        }
+
+        public SerialPort getSerialPort() {
+            return Serial.this.getSerialPort();
+        }
+
+        public String getPortNames() {
+            return Serial.this.getPortNames();
+        }
+
+        public String getPortDetails() {
+            return Serial.this.getPortDetails();
+        }
+
+        public String getName() {
+            return Serial.this.getName();
+        }
+
+        public Integer getBaudRate() {
+            return Serial.this.getBaudRate();
+        }
+
+        public Integer getDataBits() {
+            return Serial.this.getDataBits();
+        }
+
+        public Double getStopBits() {
+            return Serial.this.getStopBits();
+        }
+
+        public String getParity() {
+            return Serial.this.getParity();
+        }
+
+        public void setFlowControlMode(boolean rtsctsIn, boolean rtsctsOut, boolean xonxoffIn,
+                boolean xonxoffOut) throws UnsupportedCommOperationException {
+            Serial.this.setFlowControlMode(rtsctsIn, rtsctsOut, xonxoffIn, xonxoffOut);
+        }
+
+        public String getFlowControlMode() {
+            return Serial.this.getFlowControlMode();
+        }
+
+        public Boolean isDTR() {
+            return Serial.this.isDTR();
+        }
+
+        public void setDTR(boolean state) {
+            Serial.this.setDTR(state);
+        }
+
+        public Boolean isRTS() {
+            return Serial.this.isRTS();
+        }
+
+        public void setRTS(boolean state) {
+            Serial.this.setRTS(state);
+        }
+
+        public Boolean isCTS() {
+            return Serial.this.isCTS();
+        }
+
+        public Boolean isDSR() {
+            return Serial.this.isDSR();
+        }
+
+        public Boolean isCD() {
+            return Serial.this.isCD();
+        }
+
+        public Boolean isRI() {
+            return Serial.this.isRI();
+        }
+
+        public void sendBreak(int duration) {
+            Serial.this.sendBreak(duration);
+        }
+
+        public void setNotifyDataAvailable(String func) {
+            Serial.this.setNotifyDataAvailable(func);
+        }
+
+        public void setNotifyOutputEmpty(String func) {
+            Serial.this.setNotifyOutputEmpty(func);
+        }
+
+        public void setNotifyBreakInterrupt(String func) {
+            Serial.this.setNotifyBreakInterrupt(func);
+        }
+
+        public void setNotifyCarrierDetect(String func) {
+            Serial.this.setNotifyCarrierDetect(func);
+        }
+
+        public void setNotifyCTS(String func) {
+            Serial.this.setNotifyCTS(func);
+        }
+
+        public void setNotifyDSR(String func) {
+            Serial.this.setNotifyDSR(func);
+        }
+
+        public void setNotifyFramingError(String func) {
+            Serial.this.setNotifyFramingError(func);
+        }
+
+        public void setNotifyOverrunError(String func) {
+            Serial.this.setNotifyOverrunError(func);
+        }
+
+        public void setNotifyParityError(String func) {
+            Serial.this.setNotifyParityError(func);
+        }
+
+        public void setNotifyRingIndicator(String func) {
+            Serial.this.setNotifyRingIndicator(func);
+        }
+
+        public Boolean open(String name, int baud, int databits, double stopbits, String parity)
+                throws TooManyListenersException, IOException, NoSuchPortException, PortInUseException,
+                UnsupportedCommOperationException {
+            return Serial.this.open(name, baud, databits, stopbits, parity);
+        }
+
+        public Boolean isOpen() {
+            return Serial.this.isOpen();
+        }
+
+        public Boolean setCharset(String charsetName) {
+            return Serial.this.setCharset(charsetName);
+        }
+
+        public String getCharset() {
+            return Serial.this.getCharset();
+        }
+
+        public Boolean setNewLineCharacter(String nl) {
+            return Serial.this.setNewLineCharacter(nl);
+        }
+
+        public String getNewLineCharacter() {
+            return Serial.this.getNewLineCharacter();
+        }
+
+        public void clear() {
+            Serial.this.clear();
+        }
+
+        public Integer available() {
+            return Serial.this.available();
+        }
+
+        public Integer read() {
+            return Serial.this.read();
+        }
+
+        public String readBytes(Integer maxBytes) {
+            return Serial.this.readBytes(maxBytes);
+        }
+
+        public Boolean writeBytes(String jsonArray) throws IOException {
+            return Serial.this.writeBytes(jsonArray);
+        }
+
+        public String readHex(Integer maxBytes) {
+            return Serial.this.readHex(maxBytes);
+        }
+
+        public Boolean writeHex(String hex) throws IOException {
+            return Serial.this.writeHex(hex);
+        }
+
+        public String readString(Integer maxBytes) {
+            return Serial.this.readString(maxBytes);
+        }
+
+        public String readLine() {
+            return Serial.this.readLine();
+        }
+
+        public Boolean write(String text) throws IOException {
+            return Serial.this.write(text);
+        }
+
+        public Boolean writeLine(String text) throws IOException {
+            return Serial.this.writeLine(text);
+        }
+
+        public Boolean isOwned() {
+            return Serial.this.isOwned();
+        }
+
+        public void close() {
+            Serial.this.close();
         }
     }
 

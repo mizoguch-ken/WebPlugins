@@ -1,8 +1,11 @@
 package ken.mizoguch.webviewer.webcam;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -17,6 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import javafx.application.Platform;
 import javafx.concurrent.Worker;
 import javafx.scene.image.Image;
@@ -24,6 +28,7 @@ import javafx.scene.web.WebEngine;
 import javafx.stage.Stage;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
+import ken.mizoguch.webviewer.plugin.kit.ScriptNotifier;
 import org.bytedeco.javacv.FrameGrabber;
 import org.bytedeco.javacv.OpenCVFrameGrabber;
 import org.bytedeco.opencv.opencv_core.Scalar;
@@ -150,6 +155,7 @@ public class WebCamTest {
         } catch (IllegalStateException ex) {
             // the JavaFX toolkit is already running
         }
+        Platform.setImplicitExit(false);
     }
 
     @AfterAll
@@ -205,10 +211,15 @@ public class WebCamTest {
             assertEquals(enTokens, jaTokens, "Placeholder mismatch for " + key);
         }
 
+        assertNull(get("webcamStage_"));
+        injectGrabber();
+        assertEquals(Boolean.TRUE, callFx(() -> webCam_.show()));
         System.setProperty(PluginI18n.PROPERTY_LANGUAGE, "ja");
         runFx(() -> webCam_.onLanguageChanged(Locale.JAPANESE));
         Stage stage = (Stage) get("webcamStage_");
+        assertNotNull(stage);
         assertEquals("Webカメラ", callFx(stage::getTitle));
+        runFx(() -> webCam_.close());
         assertFalse((Boolean) callFx(() -> webCam_.isPlaying()));
         assertTrue(recorder_.writes().contains("カメラデバイスが開かれていません"));
     }
@@ -658,5 +669,81 @@ public class WebCamTest {
         runFx(() -> webCam_.close());
         assertTrue(waitCounter(0, TASK_END_TIMEOUT_MILLIS));
         assertFalse(webCam_.isOpened());
+    }
+
+    @Test
+    @DisplayName("jsApi facade exposes only webcam controls and hides Service/lifecycle methods")
+    void jsApiFacadeHidesServiceAndLifecycleMethods() {
+        Object api = webCam_.jsApi();
+        assertNotNull(api);
+        Set<String> exposed = java.util.Arrays.stream(api.getClass().getMethods())
+                .filter(m -> m.getDeclaringClass() != Object.class && Modifier.isPublic(m.getModifiers()))
+                .map(Method::getName)
+                .collect(Collectors.toSet());
+
+        assertTrue(exposed.contains("open"));
+        assertTrue(exposed.contains("play"));
+        assertTrue(exposed.contains("stop"));
+        assertTrue(exposed.contains("close"));
+        assertTrue(exposed.contains("captureBase64"));
+        assertTrue(exposed.contains("captureDataUrl"));
+        assertTrue(exposed.contains("setNotifyResultBase64"));
+        assertTrue(exposed.contains("setNotifyResultDataUrl"));
+        assertTrue(exposed.contains("getSupportedImageColors"));
+        assertTrue(exposed.contains("status"));
+        assertTrue(exposed.contains("lastError"));
+
+        for (String hidden : List.of("initialize", "functionName", "state", "onLanguageChanged", "onThemeChanged",
+                "jsApi", "awaitTermination", "start", "cancel", "restart", "reset", "isRunning", "stateProperty")) {
+            assertFalse(exposed.contains(hidden), "Hidden method exposed: " + hidden);
+        }
+    }
+
+    @Test
+    @DisplayName("supported colors list, validation guards, navigation notifier reset, and status work")
+    void supportedColorsValidationAndStatusWork() throws Exception {
+        JsonArray colors = JsonParser.parseString(webCam_.getSupportedImageColors()).getAsJsonArray();
+        assertTrue(colors.size() > 50);
+        boolean hasGray = false;
+        for (var el : colors) {
+            if ("COLOR_BGR2GRAY".equals(el.getAsString())) {
+                hasGray = true;
+                break;
+            }
+        }
+        assertTrue(hasGray);
+
+        assertEquals(Boolean.FALSE, webCam_.setOpacity(-0.1d));
+        assertEquals(Boolean.FALSE, webCam_.setOpacity(1.1d));
+        assertEquals(Boolean.FALSE, webCam_.setOpacity(Double.NaN));
+        assertEquals(Boolean.FALSE, webCam_.setX(Double.POSITIVE_INFINITY));
+        assertEquals(Boolean.FALSE, webCam_.setY(Double.NEGATIVE_INFINITY));
+        assertNotNull(webCam_.lastError());
+
+        webCam_.setNotifyResultBase64("onFrameB64");
+        webCam_.setNotifyResultDataUrl("onFrameDataUrl");
+        ScriptNotifier nB64 = (ScriptNotifier) get("notifyResultBase64_");
+        ScriptNotifier nDataUrl = (ScriptNotifier) get("notifyResultDataUrl_");
+        assertEquals("onFrameB64", nB64.function());
+        assertEquals("onFrameDataUrl", nDataUrl.function());
+
+        webCam_.state(Worker.State.SUCCEEDED);
+        webCam_.state(Worker.State.RUNNING);
+        assertNull(nB64.function());
+        assertNull(nDataUrl.function());
+
+        injectGrabber();
+        assertEquals(Boolean.TRUE, callFx(() -> webCam_.setOpacity(0.85d)));
+        assertEquals(0.85d, (Double) callFx(() -> webCam_.getOpacity()), 1.0e-6d);
+        assertEquals(Boolean.TRUE, callFx(() -> webCam_.setAlwaysOnTop(true)));
+        assertTrue((Boolean) callFx(() -> webCam_.isAlwaysOnTop()));
+        runFx(() -> webCam_.onThemeChanged("dark"));
+        webCam_.setFitToWindow(false);
+        assertFalse(webCam_.isFitToWindow());
+
+        JsonObject status = JsonParser.parseString(webCam_.status()).getAsJsonObject();
+        assertTrue(status.get("opened").getAsBoolean());
+        assertFalse(status.get("playing").getAsBoolean());
+        assertFalse(status.get("fitToWindow").getAsBoolean());
     }
 }

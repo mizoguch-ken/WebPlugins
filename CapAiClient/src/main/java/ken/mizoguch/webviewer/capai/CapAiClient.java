@@ -18,11 +18,16 @@ public class CapAiClient extends LinkBoxClientPlugin {
      * show the licenses of the libraries the plug-in ships with
      */
     public void licenses() {
-        new Licenses().show();
+        new Licenses().show(this);
     }
 
     @Override
     public String functionName() {
         return FUNCTION_NAME;
+    }
+
+    @Override
+    public Object jsApi() {
+        return buildJsApi(this::licenses);
     }
 }

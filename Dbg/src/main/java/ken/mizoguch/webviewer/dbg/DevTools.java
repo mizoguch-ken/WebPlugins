@@ -3,6 +3,7 @@ package ken.mizoguch.webviewer.dbg;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import javafx.application.Platform;
 import javafx.concurrent.Worker;
 import javafx.scene.Scene;
@@ -10,7 +11,9 @@ import javafx.scene.image.Image;
 import javafx.scene.web.WebEngine;
 import javafx.scene.web.WebView;
 import javafx.stage.Stage;
+import javafx.stage.Window;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
+import ken.mizoguch.webviewer.plugin.kit.PluginTheme;
 import netscape.javascript.JSObject;
 
 /**
@@ -20,8 +23,8 @@ import netscape.javascript.JSObject;
  * created for the run, so the panel needs no network and the user of the panel does not read the
  * files of the page of an other user of the computer.<br>
  * The window of the panel is not modal : the page keeps working while the panel is read. The
- * plug-in gives itself to the panel under the name of the plug-in, so the panel calls the
- * functions of the plug-in as the page does.
+ * plug-in gives itself to the panel through a dedicated panel bridge, so the panel calls the
+ * panel functions of the plug-in cleanly.
  *
  * @author mizoguch-ken
  */
@@ -40,12 +43,15 @@ final class DevTools {
 
     private static final double WIDTH = 960;
     private static final double HEIGHT = 640;
+    private static final double MIN_WIDTH = 640;
+    private static final double MIN_HEIGHT = 420;
 
     private final Dbg host_;
     private final Bridge bridge_;
 
     private volatile Stage stage_;
     private volatile WebEngine engine_;
+    private volatile String themeOverride_;
 
     /**
      * the panel of the plug-in
@@ -67,16 +73,29 @@ final class DevTools {
         return stage_ != null;
     }
 
+    Window ownerWindow() {
+        Stage stage = stage_;
+        return (stage != null) ? stage : host_.ownerStage();
+    }
+
+    String effectiveTheme() {
+        String override = themeOverride_;
+        return ((override != null) && !override.isBlank())
+                ? PluginTheme.normalize(override)
+                : PluginTheme.resolve(host_);
+    }
+
     /**
      * show the panel of the plug-in : the window is written again when it is closed, the window
      * which is already open is only brought in front of the other ones
      */
     void open() {
-        Platform.runLater(() -> {
+        runOnFx(() -> {
             Stage opened = stage_;
 
             if (opened != null) {
                 opened.toFront();
+                opened.requestFocus();
                 return;
             }
             try {
@@ -88,18 +107,28 @@ final class DevTools {
     }
 
     void updateTitle() {
-        String title = I18N.get(host_, "dbg.devtools.title");
-        Runnable update = () -> {
+        updateTitle(PluginI18n.resolveLocale(host_));
+    }
+
+    void updateTitle(Locale locale) {
+        String title = I18N.get(locale, "dbg.devtools.title");
+        runOnFx(() -> {
             Stage window = stage_;
             if (window != null) {
                 window.setTitle(title);
             }
-        };
-        if (Platform.isFxApplicationThread()) {
-            update.run();
-        } else {
-            Platform.runLater(update);
-        }
+        });
+    }
+
+    void applyTheme(String theme) {
+        themeOverride_ = ((theme == null) || theme.isBlank()) ? null : PluginTheme.normalize(theme);
+        String resolved = effectiveTheme();
+        runOnFx(() -> {
+            Stage window = stage_;
+            if ((window != null) && (window.getScene() != null)) {
+                PluginTheme.applyToScene(window.getScene(), host_, resolved);
+            }
+        });
     }
 
     /**
@@ -130,6 +159,8 @@ final class DevTools {
         Stage window = new Stage();
 
         window.setTitle(I18N.get(host_, "dbg.devtools.title"));
+        window.setMinWidth(MIN_WIDTH);
+        window.setMinHeight(MIN_HEIGHT);
         Stage owner = host_.ownerStage();
 
         if (owner != null) {
@@ -140,7 +171,9 @@ final class DevTools {
             window.getIcons().addAll(icons);
         }
         window.setOnCloseRequest(event -> close());
-        window.setScene(new Scene(view, WIDTH, HEIGHT));
+        Scene scene = new Scene(view, WIDTH, HEIGHT);
+        PluginTheme.applyToScene(scene, host_, themeOverride_);
+        window.setScene(scene);
 
         stage_ = window;
         engine_ = panel;
@@ -149,8 +182,8 @@ final class DevTools {
     }
 
     /**
-     * the page of the panel is read : the plug-in is given to the panel and the panel reads the
-     * messages of the page which are kept already
+     * the page of the panel is read : the restricted panel bridge is given to the panel and the
+     * panel reads the messages of the page which are kept already
      *
      * @param panel engine of the panel
      */
@@ -162,7 +195,7 @@ final class DevTools {
             Object window = panel.executeScript("window");
 
             if (window instanceof JSObject object) {
-                object.setMember(host_.functionName(), host_);
+                object.setMember(host_.functionName(), host_.panelApi());
             }
         } catch (RuntimeException ex) {
             host_.writeStackTrace(host_.functionName(), ex);
@@ -176,7 +209,7 @@ final class DevTools {
      * the page are kept while the panel is closed and read again when the panel is opened again
      */
     void close() {
-        Platform.runLater(() -> {
+        runOnFx(() -> {
             bridge_.setPanel(null);
 
             Stage window = stage_;
@@ -187,5 +220,16 @@ final class DevTools {
                 window.close();
             }
         });
+    }
+
+    private static void runOnFx(Runnable task) {
+        if (Platform.isFxApplicationThread()) {
+            task.run();
+        } else {
+            try {
+                Platform.runLater(task);
+            } catch (IllegalStateException ignored) {
+            }
+        }
     }
 }

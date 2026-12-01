@@ -15,9 +15,12 @@ import javafx.concurrent.Worker;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.web.WebEngine;
+import javafx.stage.FileChooser;
 import javafx.stage.Stage;
+import javafx.stage.Window;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import ken.mizoguch.webviewer.plugin.kit.PluginSupport;
+import ken.mizoguch.webviewer.plugin.kit.PluginTheme;
 import ken.mizoguch.webviewer.plugin.kit.ScriptFunction;
 import ken.mizoguch.webviewer.plugin.kit.ScriptValue;
 import ken.mizoguch.webviewer.plugin.kit.SandboxPath;
@@ -63,10 +66,183 @@ public class Dbg extends PluginSupport {
     private final Bridge bridge_ = new Bridge(this);
     private final Agent agent_ = new Agent(this);
     private final DevTools devTools_ = new DevTools(this, bridge_);
+    private final PageJsApi jsApi_ = new PageJsApi();
+    private final PanelJsApi panelJsApi_ = new PanelJsApi();
 
     private Path filesDir_;
     private boolean isFilesWritten_;
     private volatile String version_;
+    private volatile String lastError_;
+
+    /**
+     * Restricted JavaScript API facade bound to {@code window.dbg} inside WebViewer pages.
+     */
+    public final class PageJsApi {
+
+        private PageJsApi() {
+        }
+
+        public void licenses() {
+            Dbg.this.licenses();
+        }
+
+        public void firebug() throws IOException {
+            Dbg.this.firebug();
+        }
+
+        public void devtools() {
+            Dbg.this.devtools();
+        }
+
+        public void devtoolsClose() {
+            Dbg.this.devtoolsClose();
+        }
+
+        public boolean isDevtools() {
+            return Dbg.this.isDevtools();
+        }
+
+        public void setConsoleHook(boolean state) {
+            Dbg.this.setConsoleHook(state);
+        }
+
+        public boolean isConsoleHook() {
+            return Dbg.this.isConsoleHook();
+        }
+
+        public String journal(String kind, String limit) {
+            return Dbg.this.journal(kind, limit);
+        }
+
+        public String cmd(String name, String arguments) {
+            return Dbg.this.cmd(name, arguments);
+        }
+
+        public void up(String kind, String json) {
+            Dbg.this.up(kind, json);
+        }
+
+        public void clear() {
+            Dbg.this.clear();
+        }
+
+        public void clearConsole() {
+            Dbg.this.clearConsole();
+        }
+
+        public void clearNetwork() {
+            Dbg.this.clearNetwork();
+        }
+
+        public boolean copyText(String text) {
+            return Dbg.this.copyText(text);
+        }
+
+        public String save(String kind, String file) {
+            return Dbg.this.save(kind, file);
+        }
+
+        public String exportJournal(String kind) {
+            return Dbg.this.exportJournal(kind);
+        }
+
+        public String version() {
+            return Dbg.this.version();
+        }
+
+        public void setConsoleOut(boolean state) {
+            Dbg.this.setConsoleOut(state);
+        }
+
+        public boolean isConsoleOut() {
+            return Dbg.this.isConsoleOut();
+        }
+
+        public void debug(String value) {
+            Dbg.this.debug(value);
+        }
+
+        public void info(String value) {
+            Dbg.this.info(value);
+        }
+
+        public void log(String value) {
+            Dbg.this.log(value);
+        }
+
+        public void error(String value) {
+            Dbg.this.error(value);
+        }
+
+        public void warn(String value) {
+            Dbg.this.warn(value);
+        }
+
+        public String lastError() {
+            return Dbg.this.lastError();
+        }
+
+        public String status() {
+            return Dbg.this.status();
+        }
+    }
+
+    /**
+     * Dedicated restricted bridge bound to {@code window.dbg} inside the DevTools panel itself.
+     */
+    public final class PanelJsApi {
+
+        private PanelJsApi() {
+        }
+
+        public void licenses() {
+            Dbg.this.licenses();
+        }
+
+        public String cmd(String name, String arguments) {
+            return Dbg.this.cmd(name, arguments);
+        }
+
+        public String journal(String kind, String limit) {
+            return Dbg.this.journal(kind, limit);
+        }
+
+        public String save(String kind, String file) {
+            return Dbg.this.save(kind, file);
+        }
+
+        public String exportJournal(String kind) {
+            return Dbg.this.exportJournal(kind);
+        }
+
+        public void clear() {
+            Dbg.this.clear();
+        }
+
+        public void clearConsole() {
+            Dbg.this.clearConsole();
+        }
+
+        public void clearNetwork() {
+            Dbg.this.clearNetwork();
+        }
+
+        public boolean copyText(String text) {
+            return Dbg.this.copyText(text);
+        }
+
+        public String version() {
+            return Dbg.this.version();
+        }
+
+        public String theme() {
+            return devTools_.effectiveTheme();
+        }
+
+        public void setTheme(String theme) {
+            Dbg.this.setTheme(theme);
+        }
+    }
 
     /**
      * the page and the window of the test of the plug-in, kept when the plug-in is not loaded by a
@@ -90,7 +266,45 @@ public class Dbg extends PluginSupport {
      * show the licenses of the libraries the jar of the plug-in ships with
      */
     public void licenses() {
-        new Licenses().show();
+        new Licenses().show(this);
+    }
+
+    /**
+     * @return the most recent error logged by this plug-in, or null
+     */
+    public String lastError() {
+        return lastError_;
+    }
+
+    /**
+     * @return runtime status snapshot JSON for the debugger plug-in
+     */
+    public String status() {
+        Journal journal = bridge_.journal();
+        String errField = (lastError_ == null)
+                ? (Json.string("lastError") + ":null")
+                : Json.field("lastError", lastError_);
+        return "{" + Json.field("devtools", devTools_.isOpen())
+                + "," + Json.field("hook", isHook_)
+                + "," + Json.field("consoleOut", isConsoleOut_)
+                + "," + Json.field("firebug", isFirebug_)
+                + "," + Json.field("consoleCount", journal.size(Journal.CONSOLE))
+                + "," + Json.field("networkCount", journal.size(Journal.NETWORK))
+                + "," + Json.field("dropped", journal.dropped())
+                + "," + Json.field("version", version())
+                + "," + Json.field("theme", devTools_.effectiveTheme())
+                + "," + errField
+                + "}";
+    }
+
+    /**
+     * updates the DevTools panel visual theme ({@code "light"} or {@code "dark"})
+     *
+     * @param theme requested theme identifier
+     */
+    public void setTheme(String theme) {
+        devTools_.applyTheme(theme);
+        bridge_.send("dbgUi.theme", "{\"theme\":" + Json.string(devTools_.effectiveTheme()) + "}");
     }
 
     /**
@@ -113,7 +327,7 @@ public class Dbg extends PluginSupport {
         final String build = local.resolve(FIREBUG_BUILD).toUri().toString();
         final String base = local.toUri().toString();
 
-        Platform.runLater(() -> {
+        runOnFx(() -> {
             WebEngine webEngine = pageEngine();
 
             if (webEngine == null) {
@@ -265,17 +479,58 @@ public class Dbg extends PluginSupport {
         if (text == null) {
             return false;
         }
-        Runnable task = () -> {
+        runOnFx(() -> {
             ClipboardContent content = new ClipboardContent();
             content.putString(text);
             Clipboard.getSystemClipboard().setContent(content);
-        };
-        if (Platform.isFxApplicationThread()) {
-            task.run();
-        } else {
-            Platform.runLater(task);
-        }
+        });
         return true;
+    }
+
+    /**
+     * opens a save file dialog to persistently export captured console or network logs as text or JSON
+     *
+     * @param kind {@code "network"} for network logs, otherwise console logs
+     * @return JSON result with {@code file}/{@code count}, {@code {"cancelled":true}}, or {@code {"error":...}}
+     */
+    public String exportJournal(String kind) {
+        if (!Platform.isFxApplicationThread()) {
+            return "{" + Json.field("error", I18N.get(this, "dbg.export.notFxThread")) + "}";
+        }
+        boolean net = Journal.NETWORK.equals(kind);
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle(I18N.get(this, net ? "dbg.export.title.network" : "dbg.export.title.console"));
+        chooser.setInitialFileName(net ? "network-log.txt" : "console-log.txt");
+        chooser.getExtensionFilters().addAll(
+                new FileChooser.ExtensionFilter(I18N.get(this, "dbg.export.filter.txt"), "*.txt"),
+                new FileChooser.ExtensionFilter(I18N.get(this, "dbg.export.filter.json"), "*.json"));
+        Path root = webPath();
+        if ((root != null) && Files.isDirectory(root)) {
+            chooser.setInitialDirectory(root.toFile());
+        }
+        Window owner = devTools_.ownerWindow();
+        java.io.File chosen = chooser.showSaveDialog(owner);
+        if (chosen == null) {
+            return "{" + Json.field("cancelled", true) + "}";
+        }
+        Path to = chosen.toPath();
+        Journal journal = bridge_.journal();
+        String journalKind = net ? Journal.NETWORK : Journal.CONSOLE;
+        String text = to.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".json")
+                ? journal.entries(journalKind, net ? Journal.NETWORK_MAX : Journal.CONSOLE_MAX)
+                : journal.text(journalKind);
+        try {
+            Path parent = to.getParent();
+            if ((parent != null) && !Files.isDirectory(parent)) {
+                Files.createDirectories(parent);
+            }
+            Files.writeString(to, text, StandardCharsets.UTF_8);
+        } catch (IOException ex) {
+            writeStackTrace(FUNCTION_NAME, ex);
+            return "{" + Json.field("error", I18N.get(this, "dbg.save.writeFailed", to.toString())) + "}";
+        }
+        return "{" + Json.field("file", to.toString().replace('\\', '/'))
+                + "," + Json.field("count", journal.size(journalKind)) + "}";
     }
 
     /**
@@ -465,7 +720,7 @@ public class Dbg extends PluginSupport {
         if (isConsoleOut_ && !isHook_) {
             write(FUNCTION_NAME, value, err);
         }
-        Platform.runLater(() -> {
+        runOnFx(() -> {
             WebEngine webEngine = pageEngine();
 
             if (webEngine != null) {
@@ -475,6 +730,15 @@ public class Dbg extends PluginSupport {
                 write(FUNCTION_NAME, value, err);
             }
         });
+    }
+
+    @Override
+    public Object jsApi() {
+        return jsApi_;
+    }
+
+    Object panelApi() {
+        return panelJsApi_;
     }
 
     @Override
@@ -498,7 +762,19 @@ public class Dbg extends PluginSupport {
     }
 
     @Override
+    public void writeStackTrace(String name, Throwable throwable) {
+        if (throwable != null) {
+            String msg = throwable.getMessage();
+            lastError_ = ((msg != null) && !msg.isEmpty()) ? msg : throwable.getClass().getSimpleName();
+        }
+        super.writeStackTrace(name, throwable);
+    }
+
+    @Override
     public void write(String name, String msg, boolean err) {
+        if (err && (msg != null) && !msg.isEmpty()) {
+            lastError_ = msg;
+        }
         writeToHostConsole(name, msg, err);
         bridge_.page(Bridge.LOG, message(err ? "error" : "log", "webviewer", Json.string(msg)));
     }
@@ -508,6 +784,7 @@ public class Dbg extends PluginSupport {
         devTools_.close();
         isHook_ = false;
         isFirebug_ = false;
+        lastError_ = null;
         removeFiles();
         super.close();
     }
@@ -634,7 +911,7 @@ public class Dbg extends PluginSupport {
         if ((engine == null) || (script == null) || script.isEmpty()) {
             return;
         }
-        Platform.runLater(() -> {
+        runOnFx(() -> {
             try {
                 engine.executeScript(script);
             } catch (RuntimeException ex) {
@@ -647,6 +924,17 @@ public class Dbg extends PluginSupport {
                 }
             }
         });
+    }
+
+    private static void runOnFx(Runnable task) {
+        if (Platform.isFxApplicationThread()) {
+            task.run();
+        } else {
+            try {
+                Platform.runLater(task);
+            } catch (IllegalStateException ignored) {
+            }
+        }
     }
 
     /**
@@ -673,13 +961,23 @@ public class Dbg extends PluginSupport {
                 + "," + Json.field("version", version())
                 + "," + Json.field("page", pageLocation())
                 + "," + Json.field("lang", lang)
+                + "," + Json.field("theme", devTools_.effectiveTheme())
                 + "}";
     }
 
     @Override
     public void onLanguageChanged(Locale locale) {
-        devTools_.updateTitle();
-        bridge_.send("dbgUi.state", panelState(locale));
+        super.onLanguageChanged(locale);
+        devTools_.updateTitle(locale);
+        String lang = PluginI18n.isJapanese(locale) ? PluginI18n.LANG_JA : PluginI18n.LANG_EN;
+        bridge_.send("dbgUi.lang", "{\"lang\":" + Json.string(lang) + "}");
+    }
+
+    @Override
+    public void onThemeChanged(String theme) {
+        super.onThemeChanged(theme);
+        devTools_.applyTheme(theme);
+        bridge_.send("dbgUi.theme", "{\"theme\":" + Json.string(devTools_.effectiveTheme()) + "}");
     }
 
     /**

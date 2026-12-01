@@ -1,5 +1,8 @@
 package ken.mizoguch.webviewer.ftp;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -7,20 +10,27 @@ import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.io.UnsupportedEncodingException;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import javafx.concurrent.Worker;
 import javafx.scene.image.Image;
 import javafx.scene.web.WebEngine;
 import javafx.stage.Stage;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
+import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import org.apache.commons.net.ftp.FTPClient;
+import org.apache.commons.net.ftp.FTPSClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -28,6 +38,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -505,7 +516,7 @@ public class FtpTest {
 
     @Test
     @DisplayName("explicit port, connection inspection, rmdir, active, noop, timeout and replies work")
-    void extendedFtpFeaturesWork() throws IOException {
+    void extendedFtpFeaturesWork() throws Exception {
         assertFalse(ftp_.isConnected());
         assertFalse(ftp_.active());
         assertFalse(ftp_.rmdir("/empty"));
@@ -530,6 +541,48 @@ public class FtpTest {
         assertTrue(ftp_.rmdir("old_dir"));
         assertTrue(server_.commands().contains("NOOP"));
         assertTrue(server_.commands().contains("RMD old_dir"));
+
+        JsonObject statusBeforeDisconnect = JsonParser.parseString(ftp_.status()).getAsJsonObject();
+        assertTrue(statusBeforeDisconnect.get("connected").getAsBoolean());
+        assertFalse(statusBeforeDisconnect.get("tls").getAsBoolean());
+        assertEquals(5000, statusBeforeDisconnect.get("timeoutMillis").getAsInt());
+
+        assertTrue(ftp_.disconnect());
+        assertFalse(ftp_.isConnected());
+        assertFalse(ftp_.disconnect());
+        assertNull(ftp_.listEntries(null));
+        assertEquals(NOT_CONNECTED, ftp_.lastError());
+
+        // FTPS switches client and enables TLS endpoint hostname verification
+        try {
+            ftp_.openFtps("127.0.0.1", 1, "user", "pass", false);
+        } catch (IOException ignored) {
+            // Expected connection refused on port 1; FTPS client is configured before connect()
+        }
+        Field ftpField = Ftp.class.getDeclaredField("ftpClient_");
+        ftpField.setAccessible(true);
+        Object currentClient = ftpField.get(ftp_);
+        assertTrue(currentClient instanceof FTPSClient);
+        assertTrue(((FTPSClient) currentClient).isEndpointCheckingEnabled());
+
+        PluginI18n.Bundle bundle = PluginI18n.bundle(Ftp.class);
+        assertEquals(bundle.englishKeys(), bundle.japaneseKeys());
+
+        Object api = ftp_.jsApi();
+        assertNotNull(api);
+        Set<String> exposed = Arrays.stream(api.getClass().getMethods())
+                .filter(m -> m.getDeclaringClass() != Object.class && Modifier.isPublic(m.getModifiers()))
+                .map(Method::getName)
+                .collect(Collectors.toSet());
+        assertTrue(exposed.contains("disconnect"));
+        assertTrue(exposed.contains("listEntries"));
+        assertTrue(exposed.contains("status"));
+        assertTrue(exposed.contains("lastError"));
+        assertTrue(exposed.contains("close"));
+        for (String hidden : List.of("initialize", "functionName", "state", "onLanguageChanged",
+                "onThemeChanged", "jsApi")) {
+            assertFalse(exposed.contains(hidden), "Hidden method exposed: " + hidden);
+        }
 
         ftp_.close();
         assertFalse(ftp_.isConnected());

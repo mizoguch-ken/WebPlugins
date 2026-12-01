@@ -31,6 +31,8 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
     private final ScriptNotifier serverResponse_;
     private final ScriptNotifier serverError_;
     private final Gson gson_;
+    private final JsApi jsApi_ = new JsApi();
+    private volatile String lastError_;
 
     /**
      * a CapAi server which reports the traffic of its Link Box to the page
@@ -49,7 +51,31 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
      *
      */
     public void licenses() {
-        new Licenses().show();
+        new Licenses().show(this);
+    }
+
+    /**
+     * Returns the most recent logged error message, or {@code null} when none has occurred.
+     *
+     * @return last error message or {@code null}
+     */
+    public String lastError() {
+        return lastError_;
+    }
+
+    /**
+     * Returns a JSON snapshot of the Link Box server state.
+     *
+     * @return JSON status object
+     */
+    public String status() {
+        JsonObject info = new JsonObject();
+        info.addProperty("running", linkBoxServer_.isRunning());
+        info.addProperty("listenPort", linkBoxServer_.getListenPort());
+        String local = getLocalAddress();
+        info.add("localAddress", (local != null) ? gson_.fromJson(local, JsonArray.class) : null);
+        info.addProperty("lastError", lastError_);
+        return gson_.toJson(info);
     }
 
     /**
@@ -198,9 +224,15 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
             }
             return gson_.toJson(localAddress);
         } catch (SocketException ex) {
-            writeStackTrace(FUNCTION_NAME, ex);
+            logException(ex);
         }
         return null;
+    }
+
+    private void logException(Throwable ex) {
+        String msg = ex.getMessage();
+        lastError_ = ((msg != null) && !msg.isBlank()) ? msg : ex.getClass().getSimpleName();
+        writeStackTrace(FUNCTION_NAME, ex);
     }
 
     @Override
@@ -234,7 +266,13 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
 
     @Override
     public void errorLinkBoxServer(int errorCode, String message) {
+        lastError_ = message;
         serverError_.send(errorCode + "," + ScriptValue.literal(message));
+    }
+
+    @Override
+    public Object jsApi() {
+        return jsApi_;
     }
 
     @Override
@@ -274,6 +312,72 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
         serverRequest_.clear();
         serverResponse_.clear();
         serverError_.clear();
+    }
+
+    /**
+     * Restricted JavaScript bridge exposing only script-facing APIs.
+     */
+    public final class JsApi {
+
+        public void licenses() {
+            CapAiServer.this.licenses();
+        }
+
+        public String lastError() {
+            return CapAiServer.this.lastError();
+        }
+
+        public String status() {
+            return CapAiServer.this.status();
+        }
+
+        public void setNotifyServerStart(String func) {
+            CapAiServer.this.setNotifyServerStart(func);
+        }
+
+        public void setNotifyServerStop(String func) {
+            CapAiServer.this.setNotifyServerStop(func);
+        }
+
+        public void setNotifyServerRequest(String func) {
+            CapAiServer.this.setNotifyServerRequest(func);
+        }
+
+        public void setNotifyServerResponse(String func) {
+            CapAiServer.this.setNotifyServerResponse(func);
+        }
+
+        public void setNotifyServerError(String func) {
+            CapAiServer.this.setNotifyServerError(func);
+        }
+
+        public Boolean isLinkBoxServerRunning() {
+            return CapAiServer.this.isLinkBoxServerRunning();
+        }
+
+        public Integer getListenPort() {
+            return CapAiServer.this.getListenPort();
+        }
+
+        public Boolean setListenPort(int port) {
+            return CapAiServer.this.setListenPort(port);
+        }
+
+        public Boolean openLinkBoxServer() {
+            return CapAiServer.this.openLinkBoxServer();
+        }
+
+        public Boolean closeLinkBoxServer() {
+            return CapAiServer.this.closeLinkBoxServer();
+        }
+
+        public String getLocalAddress() {
+            return CapAiServer.this.getLocalAddress();
+        }
+
+        public void close() {
+            CapAiServer.this.close();
+        }
     }
 
 }

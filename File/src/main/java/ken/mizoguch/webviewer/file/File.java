@@ -1,6 +1,8 @@
 package ken.mizoguch.webviewer.file;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -14,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.charset.UnsupportedCharsetException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
@@ -21,10 +24,12 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
+import javafx.concurrent.Worker;
+import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
@@ -48,8 +53,13 @@ public class File extends PluginSupport {
     private BufferedReader reader_;
     private OutputStreamWriter writer_;
     private String newLineCharacter_;
-    private final Set<Path> approvedPaths_ = new HashSet<>();
+    private final Set<Path> approvedPaths_ = ConcurrentHashMap.newKeySet();
+    private final Set<Path> approvedDirs_ = ConcurrentHashMap.newKeySet();
+    private final Object pageStateLock_ = new Object();
+    private boolean pageWasReady_;
+    private volatile String lastError_;
     private final Gson gson_ = new Gson();
+    private final JsApi jsApi_ = new JsApi();
 
     /**
      *
@@ -67,7 +77,30 @@ public class File extends PluginSupport {
      *
      */
     public void licenses() {
-        new Licenses().show();
+        new Licenses().show(this);
+    }
+
+    /**
+     * Returns the most recent error message, or null when none.
+     *
+     * @return last error message or null
+     */
+    public String lastError() {
+        return lastError_;
+    }
+
+    /**
+     * Returns a compact JSON status snapshot of current working directory and session approvals.
+     *
+     * @return JSON status object
+     */
+    public String status() {
+        JsonObject status = new JsonObject();
+        status.addProperty("currentDir", (directory_ != null) ? directory_.toString() : null);
+        status.addProperty("approvedFileCount", approvedPaths_.size());
+        status.addProperty("approvedDirCount", approvedDirs_.size());
+        status.addProperty("lastError", lastError_);
+        return gson_.toJson(status);
     }
 
     /**
@@ -175,6 +208,45 @@ public class File extends PluginSupport {
     }
 
     /**
+     * Lists directory entries with metadata as a JSON array of
+     * {@code {name, isFile, isDirectory, size, lastModifiedMillis}}.
+     *
+     * @param path directory path (null/empty uses current directory)
+     * @return JSON array of entry descriptors
+     * @throws IOException if directory cannot be listed
+     */
+    public String lsDetail(String path) throws IOException {
+        Path dir = ((path == null) || path.trim().isEmpty()) ? directory_ : getPath(path);
+        if ((dir == null) || !Files.isDirectory(dir)) {
+            throw new IOException(I18N.get(this, "file.notDirectory", path));
+        }
+        JsonArray entries = new JsonArray();
+        try (Stream<Path> list = Files.list(dir)) {
+            list.forEach(entry -> {
+                JsonObject obj = new JsonObject();
+                boolean isFile = Files.isRegularFile(entry);
+                boolean isDirectory = Files.isDirectory(entry);
+                long fileSize = 0L;
+                long modifiedMillis = 0L;
+                try {
+                    if (isFile) {
+                        fileSize = Files.size(entry);
+                    }
+                    modifiedMillis = Files.getLastModifiedTime(entry, LinkOption.NOFOLLOW_LINKS).toMillis();
+                } catch (IOException ignore) {
+                }
+                obj.addProperty("name", entry.getFileName().toString());
+                obj.addProperty("isFile", isFile);
+                obj.addProperty("isDirectory", isDirectory);
+                obj.addProperty("size", fileSize);
+                obj.addProperty("lastModifiedMillis", modifiedMillis);
+                entries.add(obj);
+            });
+        }
+        return gson_.toJson(entries);
+    }
+
+    /**
      *
      * @param src
      * @param dst
@@ -212,7 +284,7 @@ public class File extends PluginSupport {
             if (Files.isDirectory(file)) {
                 directory_ = file;
             } else {
-                write(FUNCTION_NAME, I18N.get(this, "file.path.incorrect", path), true);
+                logError(I18N.get(this, "file.path.incorrect", path));
             }
         }
         return (directory_ != null) ? directory_.toString() : null;
@@ -248,9 +320,10 @@ public class File extends PluginSupport {
     public Boolean rm(String path) throws IOException {
         Path file = getPath(path);
         Path root = (webPath_ != null) ? webPath_.toAbsolutePath().normalize() : null;
+        Path normalized = file.toAbsolutePath().normalize();
 
-        if ((root != null) && file.toAbsolutePath().normalize().equals(root)) {
-            write(FUNCTION_NAME, I18N.get(this, "file.path.incorrect", path), true);
+        if (((root != null) && normalized.equals(root)) || approvedDirs_.contains(normalized)) {
+            logError(I18N.get(this, "file.path.incorrect", path));
             return false;
         }
         if (Files.deleteIfExists(file)) {
@@ -350,17 +423,114 @@ public class File extends PluginSupport {
         return showChooser(title, description, extensions, true);
     }
 
+    /**
+     * Shows a multi-file open dialog, approving every selected file for the current page session.
+     *
+     * @param title dialog title
+     * @param initialDir initial directory (within sandbox or approved dirs; falls back to current dir)
+     * @param extensions comma/semicolon separated glob filters (e.g. {@code "*.txt,*.csv"})
+     * @return JSON array of selected absolute file paths, or {@code null} when canceled
+     */
+    public String openMultiDialog(String title, String initialDir, String extensions) {
+        FileChooser fileChooser = new FileChooser();
+        if (title != null) {
+            fileChooser.setTitle(title);
+        }
+        applyExtensionFilters(fileChooser, extensions, extensions);
+        Path init = resolveInitialDirectory(initialDir);
+        if (init != null) {
+            fileChooser.setInitialDirectory(init.toFile());
+        }
+        List<java.io.File> chosen = fileChooser.showOpenMultipleDialog(stage_);
+        if ((chosen == null) || chosen.isEmpty()) {
+            return null;
+        }
+        JsonArray results = new JsonArray();
+        for (java.io.File entry : chosen) {
+            if (entry != null) {
+                Path p = entry.toPath().toAbsolutePath().normalize();
+                approvePath(p);
+                results.add(p.toString());
+            }
+        }
+        return (results.size() == 0) ? null : gson_.toJson(results);
+    }
+
+    /**
+     * Shows a directory selection dialog, approving the chosen directory tree for the current page session.
+     *
+     * @param title dialog title
+     * @param initialDir initial directory (within sandbox or approved dirs; falls back to current dir)
+     * @return selected absolute directory path, or {@code null} when canceled
+     */
+    public String directoryDialog(String title, String initialDir) {
+        DirectoryChooser chooser = new DirectoryChooser();
+        if (title != null) {
+            chooser.setTitle(title);
+        }
+        Path init = resolveInitialDirectory(initialDir);
+        if (init != null) {
+            chooser.setInitialDirectory(init.toFile());
+        }
+        java.io.File chosen = chooser.showDialog(stage_);
+        if (chosen != null) {
+            Path dir = chosen.toPath().toAbsolutePath().normalize();
+            approveDirectory(dir);
+            return dir.toString();
+        }
+        return null;
+    }
+
+    /**
+     * Returns file/directory metadata as a JSON object, or {@code null} if invalid or disallowed.
+     *
+     * @param path file or directory path
+     * @return JSON metadata object or {@code null}
+     */
+    public String stat(String path) {
+        Path target = getStringToPath(path);
+        if (target == null) {
+            return null;
+        }
+        JsonObject obj = new JsonObject();
+        boolean sym = Files.isSymbolicLink(target);
+        boolean exists = sym || Files.exists(target);
+        boolean isFile = Files.isRegularFile(target);
+        boolean isDirectory = Files.isDirectory(target);
+        long fileSize = 0L;
+        long modifiedMillis = 0L;
+        if (exists) {
+            try {
+                if (isFile) {
+                    fileSize = Files.size(target);
+                }
+                modifiedMillis = Files.getLastModifiedTime(target, LinkOption.NOFOLLOW_LINKS).toMillis();
+            } catch (IOException ex) {
+                logException(ex);
+            }
+        }
+        obj.addProperty("exists", exists);
+        obj.addProperty("isFile", isFile);
+        obj.addProperty("isDirectory", isDirectory);
+        obj.addProperty("isSymbolicLink", sym);
+        obj.addProperty("size", fileSize);
+        obj.addProperty("lastModifiedMillis", modifiedMillis);
+        obj.addProperty("readable", Files.isReadable(target));
+        obj.addProperty("writable", Files.isWritable(target));
+        obj.addProperty("name", (target.getFileName() != null) ? target.getFileName().toString() : target.toString());
+        return gson_.toJson(obj);
+    }
+
     private String showChooser(String title, String description, String extensions, boolean save) {
         FileChooser fileChooser = new FileChooser();
 
         if (title != null) {
             fileChooser.setTitle(title);
         }
-        if ((description != null) && (extensions != null)) {
-            fileChooser.getExtensionFilters().add(new FileChooser.ExtensionFilter(description, extensions));
-        }
-        if ((directory_ != null) && Files.isDirectory(directory_)) {
-            fileChooser.setInitialDirectory(directory_.toFile());
+        applyExtensionFilters(fileChooser, description, extensions);
+        Path init = resolveInitialDirectory(null);
+        if (init != null) {
+            fileChooser.setInitialDirectory(init.toFile());
         }
 
         java.io.File file = save
@@ -374,6 +544,38 @@ public class File extends PluginSupport {
         return null;
     }
 
+    private void applyExtensionFilters(FileChooser fileChooser, String description, String extensions) {
+        if ((extensions == null) || extensions.trim().isEmpty()) {
+            return;
+        }
+        List<String> patterns = new ArrayList<>();
+        for (String token : extensions.split("[,;]")) {
+            String t = token.trim();
+            if (!t.isEmpty()) {
+                patterns.add(t);
+            }
+        }
+        if (!patterns.isEmpty()) {
+            String desc = ((description != null) && !description.trim().isEmpty())
+                    ? description
+                    : String.join(", ", patterns);
+            fileChooser.getExtensionFilters().add(new FileChooser.ExtensionFilter(desc, patterns));
+        }
+    }
+
+    private Path resolveInitialDirectory(String initialDir) {
+        if ((initialDir != null) && !initialDir.trim().isEmpty()) {
+            Path candidate = resolveSandboxedPath(initialDir);
+            if (candidate == null) {
+                candidate = resolveApprovedPath(initialDir);
+            }
+            if ((candidate != null) && Files.isDirectory(candidate)) {
+                return candidate;
+            }
+        }
+        return ((directory_ != null) && Files.isDirectory(directory_)) ? directory_ : null;
+    }
+
     /**
      * grant per-session access to a user-selected file path
      *
@@ -382,6 +584,17 @@ public class File extends PluginSupport {
     void approvePath(Path path) {
         if (path != null) {
             approvedPaths_.add(path.toAbsolutePath().normalize());
+        }
+    }
+
+    /**
+     * grant per-session access to a user-selected directory subtree
+     *
+     * @param dir directory chosen via directory dialog
+     */
+    void approveDirectory(Path dir) {
+        if (dir != null) {
+            approvedDirs_.add(dir.toAbsolutePath().normalize());
         }
     }
 
@@ -406,7 +619,7 @@ public class File extends PluginSupport {
                 if ((stringBuilder.length() + added) > TEXT_MAX_LENGTH) {
                     // the text of a page is used in the javascript of the page : an
                     // abnormal length is refused instead of filling the memory
-                    write(FUNCTION_NAME, I18N.get(this, "file.text.tooLong", path), true);
+                    logError(I18N.get(this, "file.text.tooLong", path));
                     return null;
                 }
                 if (!first) {
@@ -449,11 +662,11 @@ public class File extends PluginSupport {
         Path file = getPath(path);
 
         if (text == null) {
-            write(FUNCTION_NAME, I18N.get(this, "file.content.incorrect", path), true);
+            logError(I18N.get(this, "file.content.incorrect", path));
             return false;
         }
         if (text.length() > TEXT_MAX_LENGTH) {
-            write(FUNCTION_NAME, I18N.get(this, "file.text.tooLong", path), true);
+            logError(I18N.get(this, "file.text.tooLong", path));
             return false;
         }
         Charset resolvedCharset = resolveCharset(charset);
@@ -489,12 +702,12 @@ public class File extends PluginSupport {
     public String readAsBase64(String path) throws IOException {
         Path file = getPath(path);
         if (!Files.isRegularFile(file)) {
-            write(FUNCTION_NAME, I18N.get(this, "file.path.incorrect", path), true);
+            logError(I18N.get(this, "file.path.incorrect", path));
             return null;
         }
         long length = Files.size(file);
         if (length > BINARY_MAX_BYTES) {
-            write(FUNCTION_NAME, I18N.get(this, "file.tooLarge", path), true);
+            logError(I18N.get(this, "file.tooLarge", path));
             return null;
         }
         return Base64.getEncoder().encodeToString(Files.readAllBytes(file));
@@ -511,18 +724,18 @@ public class File extends PluginSupport {
     public Boolean writeAsBase64(String path, String base64) throws IOException {
         Path file = getPath(path);
         if (base64 == null) {
-            write(FUNCTION_NAME, I18N.get(this, "file.content.incorrect", path), true);
+            logError(I18N.get(this, "file.content.incorrect", path));
             return false;
         }
         byte[] bytes;
         try {
             bytes = Base64.getDecoder().decode(base64);
         } catch (IllegalArgumentException ex) {
-            write(FUNCTION_NAME, I18N.get(this, "file.content.incorrect", path), true);
+            logError(I18N.get(this, "file.content.incorrect", path));
             return false;
         }
         if (bytes.length > BINARY_MAX_BYTES) {
-            write(FUNCTION_NAME, I18N.get(this, "file.tooLarge", path), true);
+            logError(I18N.get(this, "file.tooLarge", path));
             return false;
         }
         Files.write(file, bytes);
@@ -699,7 +912,7 @@ public class File extends PluginSupport {
             try {
                 reader_.close();
             } catch (IOException ex) {
-                writeStackTrace(FUNCTION_NAME, ex);
+                logException(ex);
             }
             reader_ = null;
         }
@@ -713,7 +926,7 @@ public class File extends PluginSupport {
             try {
                 writer_.close();
             } catch (IOException ex) {
-                writeStackTrace(FUNCTION_NAME, ex);
+                logException(ex);
             }
             writer_ = null;
         }
@@ -734,7 +947,7 @@ public class File extends PluginSupport {
             file = resolveApprovedPath(path);
         }
         if (file == null) {
-            write(FUNCTION_NAME, I18N.get(this, "file.path.incorrect", path), true);
+            logError(I18N.get(this, "file.path.incorrect", path));
         }
         return file;
     }
@@ -771,19 +984,75 @@ public class File extends PluginSupport {
     }
 
     private Path resolveApprovedPath(String path) {
-        if ((path == null) || path.trim().isEmpty() || approvedPaths_.isEmpty()) {
+        if ((path == null) || path.trim().isEmpty()
+                || (approvedPaths_.isEmpty() && approvedDirs_.isEmpty())) {
+            return null;
+        }
+        String trimmed = path.trim();
+        if (trimmed.startsWith("~")) {
             return null;
         }
         try {
-            Path candidate = Paths.get(path.trim());
-            if (!candidate.isAbsolute()) {
+            Path candidate = Paths.get(trimmed);
+            if (candidate.isAbsolute()) {
+                Path normalized = candidate.toAbsolutePath().normalize();
+                if (approvedPaths_.contains(normalized)) {
+                    return normalized;
+                }
+                for (Path dir : approvedDirs_) {
+                    if (normalized.startsWith(dir)) {
+                        String rel = dir.equals(normalized) ? "." : dir.relativize(normalized).toString();
+                        Path checked = SandboxPath.resolve(dir, dir, rel);
+                        if (checked != null) {
+                            return checked;
+                        }
+                    }
+                }
                 return null;
             }
-            Path normalized = candidate.toAbsolutePath().normalize();
-            return approvedPaths_.contains(normalized) ? normalized : null;
+            if (directory_ != null) {
+                Path currentDir = directory_.toAbsolutePath().normalize();
+                for (Path dir : approvedDirs_) {
+                    if (currentDir.startsWith(dir)) {
+                        Path checked = SandboxPath.resolve(dir, currentDir, trimmed);
+                        if (checked != null) {
+                            return checked;
+                        }
+                    }
+                }
+            }
+            return null;
         } catch (InvalidPathException ex) {
             return null;
         }
+    }
+
+    private void clearApprovalsAndResetOutsideDir() {
+        approvedPaths_.clear();
+        approvedDirs_.clear();
+        if ((directory_ != null) && (webPath_ != null)) {
+            Path webRoot = webPath_.toAbsolutePath().normalize();
+            if (!directory_.toAbsolutePath().normalize().startsWith(webRoot)) {
+                directory_ = webPath_;
+            }
+        }
+    }
+
+    private void logError(String message) {
+        lastError_ = message;
+        write(FUNCTION_NAME, message, true);
+    }
+
+    private void logException(Throwable ex) {
+        lastError_ = ((ex.getMessage() != null) && !ex.getMessage().isEmpty())
+                ? ex.getMessage()
+                : ex.getClass().getSimpleName();
+        writeStackTrace(FUNCTION_NAME, ex);
+    }
+
+    @Override
+    public Object jsApi() {
+        return jsApi_;
     }
 
     @Override
@@ -800,9 +1069,204 @@ public class File extends PluginSupport {
     }
 
     @Override
+    public void state(Worker.State state) {
+        synchronized (pageStateLock_) {
+            if (state == Worker.State.SUCCEEDED) {
+                pageWasReady_ = true;
+            } else if (pageWasReady_
+                    && ((state == Worker.State.SCHEDULED) || (state == Worker.State.RUNNING))) {
+                clearApprovalsAndResetOutsideDir();
+                pageWasReady_ = false;
+            }
+        }
+    }
+
+    @Override
     public void close() {
         closeReader();
         closeWriter();
-        approvedPaths_.clear();
+        clearApprovalsAndResetOutsideDir();
+    }
+
+    /**
+     * JavaScript-facing facade hiding WebViewer lifecycle internals.
+     */
+    public final class JsApi {
+
+        public void licenses() {
+            File.this.licenses();
+        }
+
+        public String lastError() {
+            return File.this.lastError();
+        }
+
+        public String status() {
+            return File.this.status();
+        }
+
+        public String getNewLineCharacter() {
+            return File.this.getNewLineCharacter();
+        }
+
+        public void setNewLineCharacter(String c) {
+            File.this.setNewLineCharacter(c);
+        }
+
+        public Boolean createNewFile(String path) throws IOException {
+            return File.this.createNewFile(path);
+        }
+
+        public Boolean exists(String path) {
+            return File.this.exists(path);
+        }
+
+        public String pwd() {
+            return File.this.pwd();
+        }
+
+        public Boolean isDirectory(String path) {
+            return File.this.isDirectory(path);
+        }
+
+        public Boolean isFile(String path) {
+            return File.this.isFile(path);
+        }
+
+        public String ls() throws IOException {
+            return File.this.ls();
+        }
+
+        public String lsDir(String path) throws IOException {
+            return File.this.lsDir(path);
+        }
+
+        public String lsDetail(String path) throws IOException {
+            return File.this.lsDetail(path);
+        }
+
+        public String stat(String path) {
+            return File.this.stat(path);
+        }
+
+        public String mv(String src, String dst) throws IOException {
+            return File.this.mv(src, dst);
+        }
+
+        public String cp(String src, String dst) throws IOException {
+            return File.this.cp(src, dst);
+        }
+
+        public String cd(String path) {
+            return File.this.cd(path);
+        }
+
+        public String touch(String path, long time) throws IOException {
+            return File.this.touch(path, time);
+        }
+
+        public String mkdir(String path) throws IOException {
+            return File.this.mkdir(path);
+        }
+
+        public Boolean rm(String path) throws IOException {
+            return File.this.rm(path);
+        }
+
+        public Long lastModifiedDate(String path) throws IOException {
+            return File.this.lastModifiedDate(path);
+        }
+
+        public String name(String path) {
+            return File.this.name(path);
+        }
+
+        public String path(String path) {
+            return File.this.path(path);
+        }
+
+        public String type(String path) {
+            return File.this.type(path);
+        }
+
+        public Long size(String path) throws IOException {
+            return File.this.size(path);
+        }
+
+        public String openDialog(String title, String description, String extensions) {
+            return File.this.openDialog(title, description, extensions);
+        }
+
+        public String openMultiDialog(String title, String initialDir, String extensions) {
+            return File.this.openMultiDialog(title, initialDir, extensions);
+        }
+
+        public String saveDialog(String title, String description, String extensions) {
+            return File.this.saveDialog(title, description, extensions);
+        }
+
+        public String directoryDialog(String title, String initialDir) {
+            return File.this.directoryDialog(title, initialDir);
+        }
+
+        public String readAsText(String path, String charset) throws IOException {
+            return File.this.readAsText(path, charset);
+        }
+
+        public Boolean writeAsText(String path, String text, String charset) throws IOException {
+            return File.this.writeAsText(path, text, charset);
+        }
+
+        public Boolean appendAsText(String path, String text, String charset) throws IOException {
+            return File.this.appendAsText(path, text, charset);
+        }
+
+        public String readAsBase64(String path) throws IOException {
+            return File.this.readAsBase64(path);
+        }
+
+        public Boolean writeAsBase64(String path, String base64) throws IOException {
+            return File.this.writeAsBase64(path, base64);
+        }
+
+        public Boolean reader(String path, String charset) throws IOException {
+            return File.this.reader(path, charset);
+        }
+
+        public String readerReadLine() throws IOException {
+            return File.this.readerReadLine();
+        }
+
+        public void readerClose() {
+            File.this.readerClose();
+        }
+
+        public Boolean writer(String path, String charset) throws IOException {
+            return File.this.writer(path, charset);
+        }
+
+        public Boolean writerAppend(String path, String charset) throws IOException {
+            return File.this.writerAppend(path, charset);
+        }
+
+        public Boolean writerWrite(String text) throws IOException {
+            return File.this.writerWrite(text);
+        }
+
+        public Boolean writerWriteLine(String text) throws IOException {
+            return File.this.writerWriteLine(text);
+        }
+
+        public Boolean writerFlush() throws IOException {
+            return File.this.writerFlush();
+        }
+
+        public void writerClose() {
+            File.this.writerClose();
+        }
+
+        public void close() {
+            File.this.close();
+        }
     }
 }

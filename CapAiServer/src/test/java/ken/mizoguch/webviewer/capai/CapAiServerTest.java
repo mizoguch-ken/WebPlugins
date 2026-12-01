@@ -6,6 +6,7 @@ import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -143,6 +144,47 @@ public class CapAiServerTest {
             assertEquals(List.of("AKATT:AKATT00000101:0:1:1"), requests);
         } finally {
             channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    @DisplayName("tracks lastError, reports status JSON, checks i18n parity, and restricts jsApi()")
+    public void testStatusLastErrorI18nAndJsApiFacade() {
+        CapAiServer server = new CapAiServer();
+        try {
+            assertNull(server.lastError());
+            server.errorLinkBoxServer(12, "server boom");
+            assertEquals("server boom", server.lastError());
+
+            com.google.gson.JsonObject status = com.google.gson.JsonParser.parseString(server.status())
+                    .getAsJsonObject();
+            assertFalse(status.get("running").getAsBoolean());
+            assertTrue(status.has("listenPort"));
+            assertTrue(status.has("localAddress"));
+            assertEquals("server boom", status.get("lastError").getAsString());
+
+            ken.mizoguch.webviewer.plugin.kit.PluginI18n.Bundle bundle = ken.mizoguch.webviewer.plugin.kit.PluginI18n
+                    .bundle(CapAiServer.class);
+            assertEquals(bundle.englishKeys(), bundle.japaneseKeys());
+
+            Object facade = server.jsApi();
+            assertNotNull(facade);
+            org.junit.jupiter.api.Assertions.assertNotEquals(server, facade);
+            org.junit.jupiter.api.Assertions.assertSame(facade, server.jsApi());
+            java.util.Set<String> exposed = java.util.Arrays.stream(facade.getClass().getMethods())
+                    .filter(m -> m.getDeclaringClass() == facade.getClass())
+                    .map(java.lang.reflect.Method::getName)
+                    .collect(java.util.stream.Collectors.toSet());
+            assertEquals(
+                    java.util.Set.of("licenses", "lastError", "status",
+                            "setNotifyServerStart", "setNotifyServerStop", "setNotifyServerRequest",
+                            "setNotifyServerResponse", "setNotifyServerError",
+                            "isLinkBoxServerRunning", "getListenPort", "setListenPort",
+                            "openLinkBoxServer", "closeLinkBoxServer", "getLocalAddress", "close"),
+                    exposed);
+            assertEquals("server boom", ((CapAiServer.JsApi) facade).lastError());
+        } finally {
+            server.close();
         }
     }
 }

@@ -73,7 +73,7 @@ public final class Llm extends PluginSupport {
      * Opens a non-modal dialog displaying license notices bundled with the plug-in.
      */
     public void licenses() {
-        new Licenses().show();
+        new Licenses().show(this);
     }
 
     /**
@@ -164,6 +164,13 @@ public final class Llm extends PluginSupport {
         return taskApi_;
     }
 
+    private final JsApi jsApi_ = new JsApi();
+
+    @Override
+    public Object jsApi() {
+        return jsApi_;
+    }
+
     @Override
     public void initialize(WebViewerPlugin webViewer) {
         super.initialize(webViewer);
@@ -180,6 +187,91 @@ public final class Llm extends PluginSupport {
     @Override
     public void state(State state) {
         dispatcher_.onPageState(state);
+    }
+
+    /**
+     * Restricted JavaScript bridge exposing only script-facing APIs.
+     */
+    public final class JsApi {
+
+        /**
+         * Opens a non-modal dialog displaying license notices bundled with the plug-in.
+         */
+        public void licenses() {
+            Llm.this.licenses();
+        }
+
+        /**
+         * Returns plug-in architecture version string.
+         */
+        public String version() {
+            return Llm.this.version();
+        }
+
+        /**
+         * Returns the most recent error message logged by synchronous or validation calls, or
+         * {@code null} when no error has been recorded.
+         */
+        public String lastError() {
+            return Llm.this.lastError();
+        }
+
+        /**
+         * Registers a JavaScript callback {@code func(eventJson)} receiving events, or
+         * {@code null} to detach.
+         */
+        public void onEvent(String func) {
+            Llm.this.onEvent(func);
+        }
+
+        /**
+         * Returns a comprehensive JSON status snapshot.
+         */
+        public String status() {
+            return Llm.this.status();
+        }
+
+        /**
+         * Sub-API for the local in-process CPU Transformer model.
+         */
+        public LocalApi local() {
+            return Llm.this.local();
+        }
+
+        /**
+         * Sub-API for remote HTTP profiles and stateless requests.
+         */
+        public RemoteApi remote() {
+            return Llm.this.remote();
+        }
+
+        /**
+         * Sub-API for multi-turn conversation sessions.
+         */
+        public SessionApi sessions() {
+            return Llm.this.sessions();
+        }
+
+        /**
+         * Sub-API for RAG storage and embedding retrieval pipelines.
+         */
+        public RagApi rag() {
+            return Llm.this.rag();
+        }
+
+        /**
+         * Sub-API for biological two-origin memory.
+         */
+        public MemoryApi memory() {
+            return Llm.this.memory();
+        }
+
+        /**
+         * Sub-API for cross-lane task inspection and cancellation.
+         */
+        public TaskApi tasks() {
+            return Llm.this.tasks();
+        }
     }
 
     @Override

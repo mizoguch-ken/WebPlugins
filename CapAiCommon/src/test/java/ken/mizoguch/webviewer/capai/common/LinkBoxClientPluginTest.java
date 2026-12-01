@@ -262,5 +262,79 @@ public class LinkBoxClientPluginTest {
         assertEquals(LinkBoxEnums.BUZ_OFF, LinkBoxClientPlugin.parseBuz(null));
         assertNull(plugin_.setHostAddr("not json"));
     }
+
+    @Test
+    @DisplayName("rejects negative timeout, tracks lastError, emits status JSON, checks i18n parity")
+    public void testTimeoutGuardLastErrorStatusAndI18nParity() {
+        assertNull(plugin_.lastError());
+        assertEquals(Boolean.TRUE, plugin_.setLinkBoxClientConfig("127.0.0.1", 250));
+        assertEquals(Boolean.FALSE, plugin_.setLinkBoxClientConfig("127.0.0.1", -1));
+        assertNotNull(plugin_.lastError());
+        assertFalse(recorder_.writes().isEmpty());
+
+        plugin_.errorLinkBoxClient(7, "client boom");
+        assertEquals("client boom", plugin_.lastError());
+
+        com.google.gson.JsonObject status = com.google.gson.JsonParser.parseString(plugin_.status())
+                .getAsJsonObject();
+        assertFalse(status.get("running").getAsBoolean());
+        assertTrue(status.has("localAddress"));
+        assertEquals("127.0.0.1", status.get("serverAddress").getAsString());
+        assertTrue(status.has("connectionPort"));
+        assertEquals(250, status.get("timeout").getAsInt());
+        assertEquals("client boom", status.get("lastError").getAsString());
+
+        ken.mizoguch.webviewer.plugin.kit.PluginI18n.Bundle bundle = ken.mizoguch.webviewer.plugin.kit.PluginI18n
+                .bundle(LinkBoxClientPlugin.class);
+        assertEquals(bundle.englishKeys(), bundle.japaneseKeys());
+        assertTrue(bundle.englishKeys().contains("capai.arg.timeoutNegative"));
+        assertTrue(bundle.japaneseBundle().get("capai.arg.timeoutNegative").contains("{0}"));
+    }
+
+    @Test
+    @DisplayName("buildJsApi restricts exposed methods to script-facing APIs")
+    public void testBuildJsApiFacade() {
+        int[] licenseCalls = {0};
+        LinkBoxClientPlugin concrete = new LinkBoxClientPlugin() {
+            @Override
+            public String functionName() {
+                return "capaiClient";
+            }
+
+            @Override
+            public Object jsApi() {
+                return buildJsApi(() -> licenseCalls[0]++);
+            }
+        };
+        try {
+            Object facade = concrete.jsApi();
+            assertNotNull(facade);
+            org.junit.jupiter.api.Assertions.assertNotEquals(concrete, facade);
+            org.junit.jupiter.api.Assertions.assertSame(facade, concrete.jsApi());
+
+            java.util.Set<String> exposed = java.util.Arrays.stream(facade.getClass().getMethods())
+                    .filter(m -> m.getDeclaringClass() == facade.getClass())
+                    .map(java.lang.reflect.Method::getName)
+                    .collect(java.util.stream.Collectors.toSet());
+            assertEquals(
+                    java.util.Set.of(
+                            "licenses", "lastError", "status", "isLinkBoxClientRunning",
+                            "setNotifyClientStart", "setNotifyClientStop", "setNotifyClientRequest",
+                            "setNotifyClientResponse", "setNotifyClientError",
+                            "setLinkBoxClientConfig", "openLinkBoxClient", "closeLinkBoxClient",
+                            "getLocalAddress", "getServerAddress", "getTimeout", "getConnectionPort",
+                            "portClose", "getPortInfo", "initAK", "mnt", "addrAK",
+                            "setAutoATT", "clearAutoATT", "setL1", "getAK", "startDev",
+                            "demoAK", "clearAK", "lock", "unLock", "getLock", "clearLock",
+                            "getErrorCode", "clearErrorCode", "setIPAddr", "setHostAddr",
+                            "reboot", "close"),
+                    exposed);
+
+            ((LinkBoxClientPlugin.JsApi) facade).licenses();
+            assertEquals(1, licenseCalls[0]);
+        } finally {
+            concrete.close();
+        }
+    }
 }
 

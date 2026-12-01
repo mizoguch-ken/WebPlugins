@@ -10,8 +10,10 @@
 (function () {
     'use strict';
 
-    /* the current language of the panel */
+    /* the current language and visual theme of the panel */
     var lang = 'en';
+    var theme = 'dark';
+    var activeTab = 'console';
 
     /* the number of the messages the panel keeps in its own lists */
     var MAX_ROWS = 1000;
@@ -61,7 +63,17 @@
             'level.all': 'all',
             'console.time': 'time',
             'btn.clear': 'Clear',
+            'btn.copy': 'Copy',
             'btn.save': 'Save',
+            'btn.export': 'Export...',
+            'btn.theme': 'Theme',
+            'theme.dark': 'Dark',
+            'theme.light': 'Light',
+            'copy.consoleOk': 'Copied {0} console entries',
+            'copy.networkOk': 'Copied {0} network entries',
+            'copy.nothing': 'Nothing to copy',
+            'export.ok': 'Exported {1} entries to [{0}]',
+            'export.cancelled': 'Export cancelled',
             'btn.inspect': 'Inspect',
             'btn.reload': 'Reload',
             'btn.find': 'Find',
@@ -257,7 +269,17 @@
             'level.all': 'すべて',
             'console.time': '時刻',
             'btn.clear': 'クリア',
+            'btn.copy': 'コピー',
             'btn.save': '保存',
+            'btn.export': 'ファイル出力...',
+            'btn.theme': 'テーマ',
+            'theme.dark': 'ダーク',
+            'theme.light': 'ライト',
+            'copy.consoleOk': 'コンソール履歴 {0} 件をコピーしました',
+            'copy.networkOk': 'ネットワーク履歴 {0} 件をコピーしました',
+            'copy.nothing': 'コピーするデータがありません',
+            'export.ok': '{1} 件をファイルへ出力しました [{0}]',
+            'export.cancelled': 'エクスポートをキャンセルしました',
             'btn.inspect': '要素を検証',
             'btn.reload': '再読込',
             'btn.find': '検索',
@@ -534,6 +556,53 @@
                 + '  |  ' + tr('state.requests', lastState.network) + '  |  ' + tr('state.forgotten', lastState.dropped);
     }
 
+    function updateThemeButton() {
+        var btn = el('themeToggle');
+        if (btn) {
+            btn.textContent = tr((theme === 'light') ? 'theme.light' : 'theme.dark');
+            btn.title = tr('btn.theme');
+        }
+    }
+
+    function setTheme(nextTheme) {
+        var raw = String(nextTheme || '').toLowerCase();
+        var normalized = (raw === 'light') ? 'light' : 'dark';
+        theme = normalized;
+        if (document.body) {
+            document.body.className = (normalized === 'light') ? 'theme-light' : 'theme-dark';
+        }
+        updateThemeButton();
+    }
+
+    function updateMetrics() {
+        var box = el('metrics');
+        if (!box) {
+            return;
+        }
+        while (box.firstChild) {
+            box.removeChild(box.firstChild);
+        }
+        var errs = 0;
+        var warns = 0;
+        var index;
+        for (index = 0; index < logRows.length; index++) {
+            if (logRows[index].level === 'error') {
+                errs = errs + 1;
+            } else if (logRows[index].level === 'warn') {
+                warns = warns + 1;
+            }
+        }
+        if (errs > 0) {
+            box.appendChild(make('span', 'metric-pill err', 'E:' + errs));
+        }
+        if (warns > 0) {
+            box.appendChild(make('span', 'metric-pill warn', 'W:' + warns));
+        }
+        if (netRows.length > 0) {
+            box.appendChild(make('span', 'metric-pill', 'N:' + netRows.length));
+        }
+    }
+
     /**
      * switches panel UI language without issuing asynchronous agent calls
      *
@@ -550,7 +619,9 @@
             document.documentElement.lang = lang;
         }
         applyStaticI18n();
+        updateThemeButton();
         showState();
+        updateMetrics();
         about();
     }
 
@@ -850,6 +921,7 @@
         if (!replay) {
             draw(message);
         }
+        updateMetrics();
     }
 
     /**
@@ -1881,6 +1953,7 @@
         if (!replay) {
             line(request);
         }
+        updateMetrics();
     }
 
     /**
@@ -1918,6 +1991,10 @@
         }
         if ((request.status >= 400) || ((request.status === 0) && request.id)) {
             row.className = 'bad';
+        } else if ((request.status >= 300) && (request.status < 400)) {
+            row.className = 'st-redir';
+        } else if ((request.status >= 200) && (request.status < 300)) {
+            row.className = 'st-ok';
         }
         if ((filter && (String(request.url).toLowerCase().indexOf(filter) < 0))
                 || (kind && (String(request.kind) !== kind))
@@ -2288,6 +2365,7 @@
         while (el('log').firstChild) {
             el('log').removeChild(el('log').firstChild);
         }
+        updateMetrics();
     }
 
     function emptiedNetwork() {
@@ -2295,6 +2373,7 @@
         while (el('netbody').firstChild) {
             el('netbody').removeChild(el('netbody').firstChild);
         }
+        updateMetrics();
     }
 
     function emptied() {
@@ -2324,12 +2403,16 @@
             network: (data.network || 0),
             dropped: (data.dropped || 0)
         };
+        if (data.theme) {
+            setTheme(data.theme);
+        }
         if (data.lang) {
             lang = (data.lang === 'ja') ? 'ja' : 'en';
             if (document.documentElement) {
                 document.documentElement.lang = lang;
             }
             applyStaticI18n();
+            updateThemeButton();
         }
         showState();
 
@@ -2346,6 +2429,7 @@
             netted(held[index], true);
         }
         networks();
+        updateMetrics();
         told({ text: tr('notice.readingPage', plugin.page || tr('state.noAddress')) });
         askAbout();
     }
@@ -2358,6 +2442,20 @@
         /* the state of the plug-in */
         state: function (json) {
             state(json);
+        },
+
+        /* lightweight runtime language update without wiping logs */
+        lang: function (value) {
+            var parsed = read(value);
+            var next = (parsed && parsed.lang) ? parsed.lang : value;
+            setLang(next);
+        },
+
+        /* lightweight runtime theme update */
+        theme: function (value) {
+            var parsed = read(value);
+            var next = (parsed && parsed.theme) ? parsed.theme : value;
+            setTheme(next);
         },
 
         /* a message of the console of the page */
@@ -2410,6 +2508,7 @@
         var names = ['console', 'elements', 'sources', 'network', 'storage', 'about'];
         var index;
 
+        activeTab = name;
         for (index = 0; index < names.length; index++) {
             var on = (names[index] === name);
 
@@ -2519,6 +2618,88 @@
         writeSource(true);
     };
 
+    function formatArgText(arg) {
+        if (!arg || !arg.t) {
+            return String(arg || '');
+        }
+        if ((arg.t === 'string') || (arg.t === 'number') || (arg.t === 'boolean')
+                || (arg.t === 'node') || (arg.t === 'date') || (arg.t === 'regexp')) {
+            return String(arg.v);
+        }
+        if (arg.t === 'null' || arg.t === 'undefined') {
+            return arg.t;
+        }
+        if (arg.t === 'error') {
+            return String(arg.v || '') + (arg.s ? ('\n' + arg.s) : '');
+        }
+        return JSON.stringify(arg);
+    }
+
+    function copyVisibleConsole() {
+        var lines = [];
+        var index;
+        for (index = 0; index < logRows.length; index++) {
+            if (!fits(logRows[index])) {
+                continue;
+            }
+            var partsList = [];
+            var j;
+            for (j = 0; logRows[index].args && (j < logRows[index].args.length); j++) {
+                partsList.push(formatArgText(logRows[index].args[j]));
+            }
+            lines.push('[' + (logRows[index].level || 'log') + '] ' + partsList.join(' '));
+        }
+        if (!lines.length) {
+            el('saved').textContent = tr('copy.nothing');
+            return;
+        }
+        if (dbg.copyText && dbg.copyText(lines.join('\n'))) {
+            el('saved').textContent = tr('copy.consoleOk', lines.length);
+        }
+    }
+
+    function copyVisibleNetwork() {
+        var filter = el('netFilter').value.toLowerCase();
+        var kind = el('netKind').value;
+        var bad = el('netBad').checked;
+        var lines = [];
+        var index;
+        for (index = 0; index < netRows.length; index++) {
+            var req = netRows[index];
+            if ((filter && (String(req.url).toLowerCase().indexOf(filter) < 0))
+                    || (kind && (String(req.kind) !== kind))
+                    || (bad && !((req.status >= 400) || ((req.status === 0) && req.id)))) {
+                continue;
+            }
+            lines.push((req.method || 'GET') + ' ' + req.status + ' ' + req.url
+                    + ' (' + (req.duration || 0) + 'ms)');
+        }
+        if (!lines.length) {
+            told({ text: tr('copy.nothing') });
+            return;
+        }
+        if (dbg.copyText && dbg.copyText(lines.join('\n'))) {
+            told({ text: tr('copy.networkOk', lines.length) });
+        }
+    }
+
+    function exportLogs(kind) {
+        if (!dbg.exportJournal) {
+            return;
+        }
+        var held = read(dbg.exportJournal(kind));
+        if (held && held.cancelled) {
+            told({ text: tr('export.cancelled') });
+        } else if (held && held.file) {
+            if (kind === 'console') {
+                el('saved').textContent = held.file + ' (' + held.count + ')';
+            }
+            told({ text: tr('export.ok', held.file, held.count) });
+        } else if (held && held.error) {
+            told({ text: trAgent(held.error) });
+        }
+    }
+
     /* the messages of the page, kept by the plug-in for the user */
     el('save').onclick = function () {
         var held = read(dbg.save('console', 'journal.txt'));
@@ -2530,15 +2711,30 @@
             el('saved').textContent = (held && held.error) ? trAgent(held.error) : tr('save.nothing');
         }
     };
+    if (el('copyLog')) {
+        el('copyLog').onclick = copyVisibleConsole;
+    }
+    if (el('exportLog')) {
+        el('exportLog').onclick = function () {
+            exportLogs('console');
+        };
+    }
 
     /* the requests of the page */
     el('netClear').onclick = function () {
-        dbg.clear();
+        if (dbg.clearNetwork) {
+            dbg.clearNetwork();
+        } else {
+            dbg.clear();
+        }
     };
     el('netFilter').onkeyup = networks;
     el('netKind').onchange = networks;
     el('netBad').onchange = networks;
     el('netFiles').onclick = pageFiles;
+    if (el('netCopy')) {
+        el('netCopy').onclick = copyVisibleNetwork;
+    }
     el('netSave').onclick = function () {
         var held = read(dbg.save('network', 'network.txt'));
 
@@ -2546,6 +2742,75 @@
             told({ text: tr('save.networkOk', held.file) });
         } else {
             told({ text: (held && held.error) ? trAgent(held.error) : tr('save.nothing') });
+        }
+    };
+    if (el('netExport')) {
+        el('netExport').onclick = function () {
+            exportLogs('network');
+        };
+    }
+
+    /* theme toggle & resizable panes */
+    if (el('themeToggle')) {
+        el('themeToggle').onclick = function () {
+            var next = (theme === 'light') ? 'dark' : 'light';
+            setTheme(next);
+            if (dbg.setTheme) {
+                dbg.setTheme(next);
+            }
+        };
+    }
+
+    function attachSplitter(splitterId, leftId, containerId) {
+        var bar = el(splitterId);
+        var left = el(leftId);
+        var box = el(containerId);
+        if (!bar || !left || !box) {
+            return;
+        }
+        bar.onmousedown = function (downEvent) {
+            downEvent.preventDefault();
+            var startX = downEvent.clientX;
+            var startW = left.getBoundingClientRect().width;
+            var totalW = box.getBoundingClientRect().width;
+            document.onmousemove = function (moveEvent) {
+                var dx = moveEvent.clientX - startX;
+                var nextW = Math.max(150, Math.min(totalW - 180, startW + dx));
+                left.style.flex = '0 0 ' + nextW + 'px';
+                left.style.width = nextW + 'px';
+            };
+            document.onmouseup = function () {
+                document.onmousemove = null;
+                document.onmouseup = null;
+            };
+        };
+    }
+
+    attachSplitter('el-splitter', 'tree', 'el-split');
+    attachSplitter('src-splitter', 'srclist', 'src-split');
+
+    document.onkeydown = function (event) {
+        if (!event.ctrlKey) {
+            return;
+        }
+        if (event.keyCode === 76) {
+            event.preventDefault();
+            if (activeTab === 'network') {
+                el('netClear').onclick();
+            } else {
+                el('clear').onclick();
+            }
+        } else if (event.keyCode === 70) {
+            event.preventDefault();
+            if (activeTab === 'elements') {
+                el('query').focus();
+            } else if (activeTab === 'sources') {
+                el('srcWord').focus();
+            } else if (activeTab === 'network') {
+                el('netFilter').focus();
+            } else {
+                el('filter').focus();
+            }
         }
     };
 
@@ -2577,6 +2842,7 @@
     };
 
     applyStaticI18n();
+    setTheme(theme);
     askAbout();
     el('ask').focus();
 }());

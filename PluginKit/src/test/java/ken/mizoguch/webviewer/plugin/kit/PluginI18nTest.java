@@ -60,6 +60,17 @@ class PluginI18nTest {
         assertTrue(PluginI18n.isJapanese());
         assertEquals("ファイルパスが不正です [../secret]", bundle.get("kit.path.invalid", "../secret"));
 
+        System.setProperty(PluginI18n.PROPERTY_LANGUAGE, "ja-JP");
+        assertTrue(PluginI18n.isJapanese());
+
+        System.setProperty(PluginI18n.PROPERTY_LANGUAGE, "japanese");
+        assertTrue(PluginI18n.isJapanese());
+
+        Locale.setDefault(Locale.Category.DISPLAY, Locale.JAPAN);
+        System.setProperty(PluginI18n.PROPERTY_LANGUAGE, "auto");
+        assertTrue(PluginI18n.isJapanese());
+
+        Locale.setDefault(Locale.Category.DISPLAY, Locale.US);
         System.setProperty(PluginI18n.PROPERTY_LANGUAGE, "en");
         assertFalse(PluginI18n.isJapanese());
         assertEquals("Incorrect file path [../secret]", bundle.get("kit.path.invalid", "../secret"));

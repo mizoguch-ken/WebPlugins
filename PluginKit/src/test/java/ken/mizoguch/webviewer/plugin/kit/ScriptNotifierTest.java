@@ -146,4 +146,40 @@ public class ScriptNotifierTest {
         notifier.clear();
         assertEquals(0, notifier.pending());
     }
+
+    @Test
+    public void navigationResetClearsCallbackAndQueueAfterSucceeded() {
+        Host host = new Host();
+        ScriptNotifier notifier = new ScriptNotifier(host, () -> "dropped");
+
+        notifier.setFunction("onData");
+        notifier.setState(State.SUCCEEDED);
+        notifier.keep("'a'");
+        assertEquals(1, notifier.pending());
+
+        // Navigation reload after SUCCEEDED clears old DOM callback and pending messages
+        notifier.setState(State.RUNNING);
+        assertNull(notifier.function());
+        assertEquals(0, notifier.pending());
+    }
+
+    @Test
+    public void navigationResetCanBeDisabledWhenRequested() {
+        Host host = new Host();
+        ScriptNotifier notifier = new ScriptNotifier(host, () -> "dropped", false);
+
+        notifier.setFunction("onData");
+        notifier.setState(State.SUCCEEDED);
+        notifier.keep("'a'");
+        notifier.setState(State.RUNNING);
+
+        assertEquals("onData", notifier.function());
+        assertEquals(1, notifier.pending());
+    }
+
+    @Test
+    public void drainBatchCapConstantIsPositiveAndBounded() {
+        assertTrue(ScriptNotifier.DRAIN_BATCH_MAX > 0);
+        assertTrue(ScriptNotifier.DRAIN_BATCH_MAX <= ScriptNotifier.QUEUE_MAX);
+    }
 }

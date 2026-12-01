@@ -1,6 +1,8 @@
 package ken.mizoguch.webviewer.ftp;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -16,6 +18,7 @@ import java.nio.charset.UnsupportedCharsetException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Calendar;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import ken.mizoguch.webviewer.plugin.kit.PluginSupport;
@@ -42,7 +45,9 @@ public class Ftp extends PluginSupport {
     private int timeoutMillis_;
     private String controlEncoding_;
     private String newLineCharacter_;
+    private volatile String lastError_;
     private final Gson gson_;
+    private final JsApi jsApi_ = new JsApi();
 
     /**
      *
@@ -60,7 +65,34 @@ public class Ftp extends PluginSupport {
      *
      */
     public void licenses() {
-        new Licenses().show();
+        new Licenses().show(this);
+    }
+
+    /**
+     * Returns the most recent error message, or null when none.
+     *
+     * @return last error message or null
+     */
+    public String lastError() {
+        return lastError_;
+    }
+
+    /**
+     * Returns a compact JSON status snapshot of current FTP connection and client configuration.
+     *
+     * @return JSON status object
+     */
+    public String status() {
+        JsonObject status = new JsonObject();
+        status.addProperty("connected", ftpClient_.isConnected());
+        status.addProperty("replyCode", ftpClient_.getReplyCode());
+        status.addProperty("passiveMode",
+                ftpClient_.getDataConnectionMode() == FTPClient.PASSIVE_LOCAL_DATA_CONNECTION_MODE);
+        status.addProperty("timeoutMillis", timeoutMillis_);
+        status.addProperty("controlEncoding", controlEncoding_);
+        status.addProperty("tls", ftpClient_ instanceof FTPSClient);
+        status.addProperty("lastError", lastError_);
+        return gson_.toJson(status);
     }
 
     /**
@@ -70,19 +102,19 @@ public class Ftp extends PluginSupport {
     public void charset(String charset) {
         try {
             if ((charset == null) || charset.isEmpty()) {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.arg.incorrect"), true);
+                logError(I18N.get(this, "ftp.arg.incorrect"));
                 return;
             }
             resolveCharset(charset);
         } catch (UnsupportedEncodingException ex) {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.arg.incorrect"), true);
+            logError(I18N.get(this, "ftp.arg.incorrect"));
             return;
         }
         if (ftpClient_.isConnected()) {
             // the encoding of the control connection is used when the client connects : it can
             // not be changed while the client is connected, the connection has to be opened
             // again
-            write(FUNCTION_NAME, I18N.get(this, "ftp.charset.failed"), true);
+            logError(I18N.get(this, "ftp.charset.failed"));
             return;
         }
         controlEncoding_ = charset;
@@ -96,7 +128,7 @@ public class Ftp extends PluginSupport {
      */
     public Boolean setTimeout(int millis) {
         if (millis < 0) {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.arg.incorrect"), true);
+            logError(I18N.get(this, "ftp.arg.incorrect"));
             return false;
         }
         timeoutMillis_ = millis;
@@ -124,13 +156,13 @@ public class Ftp extends PluginSupport {
      */
     public Boolean binary() throws IOException {
         if (!ftpClient_.isConnected()) {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.notConnected"), true);
+            logError(I18N.get(this, "ftp.notConnected"));
             return false;
         }
         if (ftpClient_.setFileType(FTP.BINARY_FILE_TYPE)) {
             return true;
         }
-        write(FUNCTION_NAME, I18N.get(this, "ftp.fileType.failed"), true);
+        logError(I18N.get(this, "ftp.fileType.failed"));
         return false;
     }
 
@@ -140,13 +172,13 @@ public class Ftp extends PluginSupport {
      */
     public Boolean ascii() throws IOException {
         if (!ftpClient_.isConnected()) {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.notConnected"), true);
+            logError(I18N.get(this, "ftp.notConnected"));
             return false;
         }
         if (ftpClient_.setFileType(FTP.ASCII_FILE_TYPE)) {
             return true;
         }
-        write(FUNCTION_NAME, I18N.get(this, "ftp.fileType.failed"), true);
+        logError(I18N.get(this, "ftp.fileType.failed"));
         return false;
     }
 
@@ -176,7 +208,7 @@ public class Ftp extends PluginSupport {
      */
     public Boolean openWithPort(String host, int port, String username, String password) throws IOException {
         if ((port < 1) || (port > 65535)) {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.arg.incorrect"), true);
+            logError(I18N.get(this, "ftp.arg.incorrect"));
             return false;
         }
         return openConnection(host, port, username, password, false, false);
@@ -196,7 +228,7 @@ public class Ftp extends PluginSupport {
     public Boolean openFtps(String host, int port, String username, String password, boolean implicit)
             throws IOException {
         if ((port < 1) || (port > 65535)) {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.arg.incorrect"), true);
+            logError(I18N.get(this, "ftp.arg.incorrect"));
             return false;
         }
         return openConnection(host, port, username, password, true, implicit);
@@ -205,7 +237,7 @@ public class Ftp extends PluginSupport {
     private Boolean openConnection(String host, int port, String username, String password,
             boolean useTls, boolean implicit) throws IOException {
         if ((host == null) || host.isEmpty()) {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.arg.incorrect"), true);
+            logError(I18N.get(this, "ftp.arg.incorrect"));
             return false;
         }
 
@@ -219,7 +251,9 @@ public class Ftp extends PluginSupport {
             ftpClient_.disconnect();
         }
         if (useTls) {
-            ftpClient_ = new FTPSClient(implicit);
+            FTPSClient ftps = new FTPSClient(implicit);
+            ftps.setEndpointCheckingEnabled(true);
+            ftpClient_ = ftps;
         } else if (ftpClient_ instanceof FTPSClient) {
             ftpClient_ = new FTPClient();
         }
@@ -241,21 +275,36 @@ public class Ftp extends PluginSupport {
                         ftps.execPROT("P");
                     }
                     ftpClient_.setBufferSize(1024 * 1024);
+                    lastError_ = null;
                     return true;
                 } else {
                     ftpClient_.disconnect();
-                    write(FUNCTION_NAME, I18N.get(this, "ftp.login.failed"), true);
+                    logError(I18N.get(this, "ftp.login.failed"));
                 }
             } else {
                 ftpClient_.disconnect();
-                write(FUNCTION_NAME, I18N.get(this, "ftp.connect.failed"), true);
+                logError(I18N.get(this, "ftp.connect.failed"));
             }
         } catch (IOException ex) {
             // commons-net may leave the socket open when it refuses the greeting or login
             disconnectQuietly();
+            logException(ex);
             throw ex;
         }
         return false;
+    }
+
+    /**
+     * Logs out and disconnects any active FTP connection while keeping client settings.
+     *
+     * @return {@code true} if an active connection was closed cleanly
+     */
+    public Boolean disconnect() {
+        if (!ftpClient_.isConnected()) {
+            return false;
+        }
+        close();
+        return !ftpClient_.isConnected();
     }
 
     /**
@@ -307,7 +356,7 @@ public class Ftp extends PluginSupport {
             ftpClient_.enterLocalPassiveMode();
             return true;
         }
-        write(FUNCTION_NAME, I18N.get(this, "ftp.notConnected"), true);
+        logError(I18N.get(this, "ftp.notConnected"));
         return false;
     }
 
@@ -320,7 +369,7 @@ public class Ftp extends PluginSupport {
             ftpClient_.enterLocalActiveMode();
             return true;
         }
-        write(FUNCTION_NAME, I18N.get(this, "ftp.notConnected"), true);
+        logError(I18N.get(this, "ftp.notConnected"));
         return false;
     }
 
@@ -331,7 +380,7 @@ public class Ftp extends PluginSupport {
      */
     public Boolean noop() throws IOException {
         if (!ftpClient_.isConnected()) {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.notConnected"), true);
+            logError(I18N.get(this, "ftp.notConnected"));
             return false;
         }
         return ftpClient_.sendNoOp();
@@ -346,7 +395,7 @@ public class Ftp extends PluginSupport {
             FTPFile[] files = ftpClient_.listFiles();
             return gson_.toJson(files);
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.notConnected"), true);
+            logError(I18N.get(this, "ftp.notConnected"));
         }
         return null;
     }
@@ -359,15 +408,54 @@ public class Ftp extends PluginSupport {
      */
     public String lsDir(String path) throws IOException {
         if (!ftpClient_.isConnected()) {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.notConnected"), true);
+            logError(I18N.get(this, "ftp.notConnected"));
             return null;
         }
         if ((path == null) || path.isEmpty()) {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.arg.incorrect"), true);
+            logError(I18N.get(this, "ftp.arg.incorrect"));
             return null;
         }
         FTPFile[] files = ftpClient_.listFiles(path);
         return gson_.toJson(files);
+    }
+
+    /**
+     * Lists normalized remote directory entries as a JSON array of
+     * {@code {name, type, size, timestampMillis, link}}.
+     *
+     * @param path remote directory or pattern ({@code null}/empty lists current directory)
+     * @return JSON array of entry descriptors, or {@code null} when not connected
+     * @throws IOException on transfer/protocol failure
+     */
+    public String listEntries(String path) throws IOException {
+        if (!ftpClient_.isConnected()) {
+            logError(I18N.get(this, "ftp.notConnected"));
+            return null;
+        }
+        FTPFile[] files = ((path == null) || path.isEmpty())
+                ? ftpClient_.listFiles()
+                : ftpClient_.listFiles(path);
+        JsonArray entries = new JsonArray();
+        if (files != null) {
+            for (FTPFile file : files) {
+                if (file == null) {
+                    continue;
+                }
+                JsonObject obj = new JsonObject();
+                obj.addProperty("name", file.getName());
+                String type = file.isDirectory() ? "directory"
+                        : (file.isSymbolicLink() ? "symlink" : (file.isFile() ? "file" : "unknown"));
+                obj.addProperty("type", type);
+                obj.addProperty("size", file.getSize());
+                Calendar ts = file.getTimestamp();
+                obj.addProperty("timestampMillis", (ts != null) ? ts.getTimeInMillis() : 0L);
+                if (file.getLink() != null) {
+                    obj.addProperty("link", file.getLink());
+                }
+                entries.add(obj);
+            }
+        }
+        return gson_.toJson(entries);
     }
 
     /**
@@ -393,16 +481,16 @@ public class Ftp extends PluginSupport {
     public Boolean cd(String path) throws IOException {
         if (ftpClient_.isConnected()) {
             if ((path == null) || path.isEmpty()) {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.arg.incorrect"), true);
+                logError(I18N.get(this, "ftp.arg.incorrect"));
                 return false;
             }
             if (ftpClient_.changeWorkingDirectory(path)) {
                 return true;
             } else {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.cd.failed"), true);
+                logError(I18N.get(this, "ftp.cd.failed"));
             }
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.notConnected"), true);
+            logError(I18N.get(this, "ftp.notConnected"));
         }
         return false;
     }
@@ -416,16 +504,16 @@ public class Ftp extends PluginSupport {
     public Boolean mkdir(String path) throws IOException {
         if (ftpClient_.isConnected()) {
             if ((path == null) || path.isEmpty()) {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.arg.incorrect"), true);
+                logError(I18N.get(this, "ftp.arg.incorrect"));
                 return false;
             }
             if (ftpClient_.makeDirectory(path)) {
                 return true;
             } else {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.mkdir.failed"), true);
+                logError(I18N.get(this, "ftp.mkdir.failed"));
             }
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.notConnected"), true);
+            logError(I18N.get(this, "ftp.notConnected"));
         }
         return false;
     }
@@ -439,16 +527,16 @@ public class Ftp extends PluginSupport {
     public Boolean rmdir(String path) throws IOException {
         if (ftpClient_.isConnected()) {
             if ((path == null) || path.isEmpty()) {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.arg.incorrect"), true);
+                logError(I18N.get(this, "ftp.arg.incorrect"));
                 return false;
             }
             if (ftpClient_.removeDirectory(path)) {
                 return true;
             } else {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.rmdir.failed"), true);
+                logError(I18N.get(this, "ftp.rmdir.failed"));
             }
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.notConnected"), true);
+            logError(I18N.get(this, "ftp.notConnected"));
         }
         return false;
     }
@@ -462,16 +550,16 @@ public class Ftp extends PluginSupport {
     public Boolean delete(String path) throws IOException {
         if (ftpClient_.isConnected()) {
             if ((path == null) || path.isEmpty()) {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.arg.incorrect"), true);
+                logError(I18N.get(this, "ftp.arg.incorrect"));
                 return false;
             }
             if (ftpClient_.deleteFile(path)) {
                 return true;
             } else {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.delete.failed"), true);
+                logError(I18N.get(this, "ftp.delete.failed"));
             }
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.notConnected"), true);
+            logError(I18N.get(this, "ftp.notConnected"));
         }
         return false;
     }
@@ -486,16 +574,16 @@ public class Ftp extends PluginSupport {
     public Boolean rename(String from, String to) throws IOException {
         if (ftpClient_.isConnected()) {
             if ((from == null) || from.isEmpty() || (to == null) || to.isEmpty()) {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.arg.incorrect"), true);
+                logError(I18N.get(this, "ftp.arg.incorrect"));
                 return false;
             }
             if (ftpClient_.rename(from, to)) {
                 return true;
             } else {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.rename.failed"), true);
+                logError(I18N.get(this, "ftp.rename.failed"));
             }
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.notConnected"), true);
+            logError(I18N.get(this, "ftp.notConnected"));
         }
         return false;
     }
@@ -510,7 +598,7 @@ public class Ftp extends PluginSupport {
     public Boolean get(String from, String to) throws IOException {
         if (ftpClient_.isConnected()) {
             if ((from == null) || from.isEmpty()) {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.arg.incorrect"), true);
+                logError(I18N.get(this, "ftp.arg.incorrect"));
                 return null;
             }
             // the file of the computer is written in the directory of the page : a path which
@@ -518,18 +606,18 @@ public class Ftp extends PluginSupport {
             Path file = SandboxPath.resolve(webPath_, null, to);
 
             if (file == null) {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.path.incorrect", to), true);
+                logError(I18N.get(this, "ftp.path.incorrect", to));
                 return null;
             }
             try (OutputStream outputStream = Files.newOutputStream(file)) {
                 if (ftpClient_.retrieveFile(from, outputStream)) {
                     return true;
                 } else {
-                    write(FUNCTION_NAME, I18N.get(this, "ftp.get.failed"), true);
+                    logError(I18N.get(this, "ftp.get.failed"));
                 }
             }
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.notConnected"), true);
+            logError(I18N.get(this, "ftp.notConnected"));
         }
         return null;
     }
@@ -544,7 +632,7 @@ public class Ftp extends PluginSupport {
     public Boolean put(String from, String to) throws IOException {
         if (ftpClient_.isConnected()) {
             if ((to == null) || to.isEmpty()) {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.arg.incorrect"), true);
+                logError(I18N.get(this, "ftp.arg.incorrect"));
                 return null;
             }
             // the file of the computer is read in the directory of the page : a path which
@@ -552,18 +640,18 @@ public class Ftp extends PluginSupport {
             Path file = SandboxPath.resolve(webPath_, null, from);
 
             if (file == null) {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.path.incorrect", from), true);
+                logError(I18N.get(this, "ftp.path.incorrect", from));
                 return null;
             }
             try (InputStream inputStream = Files.newInputStream(file)) {
                 if (ftpClient_.storeFile(to, inputStream)) {
                     return true;
                 } else {
-                    write(FUNCTION_NAME, I18N.get(this, "ftp.put.failed"), true);
+                    logError(I18N.get(this, "ftp.put.failed"));
                 }
             }
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.notConnected"), true);
+            logError(I18N.get(this, "ftp.notConnected"));
         }
         return null;
     }
@@ -578,13 +666,13 @@ public class Ftp extends PluginSupport {
     public String readAsText(String path, String charset) throws UnsupportedEncodingException, IOException {
         if (ftpClient_.isConnected()) {
             if ((path == null) || path.isEmpty()) {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.arg.incorrect"), true);
+                logError(I18N.get(this, "ftp.arg.incorrect"));
                 return null;
             }
             Charset resolvedCharset = resolveCharset(charset);
             InputStream stream = ftpClient_.retrieveFileStream(path);
             if (stream == null) {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.get.failed"), true);
+                logError(I18N.get(this, "ftp.get.failed"));
                 return null;
             }
             String result = null;
@@ -597,7 +685,7 @@ public class Ftp extends PluginSupport {
                 while ((line = bufferedReader.readLine()) != null) {
                     int added = (first ? 0 : newLineCharacter_.length()) + line.length();
                     if ((stringBuilder.length() + added) > TEXT_MAX_LENGTH) {
-                        write(FUNCTION_NAME, I18N.get(this, "ftp.file.tooLarge", path), true);
+                        logError(I18N.get(this, "ftp.file.tooLarge", path));
                         aborted = true;
                         break;
                     }
@@ -622,9 +710,9 @@ public class Ftp extends PluginSupport {
             if (ftpClient_.completePendingCommand()) {
                 return result;
             }
-            write(FUNCTION_NAME, I18N.get(this, "ftp.get.failed"), true);
+            logError(I18N.get(this, "ftp.get.failed"));
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.notConnected"), true);
+            logError(I18N.get(this, "ftp.notConnected"));
         }
         return null;
     }
@@ -640,13 +728,13 @@ public class Ftp extends PluginSupport {
     public Boolean writeAsText(String path, String text, String charset) throws IOException {
         if (ftpClient_.isConnected()) {
             if ((path == null) || path.isEmpty() || (text == null)) {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.arg.incorrect"), true);
+                logError(I18N.get(this, "ftp.arg.incorrect"));
                 return false;
             }
             Charset resolvedCharset = resolveCharset(charset);
             OutputStream stream = ftpClient_.storeFileStream(path);
             if (stream == null) {
-                write(FUNCTION_NAME, I18N.get(this, "ftp.put.failed"), true);
+                logError(I18N.get(this, "ftp.put.failed"));
                 return false;
             }
             try (OutputStreamWriter outputStreamWriter = new OutputStreamWriter(stream,
@@ -667,9 +755,9 @@ public class Ftp extends PluginSupport {
             if (ftpClient_.completePendingCommand()) {
                 return true;
             }
-            write(FUNCTION_NAME, I18N.get(this, "ftp.put.failed"), true);
+            logError(I18N.get(this, "ftp.put.failed"));
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "ftp.notConnected"), true);
+            logError(I18N.get(this, "ftp.notConnected"));
         }
         return false;
     }
@@ -685,6 +773,23 @@ public class Ftp extends PluginSupport {
             err.initCause(ex);
             throw err;
         }
+    }
+
+    private void logError(String message) {
+        lastError_ = message;
+        write(FUNCTION_NAME, message, true);
+    }
+
+    private void logException(Throwable ex) {
+        lastError_ = ((ex.getMessage() != null) && !ex.getMessage().isEmpty())
+                ? ex.getMessage()
+                : ex.getClass().getSimpleName();
+        writeStackTrace(FUNCTION_NAME, ex);
+    }
+
+    @Override
+    public Object jsApi() {
+        return jsApi_;
     }
 
     @Override
@@ -713,17 +818,160 @@ public class Ftp extends PluginSupport {
         if (ftpClient_.isConnected()) {
             try {
                 if (!ftpClient_.logout()) {
-                    write(FUNCTION_NAME, I18N.get(this, "ftp.logout.failed"), true);
+                    logError(I18N.get(this, "ftp.logout.failed"));
                 }
             } catch (IOException ex) {
-                writeStackTrace(FUNCTION_NAME, ex);
+                logException(ex);
             } finally {
                 try {
                     ftpClient_.disconnect();
                 } catch (IOException ex) {
-                    writeStackTrace(FUNCTION_NAME, ex);
+                    logException(ex);
                 }
             }
+        }
+    }
+
+    /**
+     * JavaScript-facing facade hiding WebViewer host and lifecycle internals.
+     */
+    public final class JsApi {
+
+        public void licenses() {
+            Ftp.this.licenses();
+        }
+
+        public String lastError() {
+            return Ftp.this.lastError();
+        }
+
+        public String status() {
+            return Ftp.this.status();
+        }
+
+        public void charset(String charset) {
+            Ftp.this.charset(charset);
+        }
+
+        public Boolean setTimeout(int millis) {
+            return Ftp.this.setTimeout(millis);
+        }
+
+        public Integer getTimeout() {
+            return Ftp.this.getTimeout();
+        }
+
+        public Boolean binary() throws IOException {
+            return Ftp.this.binary();
+        }
+
+        public Boolean ascii() throws IOException {
+            return Ftp.this.ascii();
+        }
+
+        public Boolean open(String host, String username, String password) throws IOException {
+            return Ftp.this.open(host, username, password);
+        }
+
+        public Boolean openWithPort(String host, int port, String username, String password) throws IOException {
+            return Ftp.this.openWithPort(host, port, username, password);
+        }
+
+        public Boolean openFtps(String host, int port, String username, String password, boolean implicit)
+                throws IOException {
+            return Ftp.this.openFtps(host, port, username, password, implicit);
+        }
+
+        public Boolean disconnect() {
+            return Ftp.this.disconnect();
+        }
+
+        public Boolean isConnected() {
+            return Ftp.this.isConnected();
+        }
+
+        public Integer replyCode() {
+            return Ftp.this.replyCode();
+        }
+
+        public String replyString() {
+            return Ftp.this.replyString();
+        }
+
+        public String getNewLineCharacter() {
+            return Ftp.this.getNewLineCharacter();
+        }
+
+        public void setNewLineCharacter(String c) {
+            Ftp.this.setNewLineCharacter(c);
+        }
+
+        public Boolean passive() {
+            return Ftp.this.passive();
+        }
+
+        public Boolean active() {
+            return Ftp.this.active();
+        }
+
+        public Boolean noop() throws IOException {
+            return Ftp.this.noop();
+        }
+
+        public String ls() throws IOException {
+            return Ftp.this.ls();
+        }
+
+        public String lsDir(String path) throws IOException {
+            return Ftp.this.lsDir(path);
+        }
+
+        public String listEntries(String path) throws IOException {
+            return Ftp.this.listEntries(path);
+        }
+
+        public String pwd() throws IOException {
+            return Ftp.this.pwd();
+        }
+
+        public Boolean cd(String path) throws IOException {
+            return Ftp.this.cd(path);
+        }
+
+        public Boolean mkdir(String path) throws IOException {
+            return Ftp.this.mkdir(path);
+        }
+
+        public Boolean rmdir(String path) throws IOException {
+            return Ftp.this.rmdir(path);
+        }
+
+        public Boolean delete(String path) throws IOException {
+            return Ftp.this.delete(path);
+        }
+
+        public Boolean rename(String from, String to) throws IOException {
+            return Ftp.this.rename(from, to);
+        }
+
+        public Boolean get(String from, String to) throws IOException {
+            return Ftp.this.get(from, to);
+        }
+
+        public Boolean put(String from, String to) throws IOException {
+            return Ftp.this.put(from, to);
+        }
+
+        public String readAsText(String path, String charset) throws UnsupportedEncodingException, IOException {
+            return Ftp.this.readAsText(path, charset);
+        }
+
+        public Boolean writeAsText(String path, String text, String charset) throws IOException {
+            return Ftp.this.writeAsText(path, text, charset);
+        }
+
+        public void close() {
+            Ftp.this.close();
         }
     }
 }

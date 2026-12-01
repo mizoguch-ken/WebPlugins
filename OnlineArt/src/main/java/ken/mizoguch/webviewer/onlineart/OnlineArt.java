@@ -1,13 +1,26 @@
 package ken.mizoguch.webviewer.onlineart;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonSyntaxException;
+import gnu.io.CommPort;
+import gnu.io.CommPortIdentifier;
+import gnu.io.NoSuchPortException;
+import gnu.io.PortInUseException;
 import gnu.io.SerialPort;
+import gnu.io.UnsupportedCommOperationException;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import javafx.concurrent.Task;
 import javafx.concurrent.Worker;
 import javax.swing.event.EventListenerList;
@@ -16,8 +29,6 @@ import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import ken.mizoguch.webviewer.plugin.kit.ScriptNotifier;
 import ken.mizoguch.webviewer.plugin.kit.ScriptValue;
 import ken.mizoguch.webviewer.plugin.kit.ServiceSupport;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Online Art<br>
@@ -150,6 +161,10 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
 
     private volatile BufferedInputStream inputStream_;
     private volatile BufferedOutputStream outputStream_;
+    private volatile Object serialPortRef_;
+    private volatile SerialPort ownedSerialPort_;
+    private volatile String lastError_;
+    private final JsApi jsApi_ = new JsApi();
 
     private volatile int[] relay_;
     private volatile int[] register_;
@@ -215,7 +230,35 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
      *
      */
     public void licenses() {
-        new Licenses().show();
+        new Licenses().show(this);
+    }
+
+    /**
+     * Returns the most recent error message, or null when none.
+     *
+     * @return last error message or null
+     */
+    public String lastError() {
+        return lastError_;
+    }
+
+    /**
+     * Returns a compact JSON status snapshot of current OnlineArt link and serial state.
+     *
+     * @return JSON status object
+     */
+    public String status() {
+        JsonObject status = new JsonObject();
+        status.addProperty("linkRunning", isLinkRunning());
+        status.addProperty("serialPortSet", isSerialPortSet());
+        status.addProperty("ownedSerialOpen", ownedSerialPort_ != null);
+        status.addProperty("relayCount", getRelayCount());
+        status.addProperty("registerCount", getRegisterCount());
+        status.addProperty("commandBusy", isCommandBusy());
+        status.addProperty("unitNumber", linkUnitNumber_);
+        status.addProperty("connectionUnits", linkConnectionUnits_);
+        status.addProperty("lastError", lastError_);
+        return gson_.toJson(status);
     }
 
     /**
@@ -304,18 +347,175 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
     }
 
     /**
+     * Lists detected serial port names that are not currently owned as a JSON array.
      *
-     * @param serial
-     * @return
-     * @throws java.io.IOException
+     * @return JSON array of port names
+     */
+    public String getPortNames() {
+        List<String> names = new ArrayList<>();
+
+        for (Enumeration<?> enm = CommPortIdentifier.getPortIdentifiers(); enm.hasMoreElements();) {
+            if ((enm.nextElement() instanceof CommPortIdentifier identifier)
+                    && !identifier.isCurrentlyOwned()) {
+                names.add(identifier.getName());
+            }
+        }
+        return gson_.toJson(names);
+    }
+
+    /**
+     * Opens a serial port directly with default 8N1 framing for OnlineArt communication.
+     *
+     * @param portName port name
+     * @param baudRate positive baud rate
+     * @return {@code true} on success
+     */
+    public Boolean openSerial(String portName, int baudRate)
+            throws IOException, NoSuchPortException, PortInUseException, UnsupportedCommOperationException {
+        return openSerial(portName, baudRate, SerialPort.DATABITS_8, SerialPort.STOPBITS_1, SerialPort.PARITY_NONE);
+    }
+
+    /**
+     * Opens a serial port directly using OnlineArt's own RXTX/nrjavaserial library.
+     *
+     * @param portName port name
+     * @param baudRate positive baud rate
+     * @param dataBits SerialPort data bits constant (5..8)
+     * @param stopBits SerialPort stop bits constant (STOPBITS_1 / STOPBITS_2 / STOPBITS_1_5)
+     * @param parity SerialPort parity constant (PARITY_NONE..PARITY_SPACE)
+     * @return {@code true} on success
+     */
+    public Boolean openSerial(String portName, int baudRate, int dataBits, int stopBits, int parity)
+            throws IOException, NoSuchPortException, PortInUseException, UnsupportedCommOperationException {
+        if (ownedSerialPort_ != null) {
+            logError(I18N.get(this, "onlineart.serial.alreadyOpen"));
+            return false;
+        }
+        if ((portName == null) || portName.trim().isEmpty() || (baudRate <= 0)
+                || ((dataBits != SerialPort.DATABITS_5) && (dataBits != SerialPort.DATABITS_6)
+                        && (dataBits != SerialPort.DATABITS_7) && (dataBits != SerialPort.DATABITS_8))
+                || ((stopBits != SerialPort.STOPBITS_1) && (stopBits != SerialPort.STOPBITS_2)
+                        && (stopBits != SerialPort.STOPBITS_1_5))
+                || (parity < SerialPort.PARITY_NONE) || (parity > SerialPort.PARITY_SPACE)) {
+            logError(I18N.get(this, "onlineart.serial.arg.incorrect"));
+            return false;
+        }
+        CommPortIdentifier id = CommPortIdentifier.getPortIdentifier(portName.trim());
+        CommPort com = id.open("OnlineArt", -1);
+        if (!(com instanceof SerialPort port)) {
+            if (com != null) {
+                com.close();
+            }
+            logError(I18N.get(this, "onlineart.serial.unsupported"));
+            return false;
+        }
+        boolean ok = false;
+        try {
+            port.setSerialPortParams(baudRate, dataBits, stopBits, parity);
+            port.setFlowControlMode(SerialPort.FLOWCONTROL_NONE);
+            setInputStream(port.getInputStream());
+            setOutputStream(port.getOutputStream());
+            ownedSerialPort_ = port;
+            serialPortRef_ = port;
+            lastError_ = null;
+            ok = true;
+            return true;
+        } finally {
+            if (!ok) {
+                setInputStream(null);
+                setOutputStream(null);
+                serialPortRef_ = null;
+                try {
+                    port.close();
+                } catch (RuntimeException ignore) {
+                }
+            }
+        }
+    }
+
+    /**
+     * Closes any self-opened serial port and detaches current streams.
+     *
+     * @return {@code true}
+     */
+    public Boolean closeSerial() {
+        setInputStream(null);
+        setOutputStream(null);
+        serialPortRef_ = null;
+        closeOwnedSerialPortOnly();
+        return true;
+    }
+
+    private void closeOwnedSerialPortOnly() {
+        SerialPort owned = ownedSerialPort_;
+        ownedSerialPort_ = null;
+        if (owned != null) {
+            try {
+                owned.close();
+            } catch (RuntimeException ex) {
+                logException(ex);
+            }
+        }
+    }
+
+    /**
+     * Attaches an existing {@link SerialPort} (same classloader) to OnlineArt.
+     *
+     * @param serial SerialPort instance
+     * @return {@code true} on success
+     * @throws IOException if opening streams fails
      */
     public Boolean setSerialPort(SerialPort serial) throws IOException {
         if (serial == null) {
             return false;
         }
+        closeOwnedSerialPortOnly();
         setInputStream(serial.getInputStream());
         setOutputStream(serial.getOutputStream());
+        serialPortRef_ = serial;
         return true;
+    }
+
+    /**
+     * Attaches a {@link SerialPort} or cross-classloader serial port object exposing public
+     * {@code getInputStream()} and {@code getOutputStream()} methods.
+     *
+     * @param port serial port object (possibly from another plug-in's classloader) or {@code null} to detach
+     * @return {@code true} when streams were attached/detached cleanly
+     * @throws IOException if retrieving streams throws IOException
+     */
+    public Boolean setSerialPortObject(Object port) throws IOException {
+        if (port == null) {
+            return closeSerial();
+        }
+        if (port instanceof SerialPort sp) {
+            return setSerialPort(sp);
+        }
+        try {
+            Method getIn = port.getClass().getMethod("getInputStream");
+            Method getOut = port.getClass().getMethod("getOutputStream");
+            Object inObj = getIn.invoke(port);
+            Object outObj = getOut.invoke(port);
+            if (!(inObj instanceof InputStream in) || !(outObj instanceof OutputStream out)) {
+                logError(I18N.get(this, "onlineart.serial.invalidPort"));
+                return false;
+            }
+            closeOwnedSerialPortOnly();
+            setInputStream(in);
+            setOutputStream(out);
+            serialPortRef_ = port;
+            return true;
+        } catch (NoSuchMethodException | IllegalAccessException ex) {
+            logError(I18N.get(this, "onlineart.serial.invalidPort"));
+            return false;
+        } catch (InvocationTargetException ex) {
+            Throwable cause = ex.getCause();
+            if (cause instanceof IOException ioEx) {
+                throw ioEx;
+            }
+            logException((cause != null) ? cause : ex);
+            return false;
+        }
     }
 
     /**
@@ -326,10 +526,11 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
      */
     public Boolean linkStart(int relayNumber, int registerNumber) {
         if ((relayNumber < 0) || (registerNumber < 0)) {
-            write(FUNCTION_NAME, I18N.get(this, "onlineart.data.outOfRange"), true);
+            logError(I18N.get(this, "onlineart.data.outOfRange"));
             return false;
         }
         if (!isRunning()) {
+            lastError_ = null;
             startUp(relayNumber, registerNumber);
             if (getState() == Worker.State.READY) {
                 start();
@@ -338,7 +539,7 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
             }
             return true;
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "onlineart.alreadyRunning"), true);
+            logError(I18N.get(this, "onlineart.alreadyRunning"));
         }
         return false;
     }
@@ -355,7 +556,7 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
         cancel();
         isExit_ = true;
         if (!awaitTermination(TASK_TERMINATION_MILLIS)) {
-            write(FUNCTION_NAME, I18N.get(this, "onlineart.stillRunning"), true);
+            logError(I18N.get(this, "onlineart.stillRunning"));
             return false;
         }
         cleanLinkState();
@@ -413,7 +614,7 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
         if (isRunning()) {
             return gson_.toJson(getRelay());
         }
-        write(FUNCTION_NAME, I18N.get(this, "onlineart.notRunning"), true);
+        logError(I18N.get(this, "onlineart.notRunning"));
         return null;
     }
 
@@ -428,13 +629,13 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
                 if (setRelay(gson_.fromJson(data, int[].class))) {
                     return true;
                 } else {
-                    write(FUNCTION_NAME, I18N.get(this, "onlineart.data.outOfRange"), true);
+                    logError(I18N.get(this, "onlineart.data.outOfRange"));
                 }
             } catch (JsonSyntaxException ex) {
-                writeStackTrace(FUNCTION_NAME, ex);
+                logException(ex);
             }
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "onlineart.notRunning"), true);
+            logError(I18N.get(this, "onlineart.notRunning"));
         }
         return false;
     }
@@ -451,10 +652,10 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
             if (ret >= 0) {
                 return (ret == 0x0001);
             } else {
-                write(FUNCTION_NAME, I18N.get(this, "onlineart.data.outOfRange"), true);
+                logError(I18N.get(this, "onlineart.data.outOfRange"));
             }
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "onlineart.notRunning"), true);
+            logError(I18N.get(this, "onlineart.notRunning"));
         }
         return null;
     }
@@ -471,10 +672,10 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
             if (setRelay(data, position, bit)) {
                 return true;
             } else {
-                write(FUNCTION_NAME, I18N.get(this, "onlineart.data.outOfRange"), true);
+                logError(I18N.get(this, "onlineart.data.outOfRange"));
             }
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "onlineart.notRunning"), true);
+            logError(I18N.get(this, "onlineart.notRunning"));
         }
         return false;
     }
@@ -490,10 +691,10 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
             if (ret >= 0) {
                 return ret;
             } else {
-                write(FUNCTION_NAME, I18N.get(this, "onlineart.data.outOfRange"), true);
+                logError(I18N.get(this, "onlineart.data.outOfRange"));
             }
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "onlineart.notRunning"), true);
+            logError(I18N.get(this, "onlineart.notRunning"));
         }
         return null;
     }
@@ -509,10 +710,10 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
             if (setData(data, relay_, position)) {
                 return true;
             } else {
-                write(FUNCTION_NAME, I18N.get(this, "onlineart.data.outOfRange"), true);
+                logError(I18N.get(this, "onlineart.data.outOfRange"));
             }
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "onlineart.notRunning"), true);
+            logError(I18N.get(this, "onlineart.notRunning"));
         }
         return false;
     }
@@ -525,7 +726,7 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
         if (isRunning()) {
             return gson_.toJson(getRegister());
         }
-        write(FUNCTION_NAME, I18N.get(this, "onlineart.notRunning"), true);
+        logError(I18N.get(this, "onlineart.notRunning"));
         return null;
     }
 
@@ -540,13 +741,13 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
                 if (setRegister(gson_.fromJson(data, int[].class))) {
                     return true;
                 } else {
-                    write(FUNCTION_NAME, I18N.get(this, "onlineart.data.outOfRange"), true);
+                    logError(I18N.get(this, "onlineart.data.outOfRange"));
                 }
             } catch (JsonSyntaxException ex) {
-                writeStackTrace(FUNCTION_NAME, ex);
+                logException(ex);
             }
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "onlineart.notRunning"), true);
+            logError(I18N.get(this, "onlineart.notRunning"));
         }
         return false;
     }
@@ -563,10 +764,10 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
             if (ret >= 0) {
                 return (ret == 0x0001);
             } else {
-                write(FUNCTION_NAME, I18N.get(this, "onlineart.data.outOfRange"), true);
+                logError(I18N.get(this, "onlineart.data.outOfRange"));
             }
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "onlineart.notRunning"), true);
+            logError(I18N.get(this, "onlineart.notRunning"));
         }
         return null;
     }
@@ -583,10 +784,10 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
             if (setRegister(data, position, bit)) {
                 return true;
             } else {
-                write(FUNCTION_NAME, I18N.get(this, "onlineart.data.outOfRange"), true);
+                logError(I18N.get(this, "onlineart.data.outOfRange"));
             }
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "onlineart.notRunning"), true);
+            logError(I18N.get(this, "onlineart.notRunning"));
         }
         return false;
     }
@@ -602,10 +803,10 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
             if (ret >= 0) {
                 return ret;
             } else {
-                write(FUNCTION_NAME, I18N.get(this, "onlineart.data.outOfRange"), true);
+                logError(I18N.get(this, "onlineart.data.outOfRange"));
             }
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "onlineart.notRunning"), true);
+            logError(I18N.get(this, "onlineart.notRunning"));
         }
         return null;
     }
@@ -621,10 +822,10 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
             if (setData(data, register_, position)) {
                 return true;
             } else {
-                write(FUNCTION_NAME, I18N.get(this, "onlineart.data.outOfRange"), true);
+                logError(I18N.get(this, "onlineart.data.outOfRange"));
             }
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "onlineart.notRunning"), true);
+            logError(I18N.get(this, "onlineart.notRunning"));
         }
         return false;
     }
@@ -643,7 +844,7 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
         if (setReadRelay(destination, startAddress, receiveAddressOffset, sendAddressOffset, registerNumber)) {
             return true;
         }
-        write(FUNCTION_NAME, I18N.get(this, "onlineart.sendDataExists"), true);
+        logError(I18N.get(this, "onlineart.sendDataExists"));
         return false;
     }
 
@@ -661,7 +862,7 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
         if (setReadRegister(destination, startAddress, receiveAddressOffset, sendAddressOffset, registerNumber)) {
             return true;
         }
-        write(FUNCTION_NAME, I18N.get(this, "onlineart.sendDataExists"), true);
+        logError(I18N.get(this, "onlineart.sendDataExists"));
         return false;
     }
 
@@ -679,7 +880,7 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
         if (setWriteRelay(destination, startAddress, receiveAddressOffset, sendAddressOffset, registerNumber)) {
             return true;
         }
-        write(FUNCTION_NAME, I18N.get(this, "onlineart.sendDataExists"), true);
+        logError(I18N.get(this, "onlineart.sendDataExists"));
         return false;
     }
 
@@ -697,7 +898,7 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
         if (setWriteRegister(destination, startAddress, receiveAddressOffset, sendAddressOffset, registerNumber)) {
             return true;
         }
-        write(FUNCTION_NAME, I18N.get(this, "onlineart.sendDataExists"), true);
+        logError(I18N.get(this, "onlineart.sendDataExists"));
         return false;
     }
 
@@ -938,6 +1139,7 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
 
     private void cleanUp() {
         cleanLinkState();
+        serialPortRef_ = null;
 
         if (inputStream_ != null) {
             try {
@@ -956,6 +1158,7 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
                 outputStream_ = null;
             }
         }
+        closeOwnedSerialPortOnly();
     }
 
     private void setInputStream(InputStream inputStream) {
@@ -1508,7 +1711,7 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
                         String msg = (ex.getMessage() != null) ? ex.getMessage() : ex.getClass().getSimpleName();
                         if (!msg.equals(lastIoError)) {
                             lastIoError = msg;
-                            writeStackTrace(FUNCTION_NAME, ex);
+                            logException(ex);
                             notifyError("io", msg);
                         }
                     }
@@ -1527,7 +1730,25 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
     }
 
     private void notifyError(String code, String message) {
+        lastError_ = message;
         errorNotifier_.send(ScriptValue.literal(code) + "," + ScriptValue.literal(message));
+    }
+
+    private void logError(String message) {
+        lastError_ = message;
+        write(FUNCTION_NAME, message, true);
+    }
+
+    private void logException(Throwable ex) {
+        lastError_ = ((ex.getMessage() != null) && !ex.getMessage().isEmpty())
+                ? ex.getMessage()
+                : ex.getClass().getSimpleName();
+        writeStackTrace(FUNCTION_NAME, ex);
+    }
+
+    @Override
+    public Object jsApi() {
+        return jsApi_;
     }
 
     @Override
@@ -1593,7 +1814,7 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
         // the streams and the packets of the unit are freed only when no link task reads them
         // anymore : a task which never ends keeps them and the WebViewer reports it
         if (!awaitTermination(TASK_TERMINATION_MILLIS)) {
-            write(FUNCTION_NAME, I18N.get(this, "onlineart.stillRunning"), true);
+            logError(I18N.get(this, "onlineart.stillRunning"));
             return;
         }
         cleanUp();
@@ -1626,6 +1847,270 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
             }
         }
         return true;
+    }
+
+    /**
+     * JavaScript-facing facade hiding JavaFX {@code Service}, {@code OnlineArtListener}, and lifecycle internals.
+     */
+    public final class JsApi {
+
+        public void licenses() {
+            OnlineArt.this.licenses();
+        }
+
+        public String lastError() {
+            return OnlineArt.this.lastError();
+        }
+
+        public String status() {
+            return OnlineArt.this.status();
+        }
+
+        public void setNotifyReceiveRequest(String func) {
+            OnlineArt.this.setNotifyReceiveRequest(func);
+        }
+
+        public void setNotifyReceiveResponse(String func) {
+            OnlineArt.this.setNotifyReceiveResponse(func);
+        }
+
+        public void setNotifySendRequest(String func) {
+            OnlineArt.this.setNotifySendRequest(func);
+        }
+
+        public void setNotifySendResponse(String func) {
+            OnlineArt.this.setNotifySendResponse(func);
+        }
+
+        public void setNotifySendRetry(String func) {
+            OnlineArt.this.setNotifySendRetry(func);
+        }
+
+        public void setNotifyError(String func) {
+            OnlineArt.this.setNotifyError(func);
+        }
+
+        public String getPortNames() {
+            return OnlineArt.this.getPortNames();
+        }
+
+        public Boolean openSerial(String portName, int baudRate)
+                throws IOException, NoSuchPortException, PortInUseException, UnsupportedCommOperationException {
+            return OnlineArt.this.openSerial(portName, baudRate);
+        }
+
+        public Boolean openSerial(String portName, int baudRate, int dataBits, int stopBits, int parity)
+                throws IOException, NoSuchPortException, PortInUseException, UnsupportedCommOperationException {
+            return OnlineArt.this.openSerial(portName, baudRate, dataBits, stopBits, parity);
+        }
+
+        public Boolean closeSerial() {
+            return OnlineArt.this.closeSerial();
+        }
+
+        public Boolean setSerialPort(Object serial) throws IOException {
+            return OnlineArt.this.setSerialPortObject(serial);
+        }
+
+        public Boolean linkStart(int relayNumber, int registerNumber) {
+            return OnlineArt.this.linkStart(relayNumber, registerNumber);
+        }
+
+        public Boolean linkStop() {
+            return OnlineArt.this.linkStop();
+        }
+
+        public Boolean isLinkRunning() {
+            return OnlineArt.this.isLinkRunning();
+        }
+
+        public Boolean isSerialPortSet() {
+            return OnlineArt.this.isSerialPortSet();
+        }
+
+        public Integer getRelayCount() {
+            return OnlineArt.this.getRelayCount();
+        }
+
+        public Integer getRegisterCount() {
+            return OnlineArt.this.getRegisterCount();
+        }
+
+        public Boolean isCommandBusy() {
+            return OnlineArt.this.isCommandBusy();
+        }
+
+        public String getRelayAll() {
+            return OnlineArt.this.getRelayAll();
+        }
+
+        public Boolean setRelayAll(String data) {
+            return OnlineArt.this.setRelayAll(data);
+        }
+
+        public Boolean getRelayBit(int position, int bit) {
+            return OnlineArt.this.getRelayBit(position, bit);
+        }
+
+        public Boolean setRelayBit(boolean data, int position, int bit) {
+            return OnlineArt.this.setRelayBit(data, position, bit);
+        }
+
+        public Integer getRelay(int position) {
+            return OnlineArt.this.getRelay(position);
+        }
+
+        public Boolean setRelay(int data, int position) {
+            return OnlineArt.this.setRelay(data, position);
+        }
+
+        public String getRegisterAll() {
+            return OnlineArt.this.getRegisterAll();
+        }
+
+        public Boolean setRegisterAll(String data) {
+            return OnlineArt.this.setRegisterAll(data);
+        }
+
+        public Boolean getRegisterBit(int position, int bit) {
+            return OnlineArt.this.getRegisterBit(position, bit);
+        }
+
+        public Boolean setRegisterBit(boolean data, int position, int bit) {
+            return OnlineArt.this.setRegisterBit(data, position, bit);
+        }
+
+        public Integer getRegister(int position) {
+            return OnlineArt.this.getRegister(position);
+        }
+
+        public Boolean setRegister(int data, int position) {
+            return OnlineArt.this.setRegister(data, position);
+        }
+
+        public Boolean cmdReadRelay(int destination, int startAddress, int receiveAddressOffset,
+                int sendAddressOffset, int registerNumber) {
+            return OnlineArt.this.cmdReadRelay(
+                    destination, startAddress, receiveAddressOffset, sendAddressOffset, registerNumber);
+        }
+
+        public Boolean cmdReadRegister(int destination, int startAddress, int receiveAddressOffset,
+                int sendAddressOffset, int registerNumber) {
+            return OnlineArt.this.cmdReadRegister(
+                    destination, startAddress, receiveAddressOffset, sendAddressOffset, registerNumber);
+        }
+
+        public Boolean cmdWriteRelay(int destination, int startAddress, int receiveAddressOffset,
+                int sendAddressOffset, int registerNumber) {
+            return OnlineArt.this.cmdWriteRelay(
+                    destination, startAddress, receiveAddressOffset, sendAddressOffset, registerNumber);
+        }
+
+        public Boolean cmdWriteRegister(int destination, int startAddress, int receiveAddressOffset,
+                int sendAddressOffset, int registerNumber) {
+            return OnlineArt.this.cmdWriteRegister(
+                    destination, startAddress, receiveAddressOffset, sendAddressOffset, registerNumber);
+        }
+
+        public int getUnitNumber() {
+            return OnlineArt.this.getUnitNumber();
+        }
+
+        public void setUnitNumber(int unitNumber) {
+            OnlineArt.this.setUnitNumber(unitNumber);
+        }
+
+        public int getMaxUnitNumber() {
+            return OnlineArt.this.getMaxUnitNumber();
+        }
+
+        public void setMaxUnitNumber(int maxUnitNumber) {
+            OnlineArt.this.setMaxUnitNumber(maxUnitNumber);
+        }
+
+        public int getBaseTime() {
+            return OnlineArt.this.getBaseTime();
+        }
+
+        public void setBaseTime(int baseTime) {
+            OnlineArt.this.setBaseTime(baseTime);
+        }
+
+        public int getDelayTime() {
+            return OnlineArt.this.getDelayTime();
+        }
+
+        public void setDelayTime(int delayTime) {
+            OnlineArt.this.setDelayTime(delayTime);
+        }
+
+        public int getRetryNumber() {
+            return OnlineArt.this.getRetryNumber();
+        }
+
+        public void setRetryNumber(int retryNumber) {
+            OnlineArt.this.setRetryNumber(retryNumber);
+        }
+
+        public int getReceiveAddressOffset() {
+            return OnlineArt.this.getReceiveAddressOffset();
+        }
+
+        public void setReceiveAddressOffset(int receiveAddressOffset) {
+            OnlineArt.this.setReceiveAddressOffset(receiveAddressOffset);
+        }
+
+        public int getSendAddressOffset() {
+            return OnlineArt.this.getSendAddressOffset();
+        }
+
+        public void setSendAddressOffset(int sendAddressOffset) {
+            OnlineArt.this.setSendAddressOffset(sendAddressOffset);
+        }
+
+        public int getMaxRegisterNumber() {
+            return OnlineArt.this.getMaxRegisterNumber();
+        }
+
+        public void setMaxRegisterNumber(int maxRegisterNumber) {
+            OnlineArt.this.setMaxRegisterNumber(maxRegisterNumber);
+        }
+
+        public int getConnectionUnits() {
+            return OnlineArt.this.getConnectionUnits();
+        }
+
+        public int getTriggerUnitNumber() {
+            return OnlineArt.this.getTriggerUnitNumber();
+        }
+
+        public void setTriggerUnitNumber(int triggerUnitNumber) {
+            OnlineArt.this.setTriggerUnitNumber(triggerUnitNumber);
+        }
+
+        public long getSynchronizeTime() {
+            return OnlineArt.this.getSynchronizeTime();
+        }
+
+        public long getRequestWaitTime() {
+            return OnlineArt.this.getRequestWaitTime();
+        }
+
+        public long getSendWaitTime() {
+            return OnlineArt.this.getSendWaitTime();
+        }
+
+        public long getSendDelayTime() {
+            return OnlineArt.this.getSendDelayTime();
+        }
+
+        public long getOneCycleTime() {
+            return OnlineArt.this.getOneCycleTime();
+        }
+
+        public void close() {
+            OnlineArt.this.close();
+        }
     }
 
 }

@@ -1233,4 +1233,22 @@ class LlmTest {
         JsonObject pluginStatus = JsonParser.parseString(plugin_.status()).getAsJsonObject();
         assertTrue(pluginStatus.has("memory"));
     }
+
+    @Test
+    @DisplayName("exposes restricted JS API facade via jsApi()")
+    void exposesRestrictedJsApiFacade() {
+        Object facade = plugin_.jsApi();
+        assertNotNull(facade);
+        org.junit.jupiter.api.Assertions.assertNotEquals(plugin_, facade);
+
+        java.util.Set<String> exposed = java.util.Arrays.stream(facade.getClass().getMethods())
+                .filter(m -> m.getDeclaringClass() == facade.getClass())
+                .map(java.lang.reflect.Method::getName)
+                .collect(java.util.stream.Collectors.toSet());
+        assertEquals(
+                java.util.Set.of("licenses", "version", "lastError", "onEvent", "status",
+                        "local", "remote", "sessions", "rag", "memory", "tasks"),
+                exposed);
+        org.junit.jupiter.api.Assertions.assertSame(plugin_.tasks(), ((Llm.JsApi) facade).tasks());
+    }
 }

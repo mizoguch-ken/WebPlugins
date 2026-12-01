@@ -1,0 +1,96 @@
+/*
+ * Light theme stylesheet for WebPlugins JavaFX windows and dialogs.
+ */
+.root {
+    -fx-base: #f8fafc;
+    -fx-background: #f1f5f9;
+    -fx-control-inner-background: #ffffff;
+    -fx-text-background-color: #1e293b;
+    -fx-text-base-color: #1e293b;
+    -fx-accent: #2563eb;
+    -fx-focus-color: #2563eb;
+    -fx-faint-focus-color: rgba(37, 99, 235, 0.16);
+}
+
+.tool-bar {
+    -fx-background-color: #f8fafc;
+    -fx-border-color: transparent transparent #cbd5e1 transparent;
+    -fx-border-width: 0 0 1 0;
+    -fx-padding: 6 10 6 10;
+    -fx-spacing: 6;
+}
+
+.tool-bar .button,
+.tool-bar .toggle-button {
+    -fx-background-color: #ffffff;
+    -fx-border-color: #cbd5e1;
+    -fx-border-radius: 4;
+    -fx-background-radius: 4;
+    -fx-padding: 4 10 4 10;
+    -fx-font-size: 12px;
+    -fx-text-fill: #1e293b;
+}
+
+.tool-bar .button:hover,
+.tool-bar .toggle-button:hover {
+    -fx-background-color: #e2e8f0;
+    -fx-border-color: #94a3b8;
+}
+
+.tool-bar .button:pressed,
+.tool-bar .toggle-button:selected {
+    -fx-background-color: #2563eb;
+    -fx-border-color: #1d4ed8;
+    -fx-text-fill: #ffffff;
+}
+
+.tool-bar .button:disabled,
+.tool-bar .toggle-button:disabled {
+    -fx-opacity: 0.45;
+}
+
+.status-bar {
+    -fx-background-color: #f8fafc;
+    -fx-border-color: #cbd5e1 transparent transparent transparent;
+    -fx-border-width: 1 0 0 0;
+    -fx-padding: 6 10 6 10;
+}
+
+.plugin-badge {
+    -fx-padding: 2 8 2 8;
+    -fx-background-radius: 4;
+    -fx-border-radius: 4;
+    -fx-font-size: 11px;
+    -fx-font-weight: bold;
+    -fx-background-color: #e2e8f0;
+    -fx-border-color: #cbd5e1;
+    -fx-text-fill: #334155;
+}
+
+.plugin-badge-active {
+    -fx-background-color: #dcfce7;
+    -fx-border-color: #86efac;
+    -fx-text-fill: #166534;
+}
+
+.plugin-badge-warn {
+    -fx-background-color: #fef3c7;
+    -fx-border-color: #fcd34d;
+    -fx-text-fill: #92400e;
+}
+
+.plugin-muted-label {
+    -fx-text-fill: #475569;
+    -fx-font-size: 11px;
+}
+
+.plugin-viewport {
+    -fx-background-color: #e2e8f0;
+    -fx-border-color: #cbd5e1;
+    -fx-border-width: 0;
+}
+
+.plugin-license-text {
+    -fx-font-family: "Consolas", "Yu Gothic UI", monospace;
+    -fx-font-size: 12px;
+}

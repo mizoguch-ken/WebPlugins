@@ -2,6 +2,7 @@ module WebCam {
     requires ken.mizoguch.webviewer.plugin.api;
     requires ken.mizoguch.webviewer.plugin.kit;
     requires javafx.base;
+    requires javafx.controls;
     requires javafx.graphics;
     requires jdk.jsobject;
     requires java.desktop;

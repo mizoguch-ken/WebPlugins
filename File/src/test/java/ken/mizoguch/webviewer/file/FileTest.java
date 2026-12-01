@@ -1,18 +1,27 @@
 package ken.mizoguch.webviewer.file;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import javafx.concurrent.Worker;
 import javafx.scene.image.Image;
 import javafx.scene.web.WebEngine;
 import javafx.stage.Stage;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
+import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -219,6 +228,76 @@ class FileTest {
             assertFalse(plugin.exists(outside.toString()));
         } finally {
             Files.deleteIfExists(outside);
+        }
+    }
+
+    @Test
+    void statLsDetailApprovedDirNavigationClearAndJsApiWork() throws IOException {
+        Path sub = Files.createDirectory(tempDir.resolve("sub"));
+        Files.writeString(sub.resolve("item.txt"), "hello", StandardCharsets.UTF_8);
+
+        JsonObject fileStat = JsonParser.parseString(plugin.stat("sub/item.txt")).getAsJsonObject();
+        assertTrue(fileStat.get("exists").getAsBoolean());
+        assertTrue(fileStat.get("isFile").getAsBoolean());
+        assertFalse(fileStat.get("isDirectory").getAsBoolean());
+        assertEquals(5L, fileStat.get("size").getAsLong());
+        assertEquals("item.txt", fileStat.get("name").getAsString());
+
+        assertNull(plugin.stat("../escape.txt"));
+        assertTrue(recorder.messages.contains("Incorrect file path [../escape.txt]"));
+
+        JsonArray entries = JsonParser.parseString(plugin.lsDetail("sub")).getAsJsonArray();
+        assertEquals(1, entries.size());
+        JsonObject entry = entries.get(0).getAsJsonObject();
+        assertEquals("item.txt", entry.get("name").getAsString());
+        assertTrue(entry.get("isFile").getAsBoolean());
+        assertEquals(5L, entry.get("size").getAsLong());
+
+        // Approved outside directory grants scoped subtree access and clears on navigation
+        Path outsideDir = Files.createTempDirectory(tempDir.getParent(), "approved-dir");
+        Path outsideChild = Files.writeString(outsideDir.resolve("data.txt"), "outside-dir", StandardCharsets.UTF_8);
+        try {
+            assertFalse(plugin.exists(outsideChild.toString()));
+            plugin.approveDirectory(outsideDir);
+            assertTrue(plugin.exists(outsideChild.toString()));
+            assertEquals("outside-dir", plugin.readAsText(outsideChild.toString(), null));
+            assertFalse(plugin.exists(outsideDir.resolve("../escape.txt").toString()));
+
+            assertEquals(outsideDir.toString(), plugin.cd(outsideDir.toString()));
+            assertTrue(plugin.exists("data.txt"));
+            assertFalse(plugin.exists("../escape.txt"));
+
+            JsonObject status = JsonParser.parseString(plugin.status()).getAsJsonObject();
+            assertEquals(1, status.get("approvedDirCount").getAsInt());
+
+            plugin.state(Worker.State.SUCCEEDED);
+            plugin.state(Worker.State.RUNNING);
+            assertFalse(plugin.exists(outsideChild.toString()));
+            assertEquals(tempDir.toString(), plugin.pwd());
+        } finally {
+            Files.deleteIfExists(outsideChild);
+            Files.deleteIfExists(outsideDir);
+        }
+
+        PluginI18n.Bundle bundle = PluginI18n.bundle(File.class);
+        assertEquals(bundle.englishKeys(), bundle.japaneseKeys());
+
+        Object api = plugin.jsApi();
+        assertTrue(api != null);
+        Set<String> exposed = Arrays.stream(api.getClass().getMethods())
+                .filter(m -> m.getDeclaringClass() != Object.class && Modifier.isPublic(m.getModifiers()))
+                .map(Method::getName)
+                .collect(Collectors.toSet());
+        assertTrue(exposed.contains("stat"));
+        assertTrue(exposed.contains("lsDetail"));
+        assertTrue(exposed.contains("openMultiDialog"));
+        assertTrue(exposed.contains("directoryDialog"));
+        assertTrue(exposed.contains("status"));
+        assertTrue(exposed.contains("lastError"));
+        assertTrue(exposed.contains("close"));
+        for (String hidden : List.of("initialize", "functionName", "state", "onLanguageChanged",
+                "onThemeChanged", "jsApi")) {
+            assertFalse(exposed.contains(hidden), "Hidden method exposed: " + hidden);
         }
     }
 

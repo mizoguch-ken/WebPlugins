@@ -1,11 +1,17 @@
 package ken.mizoguch.webviewer.db;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.IOException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.Driver;
 import java.sql.DriverPropertyInfo;
 import java.sql.PreparedStatement;
@@ -14,13 +20,17 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
+import java.sql.Types;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.logging.Logger;
+import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import javafx.concurrent.Worker;
@@ -242,6 +252,58 @@ class DbTest {
         // malformed parameter JSON is rejected before execution
         assertNull(db.queryParams("SELECT 1", "{not-an-array}"));
         assertNull(db.updateParams("UPDATE t SET a = ?", "{bad"));
+        assertNotNull(db.lastError());
+
+        // typed queries preserve numbers, booleans, and null
+        assertTrue(db.ping());
+        JsonArray typed = JsonParser.parseString(db.queryTyped("SELECT 42 AS a, true AS second, null AS nullable_col"))
+                .getAsJsonArray();
+        assertEquals(1, typed.size());
+        JsonObject row = typed.get(0).getAsJsonObject();
+        assertEquals(42, row.get("aliased_a").getAsInt());
+        assertTrue(row.get("second").getAsBoolean());
+        assertTrue(row.get("nullable_col").isJsonNull());
+
+        JsonArray typedParams = JsonParser.parseString(db.queryParamsTyped("SELECT ?", "[\"x\"]")).getAsJsonArray();
+        assertEquals(42, typedParams.get(0).getAsJsonObject().get("aliased_a").getAsInt());
+
+        JsonArray tables = JsonParser.parseString(db.getTables()).getAsJsonArray();
+        assertEquals(1, tables.size());
+        assertEquals("users", tables.get(0).getAsJsonObject().get("name").getAsString());
+
+        JsonArray columns = JsonParser.parseString(db.getColumns("public.users")).getAsJsonArray();
+        assertEquals(1, columns.size());
+        assertEquals("id", columns.get(0).getAsJsonObject().get("name").getAsString());
+        assertEquals(Types.INTEGER, columns.get(0).getAsJsonObject().get("sqlType").getAsInt());
+
+        JsonObject status = JsonParser.parseString(db.status()).getAsJsonObject();
+        assertTrue(status.get("connected").getAsBoolean());
+        assertFalse(status.get("autoCommit").getAsBoolean());
+        assertEquals(15, status.get("queryTimeout").getAsInt());
+
+        assertTrue(db.disconnect());
+        assertFalse(db.isConnected());
+        assertFalse(db.ping());
+
+        Object api = db.jsApi();
+        assertNotNull(api);
+        Set<String> exposed = Arrays.stream(api.getClass().getMethods())
+                .filter(m -> m.getDeclaringClass() != Object.class && Modifier.isPublic(m.getModifiers()))
+                .map(Method::getName)
+                .collect(Collectors.toSet());
+        assertTrue(exposed.contains("disconnect"));
+        assertTrue(exposed.contains("queryTyped"));
+        assertTrue(exposed.contains("queryParamsTyped"));
+        assertTrue(exposed.contains("ping"));
+        assertTrue(exposed.contains("getTables"));
+        assertTrue(exposed.contains("getColumns"));
+        assertTrue(exposed.contains("status"));
+        assertTrue(exposed.contains("lastError"));
+        assertTrue(exposed.contains("close"));
+        for (String hidden : List.of("initialize", "functionName", "state", "onLanguageChanged",
+                "onThemeChanged", "jsApi")) {
+            assertFalse(exposed.contains(hidden), "Hidden method exposed: " + hidden);
+        }
 
         db.close();
         assertFalse(db.isConnected());
@@ -299,7 +361,7 @@ class DbTest {
                                 return null;
                         }
                     });
-            ResultSet rs = (ResultSet) Proxy.newProxyInstance(
+            java.util.function.Supplier<ResultSet> rsFactory = () -> (ResultSet) Proxy.newProxyInstance(
                     DbTest.class.getClassLoader(),
                     new Class<?>[] { ResultSet.class },
                     new java.lang.reflect.InvocationHandler() {
@@ -321,6 +383,12 @@ class DbTest {
                                         return "v1";
                                     }
                                     return (idx == 2) ? "v2" : null;
+                                case "getObject":
+                                    int objIdx = (Integer) args[0];
+                                    if (objIdx == 1) {
+                                        return 42;
+                                    }
+                                    return (objIdx == 2) ? Boolean.TRUE : null;
                                 default:
                                     return null;
                             }
@@ -332,7 +400,7 @@ class DbTest {
                     (proxy, method, args) -> {
                         switch (method.getName()) {
                             case "executeQuery":
-                                return rs;
+                                return rsFactory.get();
                             case "executeUpdate":
                                 return 1;
                             case "setQueryTimeout":
@@ -351,7 +419,7 @@ class DbTest {
                     (proxy, method, args) -> {
                         switch (method.getName()) {
                             case "executeQuery":
-                                return rs;
+                                return rsFactory.get();
                             case "executeUpdate":
                                 return 2;
                             case "setQueryTimeout":
@@ -377,6 +445,68 @@ class DbTest {
                     });
             final boolean[] autoCommit = { true };
             final boolean[] closed = { false };
+            ResultSet tablesRs = (ResultSet) Proxy.newProxyInstance(
+                    DbTest.class.getClassLoader(),
+                    new Class<?>[] { ResultSet.class },
+                    new java.lang.reflect.InvocationHandler() {
+                        int row = 0;
+
+                        @Override
+                        public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] args) {
+                            switch (method.getName()) {
+                                case "next":
+                                    return (row++ == 0);
+                                case "getString":
+                                    return switch (String.valueOf(args[0])) {
+                                        case "TABLE_CAT" -> "main";
+                                        case "TABLE_SCHEM" -> "public";
+                                        case "TABLE_NAME" -> "users";
+                                        case "TABLE_TYPE" -> "TABLE";
+                                        default -> null;
+                                    };
+                                default:
+                                    return null;
+                            }
+                        }
+                    });
+            ResultSet colsRs = (ResultSet) Proxy.newProxyInstance(
+                    DbTest.class.getClassLoader(),
+                    new Class<?>[] { ResultSet.class },
+                    new java.lang.reflect.InvocationHandler() {
+                        int row = 0;
+
+                        @Override
+                        public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] args) {
+                            switch (method.getName()) {
+                                case "next":
+                                    return (row++ == 0);
+                                case "getString":
+                                    return switch (String.valueOf(args[0])) {
+                                        case "COLUMN_NAME" -> "id";
+                                        case "TYPE_NAME" -> "INTEGER";
+                                        default -> null;
+                                    };
+                                case "getInt":
+                                    return switch (String.valueOf(args[0])) {
+                                        case "DATA_TYPE" -> Types.INTEGER;
+                                        case "COLUMN_SIZE" -> 11;
+                                        case "NULLABLE" -> DatabaseMetaData.columnNoNulls;
+                                        case "ORDINAL_POSITION" -> 1;
+                                        default -> 0;
+                                    };
+                                default:
+                                    return null;
+                            }
+                        }
+                    });
+            DatabaseMetaData dbMeta = (DatabaseMetaData) Proxy.newProxyInstance(
+                    DbTest.class.getClassLoader(),
+                    new Class<?>[] { DatabaseMetaData.class },
+                    (proxy, method, args) -> switch (method.getName()) {
+                        case "getTables" -> tablesRs;
+                        case "getColumns" -> colsRs;
+                        default -> null;
+                    });
             return (Connection) Proxy.newProxyInstance(
                     DbTest.class.getClassLoader(),
                     new Class<?>[] { Connection.class },
@@ -398,6 +528,12 @@ class DbTest {
                             case "rollback":
                                 rollbacks++;
                                 return null;
+                            case "getMetaData":
+                                return dbMeta;
+                            case "getCatalog":
+                                return "main";
+                            case "isValid":
+                                return !closed[0];
                             case "isClosed":
                                 return closed[0];
                             case "close":

@@ -37,13 +37,21 @@ public final class ScriptNotifier {
      */
     public static final int QUEUE_MAX = 1024;
 
+    /**
+     * maximum number of queued notifications drained per JavaFX pulse
+     */
+    public static final int DRAIN_BATCH_MAX = 64;
+
     private final WebViewerPlugin host_;
     private final String dropped_;
     private final Supplier<String> droppedSupplier_;
     private final BlockingQueue<String> queue_;
+    private final boolean resetOnNavigation_;
+    private final Object stateLock_ = new Object();
     private final AtomicBoolean drainScheduled_ = new AtomicBoolean(false);
     private final AtomicBoolean pendingNoArg_ = new AtomicBoolean(false);
 
+    private boolean pageWasReady_;
     private volatile String function_;
     private volatile WebEngine engine_;
     private volatile Worker.State state_;
@@ -55,7 +63,7 @@ public final class ScriptNotifier {
      * @param dropped message written in the console of the WebViewer when a notification is dropped
      */
     public ScriptNotifier(WebViewerPlugin host, String dropped) {
-        this(host, dropped, null);
+        this(host, dropped, null, true);
     }
 
     /**
@@ -65,13 +73,26 @@ public final class ScriptNotifier {
      * @param droppedSupplier supplier producing the localized dropped message when needed
      */
     public ScriptNotifier(WebViewerPlugin host, Supplier<String> droppedSupplier) {
-        this(host, null, droppedSupplier);
+        this(host, null, droppedSupplier, true);
     }
 
-    private ScriptNotifier(WebViewerPlugin host, String dropped, Supplier<String> droppedSupplier) {
+    /**
+     * a notification of a plug-in with configurable navigation reset behavior
+     *
+     * @param host the WebViewer which loaded the plug-in, the plug-in itself
+     * @param droppedSupplier supplier producing the localized dropped message when needed
+     * @param resetOnNavigation {@code true} to detach stale JS callbacks and clear queued events on reload
+     */
+    public ScriptNotifier(WebViewerPlugin host, Supplier<String> droppedSupplier, boolean resetOnNavigation) {
+        this(host, null, droppedSupplier, resetOnNavigation);
+    }
+
+    private ScriptNotifier(WebViewerPlugin host, String dropped, Supplier<String> droppedSupplier,
+            boolean resetOnNavigation) {
         host_ = host;
         dropped_ = dropped;
         droppedSupplier_ = droppedSupplier;
+        resetOnNavigation_ = resetOnNavigation;
         queue_ = new LinkedBlockingQueue<>(QUEUE_MAX);
     }
 
@@ -110,6 +131,16 @@ public final class ScriptNotifier {
      * @param state the state of the task
      */
     public void setState(Worker.State state) {
+        synchronized (stateLock_) {
+            if (state == Worker.State.SUCCEEDED) {
+                pageWasReady_ = true;
+            } else if (resetOnNavigation_ && pageWasReady_
+                    && ((state == Worker.State.SCHEDULED) || (state == Worker.State.RUNNING))) {
+                function_ = null;
+                clear();
+                pageWasReady_ = false;
+            }
+        }
         state_ = state;
         scheduleDrainIfReady();
     }
@@ -163,7 +194,11 @@ public final class ScriptNotifier {
 
     private void scheduleDrain() {
         if (drainScheduled_.compareAndSet(false, true)) {
-            Platform.runLater(this::drain);
+            try {
+                Platform.runLater(this::drain);
+            } catch (IllegalStateException ex) {
+                drainScheduled_.set(false);
+            }
         }
     }
 
@@ -186,11 +221,14 @@ public final class ScriptNotifier {
                     }
                 }
             }
-            while ((function_ != null) && (engine_ != null) && (state_ == Worker.State.SUCCEEDED)) {
+            int processed = 0;
+            while ((processed < DRAIN_BATCH_MAX)
+                    && (function_ != null) && (engine_ != null) && (state_ == Worker.State.SUCCEEDED)) {
                 String value = queue_.poll();
                 if (value == null) {
                     break;
                 }
+                processed++;
                 String function = function_;
                 WebEngine engine = engine_;
                 if ((function == null) || (engine == null) || (state_ != Worker.State.SUCCEEDED)) {

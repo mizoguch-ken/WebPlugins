@@ -6,35 +6,57 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonSyntaxException;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import javafx.application.Platform;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.concurrent.Task;
 import javafx.concurrent.Worker;
 import javafx.embed.swing.SwingFXUtils;
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
 import javafx.scene.Scene;
+import javafx.scene.control.Button;
+import javafx.scene.control.Label;
+import javafx.scene.control.Separator;
+import javafx.scene.control.ToggleButton;
+import javafx.scene.control.ToolBar;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.image.WritableImage;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
+import javafx.scene.layout.StackPane;
 import javafx.scene.web.WebEngine;
+import javafx.stage.FileChooser;
 import javafx.stage.Stage;
 import javafx.stage.StageStyle;
+import javafx.stage.Window;
 import javax.imageio.ImageIO;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
+import ken.mizoguch.webviewer.plugin.kit.PluginTheme;
 import ken.mizoguch.webviewer.plugin.kit.SandboxPath;
+import ken.mizoguch.webviewer.plugin.kit.ScriptNotifier;
 import ken.mizoguch.webviewer.plugin.kit.ScriptValue;
 import ken.mizoguch.webviewer.plugin.kit.ServiceSupport;
 import netscape.javascript.JSException;
@@ -52,10 +74,9 @@ import org.bytedeco.opencv.opencv_core.Mat;
 import org.bytedeco.opencv.opencv_core.Scalar;
 import org.bytedeco.opencv.opencv_core.Size;
 import org.bytedeco.videoinput.videoInput;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
+ * WebCam plug-in providing camera capture, preview window, OpenCV color conversion, and DNN blob extraction.
  *
  * @author mizoguch_ken
  */
@@ -63,9 +84,23 @@ public class WebCam extends ServiceSupport<Void> {
 
     private static final String FUNCTION_NAME = "webcam";
     private static final PluginI18n.Bundle I18N = PluginI18n.bundle(WebCam.class);
+    private static final double DEFAULT_VIEW_WIDTH = 640.0d;
+    private static final double DEFAULT_VIEW_HEIGHT = 480.0d;
+    private static final double MIN_STAGE_WIDTH = 320.0d;
+    private static final double MIN_STAGE_HEIGHT = 260.0d;
+    private static final long FX_SYNC_TIMEOUT_SECONDS = 5L;
+    private static final long FPS_UPDATE_INTERVAL_NANOS = 1_000_000_000L;
+    private static final Map<String, Integer> COLOR_CODES = createColorCodes();
+
+    /**
+     * maximum time the cleanup waits a capture task which does not end
+     */
+    private static final int TASK_TERMINATION_MILLIS = 3000;
 
     private volatile WebEngine webEngine_;
     private volatile Worker.State state_;
+    private final Object pageStateLock_ = new Object();
+    private boolean pageWasReady_;
 
     /**
      * a camera the computer holds, told to the page
@@ -88,18 +123,33 @@ public class WebCam extends ServiceSupport<Void> {
 
     private volatile OpenCVFrameGrabber webcam_;
 
-    private final Stage webcamStage_;
-    private final BorderPane webcamPane_;
+    private volatile Stage webcamStage_;
+    private BorderPane webcamPane_;
+    private StackPane imageContainer_;
     private final ImageView webcamImageView_;
     private final ObjectProperty<Image> imageProperty_;
+    private Button playStopButton_;
+    private Button snapshotButton_;
+    private ToggleButton onTopToggle_;
+    private ToggleButton fitToggle_;
+    private Label statusBadgeLabel_;
+    private Label resolutionLabel_;
+    private Label fpsLabel_;
 
     private volatile String funcResultImage_;
     private volatile String funcResultBlob_;
+    private final ScriptNotifier notifyResultBase64_ = new ScriptNotifier(
+            this, () -> I18N.get(this, "webcam.notify.base64.dropped"));
+    private final ScriptNotifier notifyResultDataUrl_ = new ScriptNotifier(
+            this, () -> I18N.get(this, "webcam.notify.dataUrl.dropped"));
+
     private volatile String webcamImageType_;
     private Size webcamImageSize_;
     private volatile int webcamImageColor_;
     private volatile String webcamImageColorName_;
     private volatile double frameRate_;
+    private volatile double measuredFps_;
+    private volatile boolean fitToWindow_ = true;
     private volatile String resultImage_;
     private volatile String resultImageBase64_;
     private volatile String resultBlob_;
@@ -107,6 +157,7 @@ public class WebCam extends ServiceSupport<Void> {
     private final AtomicReference<CompletableFuture<String>> snapshotRequest_ = new AtomicReference<>();
 
     private volatile boolean isPlay_;
+    private volatile String lastError_;
 
     /**
      * the capture tasks which read the grabber of the camera : the device is freed only when no
@@ -114,19 +165,16 @@ public class WebCam extends ServiceSupport<Void> {
      */
     private final AtomicInteger runningTasks_ = new AtomicInteger();
 
-    /**
-     * maximum time the cleanup waits a capture task which does not end
-     */
-    private static final int TASK_TERMINATION_MILLIS = 3000;
     private volatile boolean isUpdateWebcamView_;
     private volatile boolean isUpdateFuncResultImage_;
     private volatile boolean isUpdateFuncResultBlob_;
     private volatile String saveFilePath_;
 
     private final Gson gson_ = new Gson();
+    private final JsApi jsApi_ = new JsApi();
 
     /**
-     *
+     * Creates a new {@code WebCam} plug-in instance with lazy UI initialization.
      */
     public WebCam() {
         webEngine_ = null;
@@ -134,20 +182,15 @@ public class WebCam extends ServiceSupport<Void> {
 
         webcam_ = null;
 
-        webcamStage_ = new Stage(StageStyle.DECORATED);
-        webcamPane_ = new BorderPane();
         webcamImageView_ = new ImageView();
         webcamImageView_.setPreserveRatio(true);
-        webcamPane_.setCenter(webcamImageView_);
-        webcamStage_.setTitle(I18N.get(this, "webcam.title"));
-        webcamStage_.setScene(new Scene(webcamPane_));
-        webcamStage_.setResizable(false);
         imageProperty_ = new SimpleObjectProperty<>();
         webcamImageView_.imageProperty().bind(imageProperty_);
         webcamImageSize_ = null;
         webcamImageColor_ = -1;
         webcamImageColorName_ = null;
         frameRate_ = 0.0;
+        measuredFps_ = 0.0;
         webcamImageType_ = "bmp";
 
         blobInfo_ = null;
@@ -160,28 +203,88 @@ public class WebCam extends ServiceSupport<Void> {
         isPlay_ = false;
         isUpdateWebcamView_ = false;
         isUpdateFuncResultImage_ = false;
+        isUpdateFuncResultBlob_ = false;
         saveFilePath_ = null;
     }
 
     /**
-     *
+     * Opens the third-party notices and license dialog for this plug-in.
      */
     public void licenses() {
-        new Licenses().show();
+        new Licenses().show(this);
     }
 
     /**
+     * Returns the most recent plug-in error message, if any.
      *
-     * @param func
+     * @return last error message or {@code null}
+     */
+    public String lastError() {
+        return lastError_;
+    }
+
+    /**
+     * Returns a JSON snapshot describing the current camera, preview, and frame settings.
+     *
+     * @return JSON status object
+     */
+    public String status() {
+        JsonObject status = new JsonObject();
+        status.addProperty("opened", webcam_ != null);
+        status.addProperty("playing", isPlay_);
+        status.addProperty("showing", isStageShowing());
+        status.addProperty("imageType", effectiveImageType());
+        if (webcamImageColorName_ != null) {
+            status.addProperty("imageColor", webcamImageColorName_);
+        }
+        Size size = webcamImageSize_;
+        if (size != null) {
+            JsonObject sizeObj = new JsonObject();
+            sizeObj.addProperty("width", size.width());
+            sizeObj.addProperty("height", size.height());
+            status.add("imageSize", sizeObj);
+        }
+        status.addProperty("frameRate", frameRate_);
+        status.addProperty("measuredFps", measuredFps_);
+        status.addProperty("fitToWindow", fitToWindow_);
+        if (lastError_ != null) {
+            status.addProperty("lastError", lastError_);
+        }
+        return gson_.toJson(status);
+    }
+
+    /**
+     * Sets the JavaScript callback receiving captured frame byte arrays (legacy API).
+     *
+     * @param func global JS function name or {@code null}
      */
     public void setNotifyResultImage(String func) {
         funcResultImage_ = scriptFunction(func);
     }
 
     /**
+     * Sets the JavaScript callback receiving Base64-encoded image strings {@code (base64, imageType)}.
      *
-     * @param func
-     * @param blobInfo
+     * @param func global JS function name or {@code null}
+     */
+    public void setNotifyResultBase64(String func) {
+        notifyResultBase64_.setFunction(scriptFunction(func));
+    }
+
+    /**
+     * Sets the JavaScript callback receiving image Data URLs {@code (dataUrl, imageType)}.
+     *
+     * @param func global JS function name or {@code null}
+     */
+    public void setNotifyResultDataUrl(String func) {
+        notifyResultDataUrl_.setFunction(scriptFunction(func));
+    }
+
+    /**
+     * Sets the JavaScript callback receiving OpenCV DNN blob arrays and configures blob parameters.
+     *
+     * @param func global JS function name or {@code null}
+     * @param blobInfo JSON configuration for {@code opencv_dnn.blobFromImage}
      */
     public void setNotifyResultBlob(String func, String blobInfo) {
         funcResultBlob_ = scriptFunction(func);
@@ -281,18 +384,21 @@ public class WebCam extends ServiceSupport<Void> {
                     case "CV_16F":
                         next.ddepth = opencv_core.CV_16F;
                         break;
+                    default:
+                        break;
                 }
             }
             blobInfo_ = next;
         } catch (JsonSyntaxException | IllegalArgumentException | IllegalStateException
                 | UnsupportedOperationException | ClassCastException | NullPointerException ex) {
-            writeStackTrace(FUNCTION_NAME, ex);
+            writeException(ex);
         }
     }
 
     /**
+     * Lists detected video capture devices as a JSON array of {@code {index, name}}.
      *
-     * @return
+     * @return JSON device array
      */
     public String getWebcams() {
         /* the library of the camera writes the list of the devices it found in the stream of the
@@ -309,17 +415,19 @@ public class WebCam extends ServiceSupport<Void> {
     }
 
     /**
+     * Returns the configured ImageIO output format suffix.
      *
-     * @return
+     * @return image format suffix (for example {@code "bmp"} or {@code "png"})
      */
     public String getImageType() {
         return webcamImageType_;
     }
 
     /**
+     * Sets the ImageIO output format suffix.
      *
-     * @param type
-     * @return
+     * @param type writer suffix name
+     * @return {@code true} if supported, {@code false} if unknown, {@code null} if {@code type} is {@code null}
      */
     public Boolean setImageType(String type) {
         if (type != null) {
@@ -338,8 +446,9 @@ public class WebCam extends ServiceSupport<Void> {
     }
 
     /**
+     * Returns the configured image dimensions as JSON {@code {width, height}}, or {@code null} when unset.
      *
-     * @return
+     * @return JSON object string or {@code null}
      */
     public String getImageSize() {
         Size size = webcamImageSize_;
@@ -353,13 +462,14 @@ public class WebCam extends ServiceSupport<Void> {
     }
 
     /**
+     * Configures capture/preview dimensions.
      *
-     * @param width
-     * @param height
+     * @param width positive width in pixels
+     * @param height positive height in pixels
      */
     public void setImageSize(int width, int height) {
         if ((width <= 0) || (height <= 0)) {
-            write(FUNCTION_NAME, I18N.get(this, "webcam.imageSize.incorrect", width, height), true);
+            writeError(I18N.get(this, "webcam.imageSize.incorrect", width, height));
             return;
         }
         if (webcamImageSize_ == null) {
@@ -368,45 +478,79 @@ public class WebCam extends ServiceSupport<Void> {
 
         webcamImageSize_.width(width);
         webcamImageSize_.height(height);
-        webcamImageView_.setFitWidth(width);
-        webcamImageView_.setFitHeight(height);
-        webcamStage_.sizeToScene();
+        runFx(() -> {
+            applyImageViewFitMode();
+            if (imageContainer_ != null) {
+                imageContainer_.setPrefSize(width, height);
+            }
+            if (webcamStage_ != null) {
+                webcamStage_.sizeToScene();
+            }
+            updateStatusLabels();
+        });
     }
 
     /**
+     * Returns whether preview scaling fits the preview window size.
      *
-     * @return
+     * @return {@code true} when image scales with window dimensions
+     */
+    public Boolean isFitToWindow() {
+        return fitToWindow_;
+    }
+
+    /**
+     * Enables or disables automatic scaling of the preview image to window dimensions.
+     *
+     * @param fit {@code true} to fit preview window, {@code false} for configured/native size
+     */
+    public void setFitToWindow(boolean fit) {
+        fitToWindow_ = fit;
+        runFx(() -> {
+            applyImageViewFitMode();
+            if (fitToggle_ != null) {
+                fitToggle_.setSelected(fit);
+            }
+        });
+    }
+
+    /**
+     * Returns the active grabber capture width, or {@code null} if no camera is open.
+     *
+     * @return capture width in pixels or {@code null}
      */
     public Integer getCaptureWidth() {
         OpenCVFrameGrabber webcam = webcam_;
         if (webcam != null) {
             return webcam.getImageWidth();
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        writeError(I18N.get(this, "webcam.notOpen"));
         return null;
     }
 
     /**
+     * Returns the active grabber capture height, or {@code null} if no camera is open.
      *
-     * @return
+     * @return capture height in pixels or {@code null}
      */
     public Integer getCaptureHeight() {
         OpenCVFrameGrabber webcam = webcam_;
         if (webcam != null) {
             return webcam.getImageHeight();
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        writeError(I18N.get(this, "webcam.notOpen"));
         return null;
     }
 
     /**
+     * Sets the target capture/throttle frame rate in frames per second ({@code 0} for unthrottled).
      *
-     * @param fps
-     * @return
+     * @param fps non-negative finite FPS value
+     * @return {@code true} if valid and stored
      */
     public Boolean setFrameRate(Double fps) {
         if ((fps == null) || !Double.isFinite(fps) || (fps < 0.0)) {
-            write(FUNCTION_NAME, I18N.get(this, "webcam.frameRate.incorrect", fps), true);
+            writeError(I18N.get(this, "webcam.frameRate.incorrect", fps));
             return false;
         }
         frameRate_ = fps;
@@ -414,24 +558,27 @@ public class WebCam extends ServiceSupport<Void> {
     }
 
     /**
+     * Returns the target capture frame rate.
      *
-     * @return
+     * @return target FPS ({@code 0.0} when unthrottled)
      */
     public Double getFrameRate() {
         return frameRate_;
     }
 
     /**
+     * Returns the active OpenCV {@code cvtColor} code, or {@code -1} when none is applied.
      *
-     * @return
+     * @return color conversion constant or {@code -1}
      */
     public int getImageColor() {
         return webcamImageColor_;
     }
 
     /**
+     * Sets the OpenCV {@code cvtColor} conversion by constant name, or resets on {@code null}/empty/{@code "NONE"}.
      *
-     * @param color
+     * @param color OpenCV color conversion constant name
      */
     public void setImageColor(String color) {
         if ((color == null) || color.trim().isEmpty() || "NONE".equalsIgnoreCase(color.trim())) {
@@ -439,652 +586,48 @@ public class WebCam extends ServiceSupport<Void> {
             webcamImageColorName_ = null;
             return;
         }
-        switch (color) {
-            case "COLOR_BGR2BGRA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR2BGRA;
-                break;
-            case "COLOR_RGB2RGBA":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGB2RGBA;
-                break;
-            case "COLOR_BGRA2BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGRA2BGR;
-                break;
-            case "COLOR_RGBA2RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGBA2RGB;
-                break;
-            case "COLOR_BGR2RGBA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR2RGBA;
-                break;
-            case "COLOR_RGB2BGRA":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGB2BGRA;
-                break;
-            case "COLOR_RGBA2BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGBA2BGR;
-                break;
-            case "COLOR_BGRA2RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGRA2RGB;
-                break;
-            case "COLOR_BGR2RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR2RGB;
-                break;
-            case "COLOR_RGB2BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGB2BGR;
-                break;
-            case "COLOR_BGRA2RGBA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGRA2RGBA;
-                break;
-            case "COLOR_RGBA2BGRA":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGBA2BGRA;
-                break;
-            case "COLOR_BGR2GRAY":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR2GRAY;
-                break;
-            case "COLOR_RGB2GRAY":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGB2GRAY;
-                break;
-            case "COLOR_GRAY2BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_GRAY2BGR;
-                break;
-            case "COLOR_GRAY2RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_GRAY2RGB;
-                break;
-            case "COLOR_GRAY2BGRA":
-                webcamImageColor_ = opencv_imgproc.COLOR_GRAY2BGRA;
-                break;
-            case "COLOR_GRAY2RGBA":
-                webcamImageColor_ = opencv_imgproc.COLOR_GRAY2RGBA;
-                break;
-            case "COLOR_BGRA2GRAY":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGRA2GRAY;
-                break;
-            case "COLOR_RGBA2GRAY":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGBA2GRAY;
-                break;
-            case "COLOR_BGR2BGR565":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR2BGR565;
-                break;
-            case "COLOR_RGB2BGR565":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGB2BGR565;
-                break;
-            case "COLOR_BGR5652BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR5652BGR;
-                break;
-            case "COLOR_BGR5652RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR5652RGB;
-                break;
-            case "COLOR_BGRA2BGR565":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGRA2BGR565;
-                break;
-            case "COLOR_RGBA2BGR565":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGBA2BGR565;
-                break;
-            case "COLOR_BGR5652BGRA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR5652BGRA;
-                break;
-            case "COLOR_BGR5652RGBA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR5652RGBA;
-                break;
-            case "COLOR_GRAY2BGR565":
-                webcamImageColor_ = opencv_imgproc.COLOR_GRAY2BGR565;
-                break;
-            case "COLOR_BGR5652GRAY":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR5652GRAY;
-                break;
-            case "COLOR_BGR2BGR555":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR2BGR555;
-                break;
-            case "COLOR_RGB2BGR555":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGB2BGR555;
-                break;
-            case "COLOR_BGR5552BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR5552BGR;
-                break;
-            case "COLOR_BGR5552RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR5552RGB;
-                break;
-            case "COLOR_BGRA2BGR555":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGRA2BGR555;
-                break;
-            case "COLOR_RGBA2BGR555":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGBA2BGR555;
-                break;
-            case "COLOR_BGR5552BGRA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR5552BGRA;
-                break;
-            case "COLOR_BGR5552RGBA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR5552RGBA;
-                break;
-            case "COLOR_GRAY2BGR555":
-                webcamImageColor_ = opencv_imgproc.COLOR_GRAY2BGR555;
-                break;
-            case "COLOR_BGR5552GRAY":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR5552GRAY;
-                break;
-            case "COLOR_BGR2XYZ":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR2XYZ;
-                break;
-            case "COLOR_RGB2XYZ":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGB2XYZ;
-                break;
-            case "COLOR_XYZ2BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_XYZ2BGR;
-                break;
-            case "COLOR_XYZ2RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_XYZ2RGB;
-                break;
-            case "COLOR_BGR2YCrCb":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR2YCrCb;
-                break;
-            case "COLOR_RGB2YCrCb":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGB2YCrCb;
-                break;
-            case "COLOR_YCrCb2BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_YCrCb2BGR;
-                break;
-            case "COLOR_YCrCb2RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_YCrCb2RGB;
-                break;
-            case "COLOR_BGR2HSV":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR2HSV;
-                break;
-            case "COLOR_RGB2HSV":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGB2HSV;
-                break;
-            case "COLOR_BGR2Lab":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR2Lab;
-                break;
-            case "COLOR_RGB2Lab":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGB2Lab;
-                break;
-            case "COLOR_BGR2Luv":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR2Luv;
-                break;
-            case "COLOR_RGB2Luv":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGB2Luv;
-                break;
-            case "COLOR_BGR2HLS":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR2HLS;
-                break;
-            case "COLOR_RGB2HLS":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGB2HLS;
-                break;
-            case "COLOR_HSV2BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_HSV2BGR;
-                break;
-            case "COLOR_HSV2RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_HSV2RGB;
-                break;
-            case "COLOR_Lab2BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_Lab2BGR;
-                break;
-            case "COLOR_Lab2RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_Lab2RGB;
-                break;
-            case "COLOR_Luv2BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_Luv2BGR;
-                break;
-            case "COLOR_Luv2RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_Luv2RGB;
-                break;
-            case "COLOR_HLS2BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_HLS2BGR;
-                break;
-            case "COLOR_HLS2RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_HLS2RGB;
-                break;
-            case "COLOR_BGR2HSV_FULL":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR2HSV_FULL;
-                break;
-            case "COLOR_RGB2HSV_FULL":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGB2HSV_FULL;
-                break;
-            case "COLOR_BGR2HLS_FULL":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR2HLS_FULL;
-                break;
-            case "COLOR_RGB2HLS_FULL":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGB2HLS_FULL;
-                break;
-            case "COLOR_HSV2BGR_FULL":
-                webcamImageColor_ = opencv_imgproc.COLOR_HSV2BGR_FULL;
-                break;
-            case "COLOR_HSV2RGB_FULL":
-                webcamImageColor_ = opencv_imgproc.COLOR_HSV2RGB_FULL;
-                break;
-            case "COLOR_HLS2BGR_FULL":
-                webcamImageColor_ = opencv_imgproc.COLOR_HLS2BGR_FULL;
-                break;
-            case "COLOR_HLS2RGB_FULL":
-                webcamImageColor_ = opencv_imgproc.COLOR_HLS2RGB_FULL;
-                break;
-            case "COLOR_LBGR2Lab":
-                webcamImageColor_ = opencv_imgproc.COLOR_LBGR2Lab;
-                break;
-            case "COLOR_LRGB2Lab":
-                webcamImageColor_ = opencv_imgproc.COLOR_LRGB2Lab;
-                break;
-            case "COLOR_LBGR2Luv":
-                webcamImageColor_ = opencv_imgproc.COLOR_LBGR2Luv;
-                break;
-            case "COLOR_LRGB2Luv":
-                webcamImageColor_ = opencv_imgproc.COLOR_LRGB2Luv;
-                break;
-            case "COLOR_Lab2LBGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_Lab2LBGR;
-                break;
-            case "COLOR_Lab2LRGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_Lab2LRGB;
-                break;
-            case "COLOR_Luv2LBGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_Luv2LBGR;
-                break;
-            case "COLOR_Luv2LRGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_Luv2LRGB;
-                break;
-            case "COLOR_BGR2YUV":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR2YUV;
-                break;
-            case "COLOR_RGB2YUV":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGB2YUV;
-                break;
-            case "COLOR_YUV2BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGR;
-                break;
-            case "COLOR_YUV2RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGB;
-                break;
-            case "COLOR_YUV2RGB_NV12":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGB_NV12;
-                break;
-            case "COLOR_YUV2BGR_NV12":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGR_NV12;
-                break;
-            case "COLOR_YUV2RGB_NV21":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGB_NV21;
-                break;
-            case "COLOR_YUV2BGR_NV21":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGR_NV21;
-                break;
-            case "COLOR_YUV420sp2RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV420sp2RGB;
-                break;
-            case "COLOR_YUV420sp2BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV420sp2BGR;
-                break;
-            case "COLOR_YUV2RGBA_NV12":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGBA_NV12;
-                break;
-            case "COLOR_YUV2BGRA_NV12":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGRA_NV12;
-                break;
-            case "COLOR_YUV2RGBA_NV21":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGBA_NV21;
-                break;
-            case "COLOR_YUV2BGRA_NV21":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGRA_NV21;
-                break;
-            case "COLOR_YUV420sp2RGBA":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV420sp2RGBA;
-                break;
-            case "COLOR_YUV420sp2BGRA":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV420sp2BGRA;
-                break;
-            case "COLOR_YUV2RGB_YV12":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGB_YV12;
-                break;
-            case "COLOR_YUV2BGR_YV12":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGR_YV12;
-                break;
-            case "COLOR_YUV2RGB_IYUV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGB_IYUV;
-                break;
-            case "COLOR_YUV2BGR_IYUV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGR_IYUV;
-                break;
-            case "COLOR_YUV2RGB_I420":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGB_I420;
-                break;
-            case "COLOR_YUV2BGR_I420":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGR_I420;
-                break;
-            case "COLOR_YUV420p2RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV420p2RGB;
-                break;
-            case "COLOR_YUV420p2BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV420p2BGR;
-                break;
-            case "COLOR_YUV2RGBA_YV12":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGBA_YV12;
-                break;
-            case "COLOR_YUV2BGRA_YV12":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGRA_YV12;
-                break;
-            case "COLOR_YUV2RGBA_IYUV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGBA_IYUV;
-                break;
-            case "COLOR_YUV2BGRA_IYUV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGRA_IYUV;
-                break;
-            case "COLOR_YUV2RGBA_I420":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGBA_I420;
-                break;
-            case "COLOR_YUV2BGRA_I420":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGRA_I420;
-                break;
-            case "COLOR_YUV420p2RGBA":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV420p2RGBA;
-                break;
-            case "COLOR_YUV420p2BGRA":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV420p2BGRA;
-                break;
-            case "COLOR_YUV2GRAY_420":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2GRAY_420;
-                break;
-            case "COLOR_YUV2GRAY_NV21":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2GRAY_NV21;
-                break;
-            case "COLOR_YUV2GRAY_NV12":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2GRAY_NV12;
-                break;
-            case "COLOR_YUV2GRAY_YV12":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2GRAY_YV12;
-                break;
-            case "COLOR_YUV2GRAY_IYUV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2GRAY_IYUV;
-                break;
-            case "COLOR_YUV2GRAY_I420":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2GRAY_I420;
-                break;
-            case "COLOR_YUV420sp2GRAY":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV420sp2GRAY;
-                break;
-            case "COLOR_YUV420p2GRAY":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV420p2GRAY;
-                break;
-            case "COLOR_YUV2RGB_UYVY":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGB_UYVY;
-                break;
-            case "COLOR_YUV2BGR_UYVY":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGR_UYVY;
-                break;
-            case "COLOR_YUV2RGB_Y422":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGB_Y422;
-                break;
-            case "COLOR_YUV2BGR_Y422":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGR_Y422;
-                break;
-            case "COLOR_YUV2RGB_UYNV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGB_UYNV;
-                break;
-            case "COLOR_YUV2BGR_UYNV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGR_UYNV;
-                break;
-            case "COLOR_YUV2RGBA_UYVY":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGBA_UYVY;
-                break;
-            case "COLOR_YUV2BGRA_UYVY":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGRA_UYVY;
-                break;
-            case "COLOR_YUV2RGBA_Y422":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGBA_Y422;
-                break;
-            case "COLOR_YUV2BGRA_Y422":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGRA_Y422;
-                break;
-            case "COLOR_YUV2RGBA_UYNV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGBA_UYNV;
-                break;
-            case "COLOR_YUV2BGRA_UYNV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGRA_UYNV;
-                break;
-            case "COLOR_YUV2RGB_YUY2":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGB_YUY2;
-                break;
-            case "COLOR_YUV2BGR_YUY2":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGR_YUY2;
-                break;
-            case "COLOR_YUV2RGB_YVYU":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGB_YVYU;
-                break;
-            case "COLOR_YUV2BGR_YVYU":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGR_YVYU;
-                break;
-            case "COLOR_YUV2RGB_YUYV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGB_YUYV;
-                break;
-            case "COLOR_YUV2BGR_YUYV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGR_YUYV;
-                break;
-            case "COLOR_YUV2RGB_YUNV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGB_YUNV;
-                break;
-            case "COLOR_YUV2BGR_YUNV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGR_YUNV;
-                break;
-            case "COLOR_YUV2RGBA_YUY2":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGBA_YUY2;
-                break;
-            case "COLOR_YUV2BGRA_YUY2":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGRA_YUY2;
-                break;
-            case "COLOR_YUV2RGBA_YVYU":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGBA_YVYU;
-                break;
-            case "COLOR_YUV2BGRA_YVYU":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGRA_YVYU;
-                break;
-            case "COLOR_YUV2RGBA_YUYV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGBA_YUYV;
-                break;
-            case "COLOR_YUV2BGRA_YUYV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGRA_YUYV;
-                break;
-            case "COLOR_YUV2RGBA_YUNV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2RGBA_YUNV;
-                break;
-            case "COLOR_YUV2BGRA_YUNV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2BGRA_YUNV;
-                break;
-            case "COLOR_YUV2GRAY_UYVY":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2GRAY_UYVY;
-                break;
-            case "COLOR_YUV2GRAY_YUY2":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2GRAY_YUY2;
-                break;
-            case "COLOR_YUV2GRAY_Y422":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2GRAY_Y422;
-                break;
-            case "COLOR_YUV2GRAY_UYNV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2GRAY_UYNV;
-                break;
-            case "COLOR_YUV2GRAY_YVYU":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2GRAY_YVYU;
-                break;
-            case "COLOR_YUV2GRAY_YUYV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2GRAY_YUYV;
-                break;
-            case "COLOR_YUV2GRAY_YUNV":
-                webcamImageColor_ = opencv_imgproc.COLOR_YUV2GRAY_YUNV;
-                break;
-            case "COLOR_RGBA2mRGBA":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGBA2mRGBA;
-                break;
-            case "COLOR_mRGBA2RGBA":
-                webcamImageColor_ = opencv_imgproc.COLOR_mRGBA2RGBA;
-                break;
-            case "COLOR_RGB2YUV_I420":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGB2YUV_I420;
-                break;
-            case "COLOR_BGR2YUV_I420":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR2YUV_I420;
-                break;
-            case "COLOR_RGB2YUV_IYUV":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGB2YUV_IYUV;
-                break;
-            case "COLOR_BGR2YUV_IYUV":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR2YUV_IYUV;
-                break;
-            case "COLOR_RGBA2YUV_I420":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGBA2YUV_I420;
-                break;
-            case "COLOR_BGRA2YUV_I420":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGRA2YUV_I420;
-                break;
-            case "COLOR_RGBA2YUV_IYUV":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGBA2YUV_IYUV;
-                break;
-            case "COLOR_BGRA2YUV_IYUV":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGRA2YUV_IYUV;
-                break;
-            case "COLOR_RGB2YUV_YV12":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGB2YUV_YV12;
-                break;
-            case "COLOR_BGR2YUV_YV12":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGR2YUV_YV12;
-                break;
-            case "COLOR_RGBA2YUV_YV12":
-                webcamImageColor_ = opencv_imgproc.COLOR_RGBA2YUV_YV12;
-                break;
-            case "COLOR_BGRA2YUV_YV12":
-                webcamImageColor_ = opencv_imgproc.COLOR_BGRA2YUV_YV12;
-                break;
-            case "COLOR_BayerBG2BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerBG2BGR;
-                break;
-            case "COLOR_BayerGB2BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerGB2BGR;
-                break;
-            case "COLOR_BayerRG2BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerRG2BGR;
-                break;
-            case "COLOR_BayerGR2BGR":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerGR2BGR;
-                break;
-            case "COLOR_BayerBG2RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerBG2RGB;
-                break;
-            case "COLOR_BayerGB2RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerGB2RGB;
-                break;
-            case "COLOR_BayerRG2RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerRG2RGB;
-                break;
-            case "COLOR_BayerGR2RGB":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerGR2RGB;
-                break;
-            case "COLOR_BayerBG2GRAY":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerBG2GRAY;
-                break;
-            case "COLOR_BayerGB2GRAY":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerGB2GRAY;
-                break;
-            case "COLOR_BayerRG2GRAY":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerRG2GRAY;
-                break;
-            case "COLOR_BayerGR2GRAY":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerGR2GRAY;
-                break;
-            case "COLOR_BayerBG2BGR_VNG":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerBG2BGR_VNG;
-                break;
-            case "COLOR_BayerGB2BGR_VNG":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerGB2BGR_VNG;
-                break;
-            case "COLOR_BayerRG2BGR_VNG":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerRG2BGR_VNG;
-                break;
-            case "COLOR_BayerGR2BGR_VNG":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerGR2BGR_VNG;
-                break;
-            case "COLOR_BayerBG2RGB_VNG":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerBG2RGB_VNG;
-                break;
-            case "COLOR_BayerGB2RGB_VNG":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerGB2RGB_VNG;
-                break;
-            case "COLOR_BayerRG2RGB_VNG":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerRG2RGB_VNG;
-                break;
-            case "COLOR_BayerGR2RGB_VNG":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerGR2RGB_VNG;
-                break;
-            case "COLOR_BayerBG2BGR_EA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerBG2BGR_EA;
-                break;
-            case "COLOR_BayerGB2BGR_EA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerGB2BGR_EA;
-                break;
-            case "COLOR_BayerRG2BGR_EA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerRG2BGR_EA;
-                break;
-            case "COLOR_BayerGR2BGR_EA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerGR2BGR_EA;
-                break;
-            case "COLOR_BayerBG2RGB_EA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerBG2RGB_EA;
-                break;
-            case "COLOR_BayerGB2RGB_EA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerGB2RGB_EA;
-                break;
-            case "COLOR_BayerRG2RGB_EA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerRG2RGB_EA;
-                break;
-            case "COLOR_BayerGR2RGB_EA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerGR2RGB_EA;
-                break;
-            case "COLOR_BayerBG2BGRA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerBG2BGRA;
-                break;
-            case "COLOR_BayerGB2BGRA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerGB2BGRA;
-                break;
-            case "COLOR_BayerRG2BGRA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerRG2BGRA;
-                break;
-            case "COLOR_BayerGR2BGRA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerGR2BGRA;
-                break;
-            case "COLOR_BayerBG2RGBA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerBG2RGBA;
-                break;
-            case "COLOR_BayerGB2RGBA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerGB2RGBA;
-                break;
-            case "COLOR_BayerRG2RGBA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerRG2RGBA;
-                break;
-            case "COLOR_BayerGR2RGBA":
-                webcamImageColor_ = opencv_imgproc.COLOR_BayerGR2RGBA;
-                break;
-            case "COLOR_COLORCVT_MAX":
-                webcamImageColor_ = opencv_imgproc.COLOR_COLORCVT_MAX;
-                break;
-            default:
-                return;
+        Integer code = COLOR_CODES.get(color);
+        if (code == null) {
+            writeError(I18N.get(this, "webcam.color.incorrect", color));
+            return;
         }
+        webcamImageColor_ = code;
         webcamImageColorName_ = color;
     }
 
     /**
+     * Returns the active color conversion constant name, or {@code null} when unset.
      *
-     * @return
+     * @return color conversion name or {@code null}
      */
     public String getImageColorName() {
         return webcamImageColorName_;
     }
 
     /**
+     * Returns all supported OpenCV color conversion constant names as a JSON array.
      *
-     * @return
+     * @return JSON array of supported color names
+     */
+    public String getSupportedImageColors() {
+        return gson_.toJson(COLOR_CODES.keySet());
+    }
+
+    /**
+     * Returns whether a camera device is currently open.
+     *
+     * @return {@code true} if open
      */
     public Boolean isOpened() {
         return (webcam_ != null);
     }
 
     /**
+     * Opens the specified camera device.
      *
-     * @param deviceNumber
-     * @return
-     * @throws org.bytedeco.javacv.FrameGrabber.Exception
+     * @param deviceNumber zero-based camera index
+     * @return {@code true} on success, {@code false} if already open
+     * @throws FrameGrabber.Exception if opening the device fails
      */
     public Boolean open(int deviceNumber) throws FrameGrabber.Exception {
         if (webcam_ == null) {
@@ -1106,9 +649,10 @@ public class WebCam extends ServiceSupport<Void> {
                 try {
                     webcam_.close();
                 } catch (FrameGrabber.Exception closeEx) {
-                    writeStackTrace(FUNCTION_NAME, closeEx);
+                    writeException(closeEx);
                 }
                 webcam_ = null;
+                lastError_ = (ex.getMessage() != null && !ex.getMessage().isEmpty()) ? ex.getMessage() : ex.toString();
                 throw ex;
             }
 
@@ -1122,28 +666,32 @@ public class WebCam extends ServiceSupport<Void> {
             }
 
             isPlay_ = false;
+            lastError_ = null;
+            updateUiControls();
             return true;
         } else {
-            write(FUNCTION_NAME, I18N.get(this, "webcam.alreadyOpen"), true);
+            writeError(I18N.get(this, "webcam.alreadyOpen"));
         }
         return false;
     }
 
     /**
+     * Returns whether continuous capture is currently active.
      *
-     * @return
+     * @return {@code true} if playing
      */
     public Boolean isPlaying() {
         if (webcam_ != null) {
             return isPlay_;
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        writeError(I18N.get(this, "webcam.notOpen"));
         return false;
     }
 
     /**
+     * Starts continuous camera capture.
      *
-     * @return
+     * @return {@code true} on success, {@code false} if no camera is open
      */
     public Boolean play() {
         if (webcam_ != null) {
@@ -1151,37 +699,44 @@ public class WebCam extends ServiceSupport<Void> {
             isUpdateWebcamView_ = false;
             isUpdateFuncResultImage_ = false;
             isUpdateFuncResultBlob_ = false;
+            lastError_ = null;
             if (!this.isRunning()) {
                 this.reset();
                 this.start();
             }
+            updateUiControls();
             return true;
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        writeError(I18N.get(this, "webcam.notOpen"));
         return false;
     }
 
     /**
+     * Stops continuous camera capture while keeping the device open.
      *
-     * @return
+     * @return {@code true} if the underlying service task was cancelled
      */
     public Boolean stop() {
         isPlay_ = false;
+        measuredFps_ = 0.0;
         cancelSnapshotRequest();
-        return this.cancel();
+        boolean cancelled = this.cancel();
+        updateUiControls();
+        return cancelled;
     }
 
     /**
+     * Captures and saves the current frame to a sandbox-validated path.
      *
-     * @param path
-     * @return
-     * @throws FrameGrabber.Exception
+     * @param path relative or allowed destination path
+     * @return {@code true} when saved/scheduled, {@code false} on invalid path/error, {@code null} if not open
+     * @throws FrameGrabber.Exception if single-frame capture fails
      */
     public Boolean save(String path) throws FrameGrabber.Exception {
         if (webcam_ != null) {
             Path file = SandboxPath.resolve(webPath(), path);
             if ((file == null) || Files.isDirectory(file)) {
-                write(FUNCTION_NAME, I18N.get(this, "webcam.path.incorrect", path), true);
+                writeError(I18N.get(this, "webcam.path.incorrect", path));
                 return false;
             }
             if (isPlay_) {
@@ -1189,43 +744,49 @@ public class WebCam extends ServiceSupport<Void> {
                     saveFilePath_ = file.toString();
                     return true;
                 }
+                return false;
             } else {
-                Frame frame = webcam_.grab();
-
-                if (frame != null) {
-                    if (frame.image != null) {
-                        try (OpenCVFrameConverter.ToMat openCVFrameConverter = new OpenCVFrameConverter.ToMat()) {
-                            Mat matImage = openCVFrameConverter.convert(frame);
-
-                            if (matImage != null) {
-                                try {
-                                    if (webcamImageColor_ >= 0) {
-                                        opencv_imgproc.cvtColor(matImage, matImage, webcamImageColor_);
-                                    }
-                                    return opencv_imgcodecs.imwrite(file.toString(), matImage);
-                                } finally {
-                                    matImage.release();
-                                }
-                            }
-                        }
-                    }
-                }
+                return grabAndWriteFile(file);
             }
-            return false;
         }
         return null;
+    }
 
+    private boolean grabAndWriteFile(Path file) throws FrameGrabber.Exception {
+        OpenCVFrameGrabber webcam = webcam_;
+        if (webcam == null) {
+            return false;
+        }
+        Frame frame = webcam.grab();
+        if ((frame == null) || (frame.image == null)) {
+            return false;
+        }
+        try (OpenCVFrameConverter.ToMat openCVFrameConverter = new OpenCVFrameConverter.ToMat()) {
+            Mat matImage = openCVFrameConverter.convert(frame);
+            if (matImage == null) {
+                return false;
+            }
+            try {
+                if (webcamImageColor_ >= 0) {
+                    opencv_imgproc.cvtColor(matImage, matImage, webcamImageColor_);
+                }
+                return opencv_imgcodecs.imwrite(file.toString(), matImage);
+            } finally {
+                matImage.release();
+            }
+        }
     }
 
     /**
+     * Captures one frame encoded in Base64 using {@link #getImageType()}.
      *
-     * @return
-     * @throws org.bytedeco.javacv.FrameGrabber.Exception
+     * @return Base64-encoded image string, or {@code null}
+     * @throws FrameGrabber.Exception if grabbing fails
      */
     public String captureBase64() throws FrameGrabber.Exception {
         OpenCVFrameGrabber webcam = webcam_;
         if (webcam == null) {
-            write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+            writeError(I18N.get(this, "webcam.notOpen"));
             return null;
         }
         if (isPlay_) {
@@ -1282,7 +843,7 @@ public class WebCam extends ServiceSupport<Void> {
                     resultImageBase64_ = base64;
                     return base64;
                 } catch (IOException ex) {
-                    writeStackTrace(FUNCTION_NAME, ex);
+                    writeException(ex);
                     return null;
                 } finally {
                     bufferedImage.flush();
@@ -1294,37 +855,41 @@ public class WebCam extends ServiceSupport<Void> {
     }
 
     /**
+     * Captures one frame encoded as a Data URL ({@code data:image/...;base64,...}).
      *
-     * @return
-     * @throws org.bytedeco.javacv.FrameGrabber.Exception
+     * @return Data URL string, or {@code null}
+     * @throws FrameGrabber.Exception if grabbing fails
      */
     public String captureDataUrl() throws FrameGrabber.Exception {
         String base64 = captureBase64();
         if (base64 == null) {
             return null;
         }
-        return "data:" + mimeTypeOf(effectiveImageType()) + ";base64," + base64;
+        return toDataUrl(effectiveImageType(), base64);
     }
 
     /**
+     * Returns the last captured frame JSON byte array string.
      *
-     * @return
+     * @return JSON byte array string or {@code null}
      */
     public String getResultImage() {
         return resultImage_;
     }
 
     /**
+     * Returns the last captured Base64 image string.
      *
-     * @return
+     * @return Base64 string or {@code null}
      */
     public String getResultImageBase64() {
         return resultImageBase64_;
     }
 
     /**
+     * Returns the last DNN blob JSON byte array string.
      *
-     * @return
+     * @return JSON byte array string or {@code null}
      */
     public String getResultBlob() {
         return resultBlob_;
@@ -1340,6 +905,10 @@ public class WebCam extends ServiceSupport<Void> {
     private String effectiveImageType() {
         String imageType = webcamImageType_;
         return ((imageType == null) || imageType.isEmpty()) ? "bmp" : imageType;
+    }
+
+    private static String toDataUrl(String imageType, String base64) {
+        return "data:" + mimeTypeOf(imageType) + ";base64," + base64;
     }
 
     private static String mimeTypeOf(String imageType) {
@@ -1367,194 +936,542 @@ public class WebCam extends ServiceSupport<Void> {
     }
 
     /**
+     * Returns whether the preview window is currently visible.
      *
-     * @return
+     * @return {@code true} when open and showing
      */
     public Boolean isShowing() {
         if (webcam_ != null) {
-            return webcamStage_.isShowing();
+            return isStageShowing();
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        writeError(I18N.get(this, "webcam.notOpen"));
         return false;
     }
 
     /**
+     * Shows the camera preview window (creating it lazily on first use).
      *
-     * @return
+     * @return {@code true} on success, {@code false} when no camera is open
      */
     public Boolean show() {
         if (webcam_ != null) {
-            webcamStage_.show();
-            return true;
+            return callFxSync(() -> {
+                Stage stage = ensureStage();
+                updateUiControlsOnFx();
+                stage.show();
+                return true;
+            }, false);
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        writeError(I18N.get(this, "webcam.notOpen"));
         return false;
     }
 
     /**
+     * Hides the camera preview window if created.
      *
-     * @return
+     * @return {@code true} on success, {@code false} when no camera is open
      */
     public Boolean hide() {
         if (webcam_ != null) {
-            webcamStage_.hide();
+            Stage stage = webcamStage_;
+            if (stage != null) {
+                runFx(stage::hide);
+            }
             return true;
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        writeError(I18N.get(this, "webcam.notOpen"));
         return false;
     }
 
     /**
+     * Returns the preview window width, or {@code null} if no camera is open.
      *
-     * @return
+     * @return window width or {@code null}
      */
     public Double getWidth() {
         if (webcam_ != null) {
-            return webcamStage_.getWidth();
+            return callFxSync(() -> ensureStage().getWidth(), null);
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        writeError(I18N.get(this, "webcam.notOpen"));
         return null;
     }
 
     /**
+     * Returns the preview window height, or {@code null} if no camera is open.
      *
-     * @return
+     * @return window height or {@code null}
      */
     public Double getHeight() {
         if (webcam_ != null) {
-            return webcamStage_.getHeight();
+            return callFxSync(() -> ensureStage().getHeight(), null);
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        writeError(I18N.get(this, "webcam.notOpen"));
         return null;
     }
 
     /**
+     * Returns whether the preview window currently holds focus.
      *
-     * @return
+     * @return {@code true} when focused
      */
     public Boolean isFocused() {
         if (webcam_ != null) {
-            return webcamStage_.isFocused();
+            Stage stage = webcamStage_;
+            return (stage != null) && callFxSync(stage::isFocused, false);
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        writeError(I18N.get(this, "webcam.notOpen"));
         return false;
     }
 
     /**
+     * Requests focus for the preview window.
      *
-     * @return
+     * @return {@code true} when open, {@code false} if no camera is open
      */
     public Boolean requestFocus() {
         if (webcam_ != null) {
-            webcamStage_.requestFocus();
+            runFx(() -> ensureStage().requestFocus());
             return true;
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        writeError(I18N.get(this, "webcam.notOpen"));
         return false;
     }
 
     /**
+     * Returns the preview window opacity in {@code [0.0, 1.0]}.
      *
-     * @return
+     * @return opacity value or {@code null}
      */
     public Double getOpacity() {
         if (webcam_ != null) {
-            return webcamStage_.getOpacity();
+            return callFxSync(() -> ensureStage().getOpacity(), null);
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        writeError(I18N.get(this, "webcam.notOpen"));
         return null;
     }
 
     /**
+     * Sets the preview window opacity in {@code [0.0, 1.0]}.
      *
-     * @param value
-     * @return
+     * @param value finite opacity in {@code 0.0..1.0}
+     * @return {@code true} on success
      */
     public Boolean setOpacity(double value) {
-        if (webcam_ != null) {
-            webcamStage_.setOpacity(value);
-            return true;
+        if (!Double.isFinite(value) || (value < 0.0d) || (value > 1.0d)) {
+            writeError(I18N.get(this, "webcam.opacity.incorrect", value));
+            return false;
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        if (webcam_ != null) {
+            return callFxSync(() -> {
+                ensureStage().setOpacity(value);
+                return true;
+            }, false);
+        }
+        writeError(I18N.get(this, "webcam.notOpen"));
         return false;
     }
 
     /**
+     * Returns whether the preview window stays above other windows.
      *
-     * @return
+     * @return {@code true} if always on top
      */
     public Boolean isAlwaysOnTop() {
         if (webcam_ != null) {
-            return webcamStage_.isAlwaysOnTop();
+            Stage stage = webcamStage_;
+            return (stage != null) && callFxSync(stage::isAlwaysOnTop, false);
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        writeError(I18N.get(this, "webcam.notOpen"));
         return false;
     }
 
     /**
+     * Sets whether the preview window stays above other windows.
      *
-     * @param state
-     * @return
+     * @param state {@code true} for always-on-top
+     * @return {@code true} on success
      */
     public Boolean setAlwaysOnTop(boolean state) {
         if (webcam_ != null) {
-            webcamStage_.setAlwaysOnTop(state);
-            return true;
+            return callFxSync(() -> {
+                ensureStage().setAlwaysOnTop(state);
+                if (onTopToggle_ != null) {
+                    onTopToggle_.setSelected(state);
+                }
+                return true;
+            }, false);
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        writeError(I18N.get(this, "webcam.notOpen"));
         return false;
     }
 
     /**
+     * Returns the preview window X coordinate, or {@code null} if no camera is open.
      *
-     * @return
+     * @return screen X coordinate or {@code null}
      */
     public Double getX() {
         if (webcam_ != null) {
-            return webcamStage_.getX();
+            return callFxSync(() -> ensureStage().getX(), null);
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        writeError(I18N.get(this, "webcam.notOpen"));
         return null;
     }
 
     /**
+     * Moves the preview window to the given finite X coordinate.
      *
-     * @param x
-     * @return
+     * @param x horizontal screen coordinate
+     * @return {@code true} on success
      */
     public Boolean setX(double x) {
-        if (webcam_ != null) {
-            webcamStage_.setX(x);
-            return true;
+        if (!Double.isFinite(x)) {
+            writeError(I18N.get(this, "webcam.coord.incorrect", x));
+            return false;
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        if (webcam_ != null) {
+            return callFxSync(() -> {
+                ensureStage().setX(x);
+                return true;
+            }, false);
+        }
+        writeError(I18N.get(this, "webcam.notOpen"));
         return false;
     }
 
     /**
+     * Returns the preview window Y coordinate, or {@code null} if no camera is open.
      *
-     * @return
+     * @return screen Y coordinate or {@code null}
      */
     public Double getY() {
         if (webcam_ != null) {
-            return webcamStage_.getY();
+            return callFxSync(() -> ensureStage().getY(), null);
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        writeError(I18N.get(this, "webcam.notOpen"));
         return null;
     }
 
     /**
+     * Moves the preview window to the given finite Y coordinate.
      *
-     * @param y
-     * @return
+     * @param y vertical screen coordinate
+     * @return {@code true} on success
      */
     public Boolean setY(double y) {
-        if (webcam_ != null) {
-            webcamStage_.setY(y);
-            return true;
+        if (!Double.isFinite(y)) {
+            writeError(I18N.get(this, "webcam.coord.incorrect", y));
+            return false;
         }
-        write(FUNCTION_NAME, I18N.get(this, "webcam.notOpen"), true);
+        if (webcam_ != null) {
+            return callFxSync(() -> {
+                ensureStage().setY(y);
+                return true;
+            }, false);
+        }
+        writeError(I18N.get(this, "webcam.notOpen"));
         return false;
+    }
+
+    private Stage ensureStage() {
+        Stage existing = webcamStage_;
+        if (existing != null) {
+            return existing;
+        }
+
+        Stage created = new Stage(StageStyle.DECORATED);
+        Window owner = stage();
+        if (owner != null) {
+            created.initOwner(owner);
+        }
+        List<Image> icons = icons();
+        if ((icons != null) && !icons.isEmpty()) {
+            created.getIcons().setAll(icons);
+        }
+        created.setResizable(true);
+        created.setMinWidth(MIN_STAGE_WIDTH);
+        created.setMinHeight(MIN_STAGE_HEIGHT);
+
+        playStopButton_ = new Button();
+        playStopButton_.setOnAction(event -> {
+            if (isPlay_) {
+                stop();
+            } else {
+                play();
+            }
+        });
+
+        snapshotButton_ = new Button();
+        snapshotButton_.setOnAction(event -> saveSnapshotViaChooser(created));
+
+        onTopToggle_ = new ToggleButton();
+        onTopToggle_.setOnAction(event -> setAlwaysOnTop(onTopToggle_.isSelected()));
+
+        fitToggle_ = new ToggleButton();
+        fitToggle_.setSelected(fitToWindow_);
+        fitToggle_.setOnAction(event -> setFitToWindow(fitToggle_.isSelected()));
+
+        ToolBar toolbar = new ToolBar(playStopButton_, snapshotButton_, new Separator(), onTopToggle_, fitToggle_);
+        toolbar.getStyleClass().add("kit-toolbar");
+
+        imageContainer_ = new StackPane(webcamImageView_);
+        imageContainer_.setMinSize(0.0d, 0.0d);
+        imageContainer_.getStyleClass().add("kit-surface");
+        Size configured = webcamImageSize_;
+        double prefW = ((configured != null) && (configured.width() > 0)) ? configured.width() : DEFAULT_VIEW_WIDTH;
+        double prefH = ((configured != null) && (configured.height() > 0)) ? configured.height() : DEFAULT_VIEW_HEIGHT;
+        imageContainer_.setPrefSize(prefW, prefH);
+
+        statusBadgeLabel_ = new Label();
+        statusBadgeLabel_.getStyleClass().add("kit-badge");
+        resolutionLabel_ = new Label();
+        resolutionLabel_.getStyleClass().add("kit-muted");
+        fpsLabel_ = new Label();
+        fpsLabel_.getStyleClass().add("kit-muted");
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+
+        HBox statusBar = new HBox(10.0d, statusBadgeLabel_, spacer, resolutionLabel_, fpsLabel_);
+        statusBar.setAlignment(Pos.CENTER_LEFT);
+        statusBar.setPadding(new Insets(6.0d, 10.0d, 6.0d, 10.0d));
+        statusBar.getStyleClass().add("kit-footer");
+
+        webcamPane_ = new BorderPane();
+        webcamPane_.getStyleClass().add("kit-root");
+        webcamPane_.setTop(toolbar);
+        webcamPane_.setCenter(imageContainer_);
+        webcamPane_.setBottom(statusBar);
+
+        Scene scene = new Scene(webcamPane_);
+        PluginTheme.applyToScene(scene, this);
+        created.setScene(scene);
+
+        created.alwaysOnTopProperty().addListener((obs, oldVal, newVal) -> {
+            if (onTopToggle_ != null) {
+                onTopToggle_.setSelected(newVal);
+            }
+        });
+        created.setOnCloseRequest(event -> {
+            if (isPlay_ && !hasAnyScriptNotification()) {
+                stop();
+            }
+            updateUiControls();
+        });
+
+        webcamStage_ = created;
+        applyImageViewFitMode();
+        applyLocalizedTexts(null);
+        updateUiControlsOnFx();
+        return created;
+    }
+
+    private void saveSnapshotViaChooser(Stage owner) {
+        if (webcam_ == null) {
+            writeError(I18N.get(this, "webcam.notOpen"));
+            return;
+        }
+        String imageType = effectiveImageType();
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle(I18N.get(this, "webcam.snapshot.title"));
+        chooser.setInitialFileName("snapshot." + imageType);
+        chooser.getExtensionFilters().addAll(
+                new FileChooser.ExtensionFilter(
+                        I18N.get(this, "webcam.snapshot.filter"),
+                        "*." + imageType, "*.png", "*.jpg", "*.jpeg", "*.bmp"));
+        Path baseDir = webPath();
+        if ((baseDir != null) && Files.isDirectory(baseDir)) {
+            chooser.setInitialDirectory(baseDir.toFile());
+        }
+        File chosen = chooser.showSaveDialog(owner);
+        if (chosen == null) {
+            return;
+        }
+        Path target = chosen.toPath();
+        if (isPlay_) {
+            saveFilePath_ = target.toString();
+        } else {
+            try {
+                grabAndWriteFile(target);
+            } catch (FrameGrabber.Exception ex) {
+                writeException(ex);
+            }
+        }
+    }
+
+    private void applyImageViewFitMode() {
+        if ((imageContainer_ != null) && fitToWindow_) {
+            if (!webcamImageView_.fitWidthProperty().isBound()) {
+                webcamImageView_.fitWidthProperty().bind(imageContainer_.widthProperty());
+            }
+            if (!webcamImageView_.fitHeightProperty().isBound()) {
+                webcamImageView_.fitHeightProperty().bind(imageContainer_.heightProperty());
+            }
+            return;
+        }
+        if (webcamImageView_.fitWidthProperty().isBound()) {
+            webcamImageView_.fitWidthProperty().unbind();
+        }
+        if (webcamImageView_.fitHeightProperty().isBound()) {
+            webcamImageView_.fitHeightProperty().unbind();
+        }
+        Size size = webcamImageSize_;
+        if ((size != null) && (size.width() > 0) && (size.height() > 0)) {
+            webcamImageView_.setFitWidth(size.width());
+            webcamImageView_.setFitHeight(size.height());
+        } else {
+            webcamImageView_.setFitWidth(0.0d);
+            webcamImageView_.setFitHeight(0.0d);
+        }
+    }
+
+    private void applyLocalizedTexts(Locale locale) {
+        Stage stage = webcamStage_;
+        if (stage == null) {
+            return;
+        }
+        stage.setTitle(text(locale, "webcam.title"));
+        if (snapshotButton_ != null) {
+            snapshotButton_.setText(text(locale, "webcam.btn.snapshot"));
+        }
+        if (onTopToggle_ != null) {
+            onTopToggle_.setText(text(locale, "webcam.btn.onTop"));
+        }
+        if (fitToggle_ != null) {
+            fitToggle_.setText(text(locale, "webcam.btn.fit"));
+        }
+        updateUiControlsOnFx(locale);
+    }
+
+    private String text(Locale locale, String key, Object... args) {
+        return (locale != null) ? I18N.get(locale, key, args) : I18N.get(this, key, args);
+    }
+
+    private void updateUiControls() {
+        if (webcamStage_ == null) {
+            return;
+        }
+        runFx(this::updateUiControlsOnFx);
+    }
+
+    private void updateUiControlsOnFx() {
+        updateUiControlsOnFx(null);
+    }
+
+    private void updateUiControlsOnFx(Locale locale) {
+        if (webcamStage_ == null) {
+            return;
+        }
+        boolean opened = (webcam_ != null);
+        boolean playing = isPlay_;
+        if (playStopButton_ != null) {
+            playStopButton_.setText(text(locale, playing ? "webcam.btn.stop" : "webcam.btn.play"));
+            playStopButton_.setDisable(!opened);
+        }
+        if (snapshotButton_ != null) {
+            snapshotButton_.setDisable(!opened);
+        }
+        if (onTopToggle_ != null) {
+            onTopToggle_.setSelected(webcamStage_.isAlwaysOnTop());
+        }
+        if (fitToggle_ != null) {
+            fitToggle_.setSelected(fitToWindow_);
+        }
+        if (statusBadgeLabel_ != null) {
+            String key = !opened
+                    ? "webcam.status.noCamera"
+                    : (playing ? "webcam.status.playing" : "webcam.status.stopped");
+            statusBadgeLabel_.setText(text(locale, key));
+        }
+        updateStatusLabels();
+    }
+
+    private void updateStatusLabels() {
+        if (resolutionLabel_ != null) {
+            Size size = webcamImageSize_;
+            if (webcam_ == null) {
+                resolutionLabel_.setText("-");
+            } else if ((size != null) && (size.width() > 0) && (size.height() > 0)) {
+                resolutionLabel_.setText(size.width() + "x" + size.height());
+            } else {
+                resolutionLabel_.setText(webcam_.getImageWidth() + "x" + webcam_.getImageHeight());
+            }
+        }
+        if (fpsLabel_ != null) {
+            fpsLabel_.setText(String.format(Locale.ROOT, "%.1f fps", measuredFps_));
+        }
+    }
+
+    private boolean isStageShowing() {
+        Stage stage = webcamStage_;
+        return (stage != null) && stage.isShowing();
+    }
+
+    private boolean hasAnyScriptNotification() {
+        return (funcResultImage_ != null)
+                || (funcResultBlob_ != null)
+                || (notifyResultBase64_.function() != null)
+                || (notifyResultDataUrl_.function() != null);
+    }
+
+    private void writeError(String message) {
+        lastError_ = message;
+        write(FUNCTION_NAME, message, true);
+    }
+
+    private void writeException(Throwable ex) {
+        String msg = ((ex.getMessage() != null) && !ex.getMessage().isEmpty())
+                ? ex.getMessage()
+                : ex.toString();
+        lastError_ = msg;
+        writeStackTrace(FUNCTION_NAME, ex);
+    }
+
+    private void runFx(Runnable action) {
+        if (Platform.isFxApplicationThread()) {
+            action.run();
+            return;
+        }
+        try {
+            Platform.runLater(action);
+        } catch (IllegalStateException ignored) {
+        }
+    }
+
+    private <T> T callFxSync(Supplier<T> supplier, T fallback) {
+        if (Platform.isFxApplicationThread()) {
+            return supplier.get();
+        }
+        CompletableFuture<T> future = new CompletableFuture<>();
+        try {
+            Platform.runLater(() -> {
+                try {
+                    future.complete(supplier.get());
+                } catch (Throwable ex) {
+                    future.completeExceptionally(ex);
+                }
+            });
+            return future.get(FX_SYNC_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (IllegalStateException | ExecutionException | TimeoutException ex) {
+            return fallback;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return fallback;
+        }
+    }
+
+    @Override
+    protected void failed() {
+        super.failed();
+        isPlay_ = false;
+        measuredFps_ = 0.0;
+        cancelSnapshotRequest();
+        Throwable ex = getException();
+        if (ex != null) {
+            writeException(ex);
+        } else {
+            writeError(I18N.get(this, "webcam.service.error"));
+        }
+        updateUiControls();
     }
 
     @Override
@@ -1580,20 +1497,29 @@ public class WebCam extends ServiceSupport<Void> {
             private Void capture() {
                 Frame frame;
                 try (OpenCVFrameConverter.ToMat openCVFrameConverter = new OpenCVFrameConverter.ToMat()) {
-                    Mat matImage, matBlob;
+                    Mat matImage;
+                    Mat matBlob;
                     AtomicReference<WritableImage> webcamImage = new AtomicReference<>();
                     BufferedImage bufferedImage;
                     ByteArrayOutputStream byteArrayImage = new ByteArrayOutputStream();
                     byte[] bytesBlob;
                     long lastFrameNanos = 0L;
+                    long fpsWindowStartNanos = System.nanoTime();
+                    int fpsFrames = 0;
 
                     while (isPlay_) {
                         OpenCVFrameGrabber webcam = webcam_;
                         if (webcam == null) {
                             break;
                         }
-                        if ((webcamStage_.isShowing() && !isUpdateWebcamView_)
+                        boolean wantBase64 = (notifyResultBase64_.function() != null)
+                                && (notifyResultBase64_.pending() < 2);
+                        boolean wantDataUrl = (notifyResultDataUrl_.function() != null)
+                                && (notifyResultDataUrl_.pending() < 2);
+                        if ((isStageShowing() && !isUpdateWebcamView_)
                                 || ((funcResultImage_ != null) && !isUpdateFuncResultImage_)
+                                || wantBase64
+                                || wantDataUrl
                                 || ((funcResultBlob_ != null) && !isUpdateFuncResultBlob_)
                                 || (snapshotRequest_.get() != null)
                                 || (saveFilePath_ != null)) {
@@ -1622,141 +1548,169 @@ public class WebCam extends ServiceSupport<Void> {
                             try {
                                 frame = webcam.grab();
 
-                                if (frame != null) {
-                                    if (frame.image != null) {
-                                        matImage = openCVFrameConverter.convert(frame);
+                                if ((frame != null) && (frame.image != null)) {
+                                    fpsFrames++;
+                                    long now = System.nanoTime();
+                                    long fpsElapsed = now - fpsWindowStartNanos;
+                                    if (fpsElapsed >= FPS_UPDATE_INTERVAL_NANOS) {
+                                        measuredFps_ = (fpsFrames * 1_000_000_000.0d) / fpsElapsed;
+                                        fpsFrames = 0;
+                                        fpsWindowStartNanos = now;
+                                        if (isStageShowing()) {
+                                            runFx(WebCam.this::updateStatusLabels);
+                                        }
+                                    }
 
-                                        if (matImage != null) {
-                                            try {
-                                                if (webcamImageColor_ >= 0) {
-                                                    opencv_imgproc.cvtColor(matImage, matImage, webcamImageColor_);
-                                                }
+                                    matImage = openCVFrameConverter.convert(frame);
 
-                                                boolean needView = webcamStage_.isShowing() && !isUpdateWebcamView_;
-                                                boolean needResultImage = (funcResultImage_ != null)
-                                                        && !isUpdateFuncResultImage_;
-                                                boolean needSnapshot = (snapshotRequest_.get() != null);
-                                                if (needView || needResultImage || needSnapshot) {
-                                                    bufferedImage = Java2DFrameUtils.toBufferedImage(matImage);
+                                    if (matImage != null) {
+                                        try {
+                                            if (webcamImageColor_ >= 0) {
+                                                opencv_imgproc.cvtColor(matImage, matImage, webcamImageColor_);
+                                            }
 
-                                                    if (bufferedImage != null) {
-                                                        try {
-                                                            if (needView) {
-                                                                webcamImage.set(
-                                                                        SwingFXUtils.toFXImage(bufferedImage,
-                                                                                webcamImage.get()));
-                                                                isUpdateWebcamView_ = true;
+                                            boolean needView = isStageShowing() && !isUpdateWebcamView_;
+                                            boolean needResultImage = (funcResultImage_ != null)
+                                                    && !isUpdateFuncResultImage_;
+                                            boolean needResultBase64 = (notifyResultBase64_.function() != null)
+                                                    && (notifyResultBase64_.pending() < 2);
+                                            boolean needResultDataUrl = (notifyResultDataUrl_.function() != null)
+                                                    && (notifyResultDataUrl_.pending() < 2);
+                                            boolean needSnapshot = (snapshotRequest_.get() != null);
+                                            if (needView || needResultImage || needResultBase64
+                                                    || needResultDataUrl || needSnapshot) {
+                                                bufferedImage = Java2DFrameUtils.toBufferedImage(matImage);
 
-                                                                Platform.runLater(() -> {
-                                                                    imageProperty_.set(webcamImage.get());
-                                                                    isUpdateWebcamView_ = false;
-                                                                });
-                                                            }
+                                                if (bufferedImage != null) {
+                                                    try {
+                                                        if (needView) {
+                                                            webcamImage.set(SwingFXUtils.toFXImage(
+                                                                    bufferedImage, webcamImage.get()));
+                                                            isUpdateWebcamView_ = true;
 
-                                                            String imageType = effectiveImageType();
-                                                            if (needResultImage || needSnapshot) {
-                                                                ImageIO.write(bufferedImage, imageType, byteArrayImage);
+                                                            runFx(() -> {
+                                                                imageProperty_.set(webcamImage.get());
+                                                                isUpdateWebcamView_ = false;
+                                                            });
+                                                        }
 
-                                                                if (byteArrayImage.size() > 0) {
-                                                                    byte[] encoded = byteArrayImage.toByteArray();
-                                                                    String base64 = Base64.getEncoder()
-                                                                            .encodeToString(encoded);
-                                                                    resultImageBase64_ = base64;
+                                                        String imageType = effectiveImageType();
+                                                        if (needResultImage || needResultBase64
+                                                                || needResultDataUrl || needSnapshot) {
+                                                            ImageIO.write(bufferedImage, imageType, byteArrayImage);
 
-                                                                    CompletableFuture<String> snap = snapshotRequest_
-                                                                            .getAndSet(null);
-                                                                    if (snap != null) {
-                                                                        snap.complete(base64);
-                                                                    }
+                                                            if (byteArrayImage.size() > 0) {
+                                                                byte[] encoded = byteArrayImage.toByteArray();
+                                                                String base64 = Base64.getEncoder()
+                                                                        .encodeToString(encoded);
+                                                                resultImageBase64_ = base64;
 
-                                                                    if (needResultImage) {
-                                                                        resultImage_ = gson_.toJson(encoded);
-                                                                        isUpdateFuncResultImage_ = true;
+                                                                CompletableFuture<String> snap = snapshotRequest_
+                                                                        .getAndSet(null);
+                                                                if (snap != null) {
+                                                                    snap.complete(base64);
+                                                                }
 
-                                                                        Platform.runLater(() -> {
-                                                                            String func = funcResultImage_;
-                                                                            WebEngine engine = webEngine_;
-                                                                            String image = resultImage_;
-                                                                            if ((func != null) && (engine != null)
-                                                                                    && (image != null)) {
-                                                                                if (state_ == Worker.State.SUCCEEDED) {
-                                                                                    try {
-                                                                                        engine.executeScript(
-                                                                                                func + "('"
-                                                                                                        + image + "', "
-                                                                                                        + ScriptValue
-                                                                                                                .literal(
-                                                                                                                        imageType)
-                                                                                                        + ");");
-                                                                                    } catch (JSException ex) {
-                                                                                        writeStackTrace(FUNCTION_NAME,
-                                                                                                ex);
-                                                                                    }
+                                                                if (needResultBase64) {
+                                                                    notifyResultBase64_.send(
+                                                                            ScriptValue.literal(base64)
+                                                                                    + ", "
+                                                                                    + ScriptValue.literal(imageType));
+                                                                }
+
+                                                                if (needResultDataUrl) {
+                                                                    notifyResultDataUrl_.send(
+                                                                            ScriptValue.literal(
+                                                                                    toDataUrl(imageType, base64))
+                                                                                    + ", "
+                                                                                    + ScriptValue.literal(imageType));
+                                                                }
+
+                                                                if (needResultImage) {
+                                                                    resultImage_ = gson_.toJson(encoded);
+                                                                    isUpdateFuncResultImage_ = true;
+
+                                                                    runFx(() -> {
+                                                                        String func = funcResultImage_;
+                                                                        WebEngine engine = webEngine_;
+                                                                        String image = resultImage_;
+                                                                        if ((func != null) && (engine != null)
+                                                                                && (image != null)) {
+                                                                            if (state_ == Worker.State.SUCCEEDED) {
+                                                                                try {
+                                                                                    engine.executeScript(
+                                                                                            func + "('"
+                                                                                                    + image + "', "
+                                                                                                    + ScriptValue.literal(
+                                                                                                            imageType)
+                                                                                                    + ");");
+                                                                                } catch (JSException ex) {
+                                                                                    writeException(ex);
                                                                                 }
                                                                             }
-                                                                            isUpdateFuncResultImage_ = false;
-                                                                        });
-                                                                    }
-                                                                }
-                                                                byteArrayImage.flush();
-                                                                byteArrayImage.reset();
-                                                            }
-                                                        } finally {
-                                                            bufferedImage.flush();
-                                                        }
-                                                    }
-                                                }
-
-                                                BlobInfo blobInfo = blobInfo_;
-                                                if ((funcResultBlob_ != null) && !isUpdateFuncResultBlob_
-                                                        && (blobInfo != null) && (blobInfo.size != null)
-                                                        && (blobInfo.mean != null)) {
-                                                    matBlob = opencv_dnn.blobFromImage(matImage, blobInfo.scalefactor,
-                                                            blobInfo.size, blobInfo.mean, blobInfo.swapRB,
-                                                            blobInfo.crop, blobInfo.ddepth);
-                                                    if (matBlob != null) {
-                                                        try {
-                                                            bytesBlob = new byte[(int) (matBlob.total()
-                                                                    * matBlob.elemSize())];
-                                                            matBlob.data().get(bytesBlob);
-                                                        } finally {
-                                                            matBlob.release();
-                                                        }
-                                                        resultBlob_ = gson_.toJson(bytesBlob);
-                                                        isUpdateFuncResultBlob_ = true;
-
-                                                        Platform.runLater(() -> {
-                                                            String func = funcResultBlob_;
-                                                            WebEngine engine = webEngine_;
-                                                            String blob = resultBlob_;
-                                                            if ((func != null) && (engine != null) && (blob != null)) {
-                                                                if (state_ == Worker.State.SUCCEEDED) {
-                                                                    try {
-                                                                        engine.executeScript(
-                                                                                func + "('" + blob + "');");
-                                                                    } catch (JSException ex) {
-                                                                        writeStackTrace(FUNCTION_NAME, ex);
-                                                                    }
+                                                                        }
+                                                                        isUpdateFuncResultImage_ = false;
+                                                                    });
                                                                 }
                                                             }
-                                                            isUpdateFuncResultBlob_ = false;
-                                                        });
+                                                            byteArrayImage.flush();
+                                                            byteArrayImage.reset();
+                                                        }
+                                                    } finally {
+                                                        bufferedImage.flush();
                                                     }
                                                 }
-
-                                                String savePath = saveFilePath_;
-                                                if (savePath != null) {
-                                                    opencv_imgcodecs.imwrite(savePath, matImage);
-                                                    saveFilePath_ = null;
-                                                }
-                                            } finally {
-                                                matImage.release();
                                             }
+
+                                            BlobInfo blobInfo = blobInfo_;
+                                            if ((funcResultBlob_ != null) && !isUpdateFuncResultBlob_
+                                                    && (blobInfo != null) && (blobInfo.size != null)
+                                                    && (blobInfo.mean != null)) {
+                                                matBlob = opencv_dnn.blobFromImage(matImage, blobInfo.scalefactor,
+                                                        blobInfo.size, blobInfo.mean, blobInfo.swapRB,
+                                                        blobInfo.crop, blobInfo.ddepth);
+                                                if (matBlob != null) {
+                                                    try {
+                                                        bytesBlob = new byte[(int) (matBlob.total()
+                                                                * matBlob.elemSize())];
+                                                        matBlob.data().get(bytesBlob);
+                                                    } finally {
+                                                        matBlob.release();
+                                                    }
+                                                    resultBlob_ = gson_.toJson(bytesBlob);
+                                                    isUpdateFuncResultBlob_ = true;
+
+                                                    runFx(() -> {
+                                                        String func = funcResultBlob_;
+                                                        WebEngine engine = webEngine_;
+                                                        String blob = resultBlob_;
+                                                        if ((func != null) && (engine != null) && (blob != null)) {
+                                                            if (state_ == Worker.State.SUCCEEDED) {
+                                                                try {
+                                                                    engine.executeScript(
+                                                                            func + "('" + blob + "');");
+                                                                } catch (JSException ex) {
+                                                                    writeException(ex);
+                                                                }
+                                                            }
+                                                        }
+                                                        isUpdateFuncResultBlob_ = false;
+                                                    });
+                                                }
+                                            }
+
+                                            String savePath = saveFilePath_;
+                                            if (savePath != null) {
+                                                opencv_imgcodecs.imwrite(savePath, matImage);
+                                                saveFilePath_ = null;
+                                            }
+                                        } finally {
+                                            matImage.release();
                                         }
                                     }
                                 }
                             } catch (IOException ex) {
-                                writeStackTrace(FUNCTION_NAME, ex);
+                                writeException(ex);
                             } finally {
                                 byteArrayImage.reset();
                             }
@@ -1775,6 +1729,11 @@ public class WebCam extends ServiceSupport<Void> {
         };
     }
 
+    @Override
+    public Object jsApi() {
+        return jsApi_;
+    }
+
     /**
      *
      * @param webViewer
@@ -1782,7 +1741,10 @@ public class WebCam extends ServiceSupport<Void> {
     @Override
     public void initialize(WebViewerPlugin webViewer) {
         super.initialize(webViewer);
-        webEngine_ = webEngine();
+        WebEngine engine = webEngine();
+        webEngine_ = engine;
+        notifyResultBase64_.setEngine(engine);
+        notifyResultDataUrl_.setEngine(engine);
     }
 
     /**
@@ -1800,7 +1762,19 @@ public class WebCam extends ServiceSupport<Void> {
      */
     @Override
     public void state(State state) {
+        synchronized (pageStateLock_) {
+            if (state == Worker.State.SUCCEEDED) {
+                pageWasReady_ = true;
+            } else if (pageWasReady_
+                    && ((state == Worker.State.SCHEDULED) || (state == Worker.State.RUNNING))) {
+                funcResultImage_ = null;
+                funcResultBlob_ = null;
+                pageWasReady_ = false;
+            }
+        }
         state_ = state;
+        notifyResultBase64_.setState(state);
+        notifyResultDataUrl_.setState(state);
     }
 
     /**
@@ -1828,43 +1802,472 @@ public class WebCam extends ServiceSupport<Void> {
 
     @Override
     public void onLanguageChanged(Locale locale) {
-        String title = I18N.get(locale, "webcam.title");
-        if (Platform.isFxApplicationThread()) {
-            webcamStage_.setTitle(title);
-        } else {
-            Platform.runLater(() -> webcamStage_.setTitle(title));
+        if (webcamStage_ != null) {
+            runFx(() -> applyLocalizedTexts(locale));
+        }
+    }
+
+    @Override
+    public void onThemeChanged(String theme) {
+        Stage stage = webcamStage_;
+        if (stage != null) {
+            runFx(() -> {
+                Scene scene = stage.getScene();
+                if (scene != null) {
+                    PluginTheme.applyToScene(scene, this, theme);
+                }
+            });
         }
     }
 
     /**
-     *
+     * Stops capture, waits briefly for active capture tasks, releases the camera device, and closes the preview stage.
      */
     @Override
     public void close() {
         // the capture loop ends when isPlay_ is cleared : it is cleared and the task is cancelled
         // before the wait, so close() can free the camera when no task reads it anymore
         isPlay_ = false;
+        measuredFps_ = 0.0;
         cancelSnapshotRequest();
+        notifyResultBase64_.clear();
+        notifyResultDataUrl_.clear();
         cancel();
 
         // the camera is freed only when no capture task reads it anymore : a task which never
         // ends keeps the device open, so the task does not read a freed grabber
         if (!awaitTermination(TASK_TERMINATION_MILLIS)) {
-            write(FUNCTION_NAME, I18N.get(this, "webcam.stillRunning"), true);
+            writeError(I18N.get(this, "webcam.stillRunning"));
             return;
         }
         if (webcam_ != null) {
             try {
                 webcam_.close();
             } catch (FrameGrabber.Exception ex) {
-                writeStackTrace(FUNCTION_NAME, ex);
+                writeException(ex);
             }
             webcam_ = null;
         }
-        webcamStage_.close();
+        Stage stage = webcamStage_;
+        if (stage != null) {
+            runFx(stage::close);
+        }
         resultImage_ = null;
         resultImageBase64_ = null;
         resultBlob_ = null;
+        updateUiControls();
     }
 
+    /**
+     * Minimal JavaScript-facing facade hiding JavaFX {@code Service} and plug-in host lifecycle methods.
+     */
+    public final class JsApi {
+
+        public void licenses() {
+            WebCam.this.licenses();
+        }
+
+        public String lastError() {
+            return WebCam.this.lastError();
+        }
+
+        public String status() {
+            return WebCam.this.status();
+        }
+
+        public void setNotifyResultImage(String func) {
+            WebCam.this.setNotifyResultImage(func);
+        }
+
+        public void setNotifyResultBase64(String func) {
+            WebCam.this.setNotifyResultBase64(func);
+        }
+
+        public void setNotifyResultDataUrl(String func) {
+            WebCam.this.setNotifyResultDataUrl(func);
+        }
+
+        public void setNotifyResultBlob(String func, String blobInfo) {
+            WebCam.this.setNotifyResultBlob(func, blobInfo);
+        }
+
+        public String getWebcams() {
+            return WebCam.this.getWebcams();
+        }
+
+        public String getImageType() {
+            return WebCam.this.getImageType();
+        }
+
+        public Boolean setImageType(String type) {
+            return WebCam.this.setImageType(type);
+        }
+
+        public String getImageSize() {
+            return WebCam.this.getImageSize();
+        }
+
+        public void setImageSize(int width, int height) {
+            WebCam.this.setImageSize(width, height);
+        }
+
+        public Boolean isFitToWindow() {
+            return WebCam.this.isFitToWindow();
+        }
+
+        public void setFitToWindow(boolean fit) {
+            WebCam.this.setFitToWindow(fit);
+        }
+
+        public Integer getCaptureWidth() {
+            return WebCam.this.getCaptureWidth();
+        }
+
+        public Integer getCaptureHeight() {
+            return WebCam.this.getCaptureHeight();
+        }
+
+        public Boolean setFrameRate(Double fps) {
+            return WebCam.this.setFrameRate(fps);
+        }
+
+        public Double getFrameRate() {
+            return WebCam.this.getFrameRate();
+        }
+
+        public int getImageColor() {
+            return WebCam.this.getImageColor();
+        }
+
+        public void setImageColor(String color) {
+            WebCam.this.setImageColor(color);
+        }
+
+        public String getImageColorName() {
+            return WebCam.this.getImageColorName();
+        }
+
+        public String getSupportedImageColors() {
+            return WebCam.this.getSupportedImageColors();
+        }
+
+        public Boolean isOpened() {
+            return WebCam.this.isOpened();
+        }
+
+        public Boolean open(int deviceNumber) throws FrameGrabber.Exception {
+            return WebCam.this.open(deviceNumber);
+        }
+
+        public Boolean isPlaying() {
+            return WebCam.this.isPlaying();
+        }
+
+        public Boolean play() {
+            return WebCam.this.play();
+        }
+
+        public Boolean stop() {
+            return WebCam.this.stop();
+        }
+
+        public Boolean save(String path) throws FrameGrabber.Exception {
+            return WebCam.this.save(path);
+        }
+
+        public String captureBase64() throws FrameGrabber.Exception {
+            return WebCam.this.captureBase64();
+        }
+
+        public String captureDataUrl() throws FrameGrabber.Exception {
+            return WebCam.this.captureDataUrl();
+        }
+
+        public String getResultImage() {
+            return WebCam.this.getResultImage();
+        }
+
+        public String getResultImageBase64() {
+            return WebCam.this.getResultImageBase64();
+        }
+
+        public String getResultBlob() {
+            return WebCam.this.getResultBlob();
+        }
+
+        public Boolean isShowing() {
+            return WebCam.this.isShowing();
+        }
+
+        public Boolean show() {
+            return WebCam.this.show();
+        }
+
+        public Boolean hide() {
+            return WebCam.this.hide();
+        }
+
+        public Double getWidth() {
+            return WebCam.this.getWidth();
+        }
+
+        public Double getHeight() {
+            return WebCam.this.getHeight();
+        }
+
+        public Boolean isFocused() {
+            return WebCam.this.isFocused();
+        }
+
+        public Boolean requestFocus() {
+            return WebCam.this.requestFocus();
+        }
+
+        public Double getOpacity() {
+            return WebCam.this.getOpacity();
+        }
+
+        public Boolean setOpacity(double value) {
+            return WebCam.this.setOpacity(value);
+        }
+
+        public Boolean isAlwaysOnTop() {
+            return WebCam.this.isAlwaysOnTop();
+        }
+
+        public Boolean setAlwaysOnTop(boolean state) {
+            return WebCam.this.setAlwaysOnTop(state);
+        }
+
+        public Double getX() {
+            return WebCam.this.getX();
+        }
+
+        public Boolean setX(double x) {
+            return WebCam.this.setX(x);
+        }
+
+        public Double getY() {
+            return WebCam.this.getY();
+        }
+
+        public Boolean setY(double y) {
+            return WebCam.this.setY(y);
+        }
+
+        public void close() {
+            WebCam.this.close();
+        }
+    }
+
+    private static Map<String, Integer> createColorCodes() {
+        Map<String, Integer> codes = new LinkedHashMap<>();
+        codes.put("COLOR_BGR2BGRA", opencv_imgproc.COLOR_BGR2BGRA);
+        codes.put("COLOR_RGB2RGBA", opencv_imgproc.COLOR_RGB2RGBA);
+        codes.put("COLOR_BGRA2BGR", opencv_imgproc.COLOR_BGRA2BGR);
+        codes.put("COLOR_RGBA2RGB", opencv_imgproc.COLOR_RGBA2RGB);
+        codes.put("COLOR_BGR2RGBA", opencv_imgproc.COLOR_BGR2RGBA);
+        codes.put("COLOR_RGB2BGRA", opencv_imgproc.COLOR_RGB2BGRA);
+        codes.put("COLOR_RGBA2BGR", opencv_imgproc.COLOR_RGBA2BGR);
+        codes.put("COLOR_BGRA2RGB", opencv_imgproc.COLOR_BGRA2RGB);
+        codes.put("COLOR_BGR2RGB", opencv_imgproc.COLOR_BGR2RGB);
+        codes.put("COLOR_RGB2BGR", opencv_imgproc.COLOR_RGB2BGR);
+        codes.put("COLOR_BGRA2RGBA", opencv_imgproc.COLOR_BGRA2RGBA);
+        codes.put("COLOR_RGBA2BGRA", opencv_imgproc.COLOR_RGBA2BGRA);
+        codes.put("COLOR_BGR2GRAY", opencv_imgproc.COLOR_BGR2GRAY);
+        codes.put("COLOR_RGB2GRAY", opencv_imgproc.COLOR_RGB2GRAY);
+        codes.put("COLOR_GRAY2BGR", opencv_imgproc.COLOR_GRAY2BGR);
+        codes.put("COLOR_GRAY2RGB", opencv_imgproc.COLOR_GRAY2RGB);
+        codes.put("COLOR_GRAY2BGRA", opencv_imgproc.COLOR_GRAY2BGRA);
+        codes.put("COLOR_GRAY2RGBA", opencv_imgproc.COLOR_GRAY2RGBA);
+        codes.put("COLOR_BGRA2GRAY", opencv_imgproc.COLOR_BGRA2GRAY);
+        codes.put("COLOR_RGBA2GRAY", opencv_imgproc.COLOR_RGBA2GRAY);
+        codes.put("COLOR_BGR2BGR565", opencv_imgproc.COLOR_BGR2BGR565);
+        codes.put("COLOR_RGB2BGR565", opencv_imgproc.COLOR_RGB2BGR565);
+        codes.put("COLOR_BGR5652BGR", opencv_imgproc.COLOR_BGR5652BGR);
+        codes.put("COLOR_BGR5652RGB", opencv_imgproc.COLOR_BGR5652RGB);
+        codes.put("COLOR_BGRA2BGR565", opencv_imgproc.COLOR_BGRA2BGR565);
+        codes.put("COLOR_RGBA2BGR565", opencv_imgproc.COLOR_RGBA2BGR565);
+        codes.put("COLOR_BGR5652BGRA", opencv_imgproc.COLOR_BGR5652BGRA);
+        codes.put("COLOR_BGR5652RGBA", opencv_imgproc.COLOR_BGR5652RGBA);
+        codes.put("COLOR_GRAY2BGR565", opencv_imgproc.COLOR_GRAY2BGR565);
+        codes.put("COLOR_BGR5652GRAY", opencv_imgproc.COLOR_BGR5652GRAY);
+        codes.put("COLOR_BGR2BGR555", opencv_imgproc.COLOR_BGR2BGR555);
+        codes.put("COLOR_RGB2BGR555", opencv_imgproc.COLOR_RGB2BGR555);
+        codes.put("COLOR_BGR5552BGR", opencv_imgproc.COLOR_BGR5552BGR);
+        codes.put("COLOR_BGR5552RGB", opencv_imgproc.COLOR_BGR5552RGB);
+        codes.put("COLOR_BGRA2BGR555", opencv_imgproc.COLOR_BGRA2BGR555);
+        codes.put("COLOR_RGBA2BGR555", opencv_imgproc.COLOR_RGBA2BGR555);
+        codes.put("COLOR_BGR5552BGRA", opencv_imgproc.COLOR_BGR5552BGRA);
+        codes.put("COLOR_BGR5552RGBA", opencv_imgproc.COLOR_BGR5552RGBA);
+        codes.put("COLOR_GRAY2BGR555", opencv_imgproc.COLOR_GRAY2BGR555);
+        codes.put("COLOR_BGR5552GRAY", opencv_imgproc.COLOR_BGR5552GRAY);
+        codes.put("COLOR_BGR2XYZ", opencv_imgproc.COLOR_BGR2XYZ);
+        codes.put("COLOR_RGB2XYZ", opencv_imgproc.COLOR_RGB2XYZ);
+        codes.put("COLOR_XYZ2BGR", opencv_imgproc.COLOR_XYZ2BGR);
+        codes.put("COLOR_XYZ2RGB", opencv_imgproc.COLOR_XYZ2RGB);
+        codes.put("COLOR_BGR2YCrCb", opencv_imgproc.COLOR_BGR2YCrCb);
+        codes.put("COLOR_RGB2YCrCb", opencv_imgproc.COLOR_RGB2YCrCb);
+        codes.put("COLOR_YCrCb2BGR", opencv_imgproc.COLOR_YCrCb2BGR);
+        codes.put("COLOR_YCrCb2RGB", opencv_imgproc.COLOR_YCrCb2RGB);
+        codes.put("COLOR_BGR2HSV", opencv_imgproc.COLOR_BGR2HSV);
+        codes.put("COLOR_RGB2HSV", opencv_imgproc.COLOR_RGB2HSV);
+        codes.put("COLOR_BGR2Lab", opencv_imgproc.COLOR_BGR2Lab);
+        codes.put("COLOR_RGB2Lab", opencv_imgproc.COLOR_RGB2Lab);
+        codes.put("COLOR_BGR2Luv", opencv_imgproc.COLOR_BGR2Luv);
+        codes.put("COLOR_RGB2Luv", opencv_imgproc.COLOR_RGB2Luv);
+        codes.put("COLOR_BGR2HLS", opencv_imgproc.COLOR_BGR2HLS);
+        codes.put("COLOR_RGB2HLS", opencv_imgproc.COLOR_RGB2HLS);
+        codes.put("COLOR_HSV2BGR", opencv_imgproc.COLOR_HSV2BGR);
+        codes.put("COLOR_HSV2RGB", opencv_imgproc.COLOR_HSV2RGB);
+        codes.put("COLOR_Lab2BGR", opencv_imgproc.COLOR_Lab2BGR);
+        codes.put("COLOR_Lab2RGB", opencv_imgproc.COLOR_Lab2RGB);
+        codes.put("COLOR_Luv2BGR", opencv_imgproc.COLOR_Luv2BGR);
+        codes.put("COLOR_Luv2RGB", opencv_imgproc.COLOR_Luv2RGB);
+        codes.put("COLOR_HLS2BGR", opencv_imgproc.COLOR_HLS2BGR);
+        codes.put("COLOR_HLS2RGB", opencv_imgproc.COLOR_HLS2RGB);
+        codes.put("COLOR_BGR2HSV_FULL", opencv_imgproc.COLOR_BGR2HSV_FULL);
+        codes.put("COLOR_RGB2HSV_FULL", opencv_imgproc.COLOR_RGB2HSV_FULL);
+        codes.put("COLOR_BGR2HLS_FULL", opencv_imgproc.COLOR_BGR2HLS_FULL);
+        codes.put("COLOR_RGB2HLS_FULL", opencv_imgproc.COLOR_RGB2HLS_FULL);
+        codes.put("COLOR_HSV2BGR_FULL", opencv_imgproc.COLOR_HSV2BGR_FULL);
+        codes.put("COLOR_HSV2RGB_FULL", opencv_imgproc.COLOR_HSV2RGB_FULL);
+        codes.put("COLOR_HLS2BGR_FULL", opencv_imgproc.COLOR_HLS2BGR_FULL);
+        codes.put("COLOR_HLS2RGB_FULL", opencv_imgproc.COLOR_HLS2RGB_FULL);
+        codes.put("COLOR_LBGR2Lab", opencv_imgproc.COLOR_LBGR2Lab);
+        codes.put("COLOR_LRGB2Lab", opencv_imgproc.COLOR_LRGB2Lab);
+        codes.put("COLOR_LBGR2Luv", opencv_imgproc.COLOR_LBGR2Luv);
+        codes.put("COLOR_LRGB2Luv", opencv_imgproc.COLOR_LRGB2Luv);
+        codes.put("COLOR_Lab2LBGR", opencv_imgproc.COLOR_Lab2LBGR);
+        codes.put("COLOR_Lab2LRGB", opencv_imgproc.COLOR_Lab2LRGB);
+        codes.put("COLOR_Luv2LBGR", opencv_imgproc.COLOR_Luv2LBGR);
+        codes.put("COLOR_Luv2LRGB", opencv_imgproc.COLOR_Luv2LRGB);
+        codes.put("COLOR_BGR2YUV", opencv_imgproc.COLOR_BGR2YUV);
+        codes.put("COLOR_RGB2YUV", opencv_imgproc.COLOR_RGB2YUV);
+        codes.put("COLOR_YUV2BGR", opencv_imgproc.COLOR_YUV2BGR);
+        codes.put("COLOR_YUV2RGB", opencv_imgproc.COLOR_YUV2RGB);
+        codes.put("COLOR_YUV2RGB_NV12", opencv_imgproc.COLOR_YUV2RGB_NV12);
+        codes.put("COLOR_YUV2BGR_NV12", opencv_imgproc.COLOR_YUV2BGR_NV12);
+        codes.put("COLOR_YUV2RGB_NV21", opencv_imgproc.COLOR_YUV2RGB_NV21);
+        codes.put("COLOR_YUV2BGR_NV21", opencv_imgproc.COLOR_YUV2BGR_NV21);
+        codes.put("COLOR_YUV420sp2RGB", opencv_imgproc.COLOR_YUV420sp2RGB);
+        codes.put("COLOR_YUV420sp2BGR", opencv_imgproc.COLOR_YUV420sp2BGR);
+        codes.put("COLOR_YUV2RGBA_NV12", opencv_imgproc.COLOR_YUV2RGBA_NV12);
+        codes.put("COLOR_YUV2BGRA_NV12", opencv_imgproc.COLOR_YUV2BGRA_NV12);
+        codes.put("COLOR_YUV2RGBA_NV21", opencv_imgproc.COLOR_YUV2RGBA_NV21);
+        codes.put("COLOR_YUV2BGRA_NV21", opencv_imgproc.COLOR_YUV2BGRA_NV21);
+        codes.put("COLOR_YUV420sp2RGBA", opencv_imgproc.COLOR_YUV420sp2RGBA);
+        codes.put("COLOR_YUV420sp2BGRA", opencv_imgproc.COLOR_YUV420sp2BGRA);
+        codes.put("COLOR_YUV2RGB_YV12", opencv_imgproc.COLOR_YUV2RGB_YV12);
+        codes.put("COLOR_YUV2BGR_YV12", opencv_imgproc.COLOR_YUV2BGR_YV12);
+        codes.put("COLOR_YUV2RGB_IYUV", opencv_imgproc.COLOR_YUV2RGB_IYUV);
+        codes.put("COLOR_YUV2BGR_IYUV", opencv_imgproc.COLOR_YUV2BGR_IYUV);
+        codes.put("COLOR_YUV2RGB_I420", opencv_imgproc.COLOR_YUV2RGB_I420);
+        codes.put("COLOR_YUV2BGR_I420", opencv_imgproc.COLOR_YUV2BGR_I420);
+        codes.put("COLOR_YUV420p2RGB", opencv_imgproc.COLOR_YUV420p2RGB);
+        codes.put("COLOR_YUV420p2BGR", opencv_imgproc.COLOR_YUV420p2BGR);
+        codes.put("COLOR_YUV2RGBA_YV12", opencv_imgproc.COLOR_YUV2RGBA_YV12);
+        codes.put("COLOR_YUV2BGRA_YV12", opencv_imgproc.COLOR_YUV2BGRA_YV12);
+        codes.put("COLOR_YUV2RGBA_IYUV", opencv_imgproc.COLOR_YUV2RGBA_IYUV);
+        codes.put("COLOR_YUV2BGRA_IYUV", opencv_imgproc.COLOR_YUV2BGRA_IYUV);
+        codes.put("COLOR_YUV2RGBA_I420", opencv_imgproc.COLOR_YUV2RGBA_I420);
+        codes.put("COLOR_YUV2BGRA_I420", opencv_imgproc.COLOR_YUV2BGRA_I420);
+        codes.put("COLOR_YUV420p2RGBA", opencv_imgproc.COLOR_YUV420p2RGBA);
+        codes.put("COLOR_YUV420p2BGRA", opencv_imgproc.COLOR_YUV420p2BGRA);
+        codes.put("COLOR_YUV2GRAY_420", opencv_imgproc.COLOR_YUV2GRAY_420);
+        codes.put("COLOR_YUV2GRAY_NV21", opencv_imgproc.COLOR_YUV2GRAY_NV21);
+        codes.put("COLOR_YUV2GRAY_NV12", opencv_imgproc.COLOR_YUV2GRAY_NV12);
+        codes.put("COLOR_YUV2GRAY_YV12", opencv_imgproc.COLOR_YUV2GRAY_YV12);
+        codes.put("COLOR_YUV2GRAY_IYUV", opencv_imgproc.COLOR_YUV2GRAY_IYUV);
+        codes.put("COLOR_YUV2GRAY_I420", opencv_imgproc.COLOR_YUV2GRAY_I420);
+        codes.put("COLOR_YUV420sp2GRAY", opencv_imgproc.COLOR_YUV420sp2GRAY);
+        codes.put("COLOR_YUV420p2GRAY", opencv_imgproc.COLOR_YUV420p2GRAY);
+        codes.put("COLOR_YUV2RGB_UYVY", opencv_imgproc.COLOR_YUV2RGB_UYVY);
+        codes.put("COLOR_YUV2BGR_UYVY", opencv_imgproc.COLOR_YUV2BGR_UYVY);
+        codes.put("COLOR_YUV2RGB_Y422", opencv_imgproc.COLOR_YUV2RGB_Y422);
+        codes.put("COLOR_YUV2BGR_Y422", opencv_imgproc.COLOR_YUV2BGR_Y422);
+        codes.put("COLOR_YUV2RGB_UYNV", opencv_imgproc.COLOR_YUV2RGB_UYNV);
+        codes.put("COLOR_YUV2BGR_UYNV", opencv_imgproc.COLOR_YUV2BGR_UYNV);
+        codes.put("COLOR_YUV2RGBA_UYVY", opencv_imgproc.COLOR_YUV2RGBA_UYVY);
+        codes.put("COLOR_YUV2BGRA_UYVY", opencv_imgproc.COLOR_YUV2BGRA_UYVY);
+        codes.put("COLOR_YUV2RGBA_Y422", opencv_imgproc.COLOR_YUV2RGBA_Y422);
+        codes.put("COLOR_YUV2BGRA_Y422", opencv_imgproc.COLOR_YUV2BGRA_Y422);
+        codes.put("COLOR_YUV2RGBA_UYNV", opencv_imgproc.COLOR_YUV2RGBA_UYNV);
+        codes.put("COLOR_YUV2BGRA_UYNV", opencv_imgproc.COLOR_YUV2BGRA_UYNV);
+        codes.put("COLOR_YUV2RGB_YUY2", opencv_imgproc.COLOR_YUV2RGB_YUY2);
+        codes.put("COLOR_YUV2BGR_YUY2", opencv_imgproc.COLOR_YUV2BGR_YUY2);
+        codes.put("COLOR_YUV2RGB_YVYU", opencv_imgproc.COLOR_YUV2RGB_YVYU);
+        codes.put("COLOR_YUV2BGR_YVYU", opencv_imgproc.COLOR_YUV2BGR_YVYU);
+        codes.put("COLOR_YUV2RGB_YUYV", opencv_imgproc.COLOR_YUV2RGB_YUYV);
+        codes.put("COLOR_YUV2BGR_YUYV", opencv_imgproc.COLOR_YUV2BGR_YUYV);
+        codes.put("COLOR_YUV2RGB_YUNV", opencv_imgproc.COLOR_YUV2RGB_YUNV);
+        codes.put("COLOR_YUV2BGR_YUNV", opencv_imgproc.COLOR_YUV2BGR_YUNV);
+        codes.put("COLOR_YUV2RGBA_YUY2", opencv_imgproc.COLOR_YUV2RGBA_YUY2);
+        codes.put("COLOR_YUV2BGRA_YUY2", opencv_imgproc.COLOR_YUV2BGRA_YUY2);
+        codes.put("COLOR_YUV2RGBA_YVYU", opencv_imgproc.COLOR_YUV2RGBA_YVYU);
+        codes.put("COLOR_YUV2BGRA_YVYU", opencv_imgproc.COLOR_YUV2BGRA_YVYU);
+        codes.put("COLOR_YUV2RGBA_YUYV", opencv_imgproc.COLOR_YUV2RGBA_YUYV);
+        codes.put("COLOR_YUV2BGRA_YUYV", opencv_imgproc.COLOR_YUV2BGRA_YUYV);
+        codes.put("COLOR_YUV2RGBA_YUNV", opencv_imgproc.COLOR_YUV2RGBA_YUNV);
+        codes.put("COLOR_YUV2BGRA_YUNV", opencv_imgproc.COLOR_YUV2BGRA_YUNV);
+        codes.put("COLOR_YUV2GRAY_UYVY", opencv_imgproc.COLOR_YUV2GRAY_UYVY);
+        codes.put("COLOR_YUV2GRAY_YUY2", opencv_imgproc.COLOR_YUV2GRAY_YUY2);
+        codes.put("COLOR_YUV2GRAY_Y422", opencv_imgproc.COLOR_YUV2GRAY_Y422);
+        codes.put("COLOR_YUV2GRAY_UYNV", opencv_imgproc.COLOR_YUV2GRAY_UYNV);
+        codes.put("COLOR_YUV2GRAY_YVYU", opencv_imgproc.COLOR_YUV2GRAY_YVYU);
+        codes.put("COLOR_YUV2GRAY_YUYV", opencv_imgproc.COLOR_YUV2GRAY_YUYV);
+        codes.put("COLOR_YUV2GRAY_YUNV", opencv_imgproc.COLOR_YUV2GRAY_YUNV);
+        codes.put("COLOR_RGBA2mRGBA", opencv_imgproc.COLOR_RGBA2mRGBA);
+        codes.put("COLOR_mRGBA2RGBA", opencv_imgproc.COLOR_mRGBA2RGBA);
+        codes.put("COLOR_RGB2YUV_I420", opencv_imgproc.COLOR_RGB2YUV_I420);
+        codes.put("COLOR_BGR2YUV_I420", opencv_imgproc.COLOR_BGR2YUV_I420);
+        codes.put("COLOR_RGB2YUV_IYUV", opencv_imgproc.COLOR_RGB2YUV_IYUV);
+        codes.put("COLOR_BGR2YUV_IYUV", opencv_imgproc.COLOR_BGR2YUV_IYUV);
+        codes.put("COLOR_RGBA2YUV_I420", opencv_imgproc.COLOR_RGBA2YUV_I420);
+        codes.put("COLOR_BGRA2YUV_I420", opencv_imgproc.COLOR_BGRA2YUV_I420);
+        codes.put("COLOR_RGBA2YUV_IYUV", opencv_imgproc.COLOR_RGBA2YUV_IYUV);
+        codes.put("COLOR_BGRA2YUV_IYUV", opencv_imgproc.COLOR_BGRA2YUV_IYUV);
+        codes.put("COLOR_RGB2YUV_YV12", opencv_imgproc.COLOR_RGB2YUV_YV12);
+        codes.put("COLOR_BGR2YUV_YV12", opencv_imgproc.COLOR_BGR2YUV_YV12);
+        codes.put("COLOR_RGBA2YUV_YV12", opencv_imgproc.COLOR_RGBA2YUV_YV12);
+        codes.put("COLOR_BGRA2YUV_YV12", opencv_imgproc.COLOR_BGRA2YUV_YV12);
+        codes.put("COLOR_BayerBG2BGR", opencv_imgproc.COLOR_BayerBG2BGR);
+        codes.put("COLOR_BayerGB2BGR", opencv_imgproc.COLOR_BayerGB2BGR);
+        codes.put("COLOR_BayerRG2BGR", opencv_imgproc.COLOR_BayerRG2BGR);
+        codes.put("COLOR_BayerGR2BGR", opencv_imgproc.COLOR_BayerGR2BGR);
+        codes.put("COLOR_BayerBG2RGB", opencv_imgproc.COLOR_BayerBG2RGB);
+        codes.put("COLOR_BayerGB2RGB", opencv_imgproc.COLOR_BayerGB2RGB);
+        codes.put("COLOR_BayerRG2RGB", opencv_imgproc.COLOR_BayerRG2RGB);
+        codes.put("COLOR_BayerGR2RGB", opencv_imgproc.COLOR_BayerGR2RGB);
+        codes.put("COLOR_BayerBG2GRAY", opencv_imgproc.COLOR_BayerBG2GRAY);
+        codes.put("COLOR_BayerGB2GRAY", opencv_imgproc.COLOR_BayerGB2GRAY);
+        codes.put("COLOR_BayerRG2GRAY", opencv_imgproc.COLOR_BayerRG2GRAY);
+        codes.put("COLOR_BayerGR2GRAY", opencv_imgproc.COLOR_BayerGR2GRAY);
+        codes.put("COLOR_BayerBG2BGR_VNG", opencv_imgproc.COLOR_BayerBG2BGR_VNG);
+        codes.put("COLOR_BayerGB2BGR_VNG", opencv_imgproc.COLOR_BayerGB2BGR_VNG);
+        codes.put("COLOR_BayerRG2BGR_VNG", opencv_imgproc.COLOR_BayerRG2BGR_VNG);
+        codes.put("COLOR_BayerGR2BGR_VNG", opencv_imgproc.COLOR_BayerGR2BGR_VNG);
+        codes.put("COLOR_BayerBG2RGB_VNG", opencv_imgproc.COLOR_BayerBG2RGB_VNG);
+        codes.put("COLOR_BayerGB2RGB_VNG", opencv_imgproc.COLOR_BayerGB2RGB_VNG);
+        codes.put("COLOR_BayerRG2RGB_VNG", opencv_imgproc.COLOR_BayerRG2RGB_VNG);
+        codes.put("COLOR_BayerGR2RGB_VNG", opencv_imgproc.COLOR_BayerGR2RGB_VNG);
+        codes.put("COLOR_BayerBG2BGR_EA", opencv_imgproc.COLOR_BayerBG2BGR_EA);
+        codes.put("COLOR_BayerGB2BGR_EA", opencv_imgproc.COLOR_BayerGB2BGR_EA);
+        codes.put("COLOR_BayerRG2BGR_EA", opencv_imgproc.COLOR_BayerRG2BGR_EA);
+        codes.put("COLOR_BayerGR2BGR_EA", opencv_imgproc.COLOR_BayerGR2BGR_EA);
+        codes.put("COLOR_BayerBG2RGB_EA", opencv_imgproc.COLOR_BayerBG2RGB_EA);
+        codes.put("COLOR_BayerGB2RGB_EA", opencv_imgproc.COLOR_BayerGB2RGB_EA);
+        codes.put("COLOR_BayerRG2RGB_EA", opencv_imgproc.COLOR_BayerRG2RGB_EA);
+        codes.put("COLOR_BayerGR2RGB_EA", opencv_imgproc.COLOR_BayerGR2RGB_EA);
+        codes.put("COLOR_BayerBG2BGRA", opencv_imgproc.COLOR_BayerBG2BGRA);
+        codes.put("COLOR_BayerGB2BGRA", opencv_imgproc.COLOR_BayerGB2BGRA);
+        codes.put("COLOR_BayerRG2BGRA", opencv_imgproc.COLOR_BayerRG2BGRA);
+        codes.put("COLOR_BayerGR2BGRA", opencv_imgproc.COLOR_BayerGR2BGRA);
+        codes.put("COLOR_BayerBG2RGBA", opencv_imgproc.COLOR_BayerBG2RGBA);
+        codes.put("COLOR_BayerGB2RGBA", opencv_imgproc.COLOR_BayerGB2RGBA);
+        codes.put("COLOR_BayerRG2RGBA", opencv_imgproc.COLOR_BayerRG2RGBA);
+        codes.put("COLOR_BayerGR2RGBA", opencv_imgproc.COLOR_BayerGR2RGBA);
+        codes.put("COLOR_COLORCVT_MAX", opencv_imgproc.COLOR_COLORCVT_MAX);
+        return Collections.unmodifiableMap(codes);
+    }
 }
