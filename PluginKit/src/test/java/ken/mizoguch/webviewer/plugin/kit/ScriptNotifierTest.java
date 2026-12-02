@@ -182,4 +182,20 @@ public class ScriptNotifierTest {
         assertTrue(ScriptNotifier.DRAIN_BATCH_MAX > 0);
         assertTrue(ScriptNotifier.DRAIN_BATCH_MAX <= ScriptNotifier.QUEUE_MAX);
     }
+
+    @Test
+    public void clearDropsPendingNoArgAndQueuedValues() {
+        Host host = new Host();
+        ScriptNotifier notifier = new ScriptNotifier(host, "dropped");
+
+        notifier.setFunction("onData");
+        assertDoesNotThrow(() -> notifier.send(null));
+        notifier.keep("'x'");
+        assertEquals(1, notifier.pending());
+
+        notifier.clear();
+        assertEquals(0, notifier.pending());
+        notifier.drain();
+        assertEquals(0, host.writes());
+    }
 }

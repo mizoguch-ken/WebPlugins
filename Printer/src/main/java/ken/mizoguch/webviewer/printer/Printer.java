@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import javafx.application.Platform;
 import javafx.concurrent.Worker.State;
 import javafx.geometry.Bounds;
@@ -137,6 +138,7 @@ public class Printer extends PluginSupport {
     private double[] margins_;
 
     private final Object workLock_ = new Object();
+    private final AtomicLong closeGeneration_ = new AtomicLong();
     private volatile boolean working_;
     private volatile String work_;
     private volatile String result_;
@@ -914,6 +916,7 @@ public class Printer extends PluginSupport {
             logError(I18N.get(this, "printer.window.noContent"));
             return false;
         }
+        final long generation;
         synchronized (workLock_) {
             if (working_) {
                 logError(I18N.get(this, "printer.alreadyPrinting"));
@@ -922,14 +925,17 @@ public class Printer extends PluginSupport {
             working_ = true;
             work_ = kind;
             result_ = null;
+            generation = closeGeneration_.get();
         }
         try {
-            Platform.runLater(() -> printWithDialog(stage, kind));
+            Platform.runLater(() -> printWithDialog(stage, kind, generation));
             return true;
         } catch (IllegalStateException ex) {
             synchronized (workLock_) {
-                working_ = false;
-                work_ = null;
+                if (closeGeneration_.get() == generation) {
+                    working_ = false;
+                    work_ = null;
+                }
             }
             logException(ex);
             return false;
@@ -1021,6 +1027,7 @@ public class Printer extends PluginSupport {
             logError(I18N.get(this, "printer.notFound"));
             return false;
         }
+        final long generation;
         synchronized (workLock_) {
             if (working_) {
                 logError(I18N.get(this, "printer.alreadyPrinting"));
@@ -1029,14 +1036,17 @@ public class Printer extends PluginSupport {
             working_ = true;
             work_ = PAGE_SETUP;
             result_ = null;
+            generation = closeGeneration_.get();
         }
         try {
-            Platform.runLater(() -> setupWithDialog(stage));
+            Platform.runLater(() -> setupWithDialog(stage, generation));
             return true;
         } catch (IllegalStateException ex) {
             synchronized (workLock_) {
-                working_ = false;
-                work_ = null;
+                if (closeGeneration_.get() == generation) {
+                    working_ = false;
+                    work_ = null;
+                }
             }
             logException(ex);
             return false;
@@ -1070,6 +1080,7 @@ public class Printer extends PluginSupport {
             logError(I18N.get(this, "printer.window.noContent"));
             return false;
         }
+        final long generation;
         synchronized (workLock_) {
             if (working_) {
                 logError(I18N.get(this, "printer.alreadyPrinting"));
@@ -1078,16 +1089,19 @@ public class Printer extends PluginSupport {
             working_ = true;
             work_ = kind;
             result_ = null;
+            generation = closeGeneration_.get();
         }
         // the paper is written in a thread of the page : the printers of javafx are read outside of
         // the moments where the page is laid out, and the page keeps working while it prints
         try {
-            Platform.runLater(() -> printWork(kind, text, file));
+            Platform.runLater(() -> printWork(kind, text, file, generation));
             return true;
         } catch (IllegalStateException ex) {
             synchronized (workLock_) {
-                working_ = false;
-                work_ = null;
+                if (closeGeneration_.get() == generation) {
+                    working_ = false;
+                    work_ = null;
+                }
             }
             logException(ex);
             return false;
@@ -1101,7 +1115,10 @@ public class Printer extends PluginSupport {
      * @param text text of a work which prints a text of the page
      * @param file image of a work which prints an image of the page
      */
-    private void printWork(String kind, String text, Path file) {
+    private void printWork(String kind, String text, Path file, long generation) {
+        if (closeGeneration_.get() != generation) {
+            return;
+        }
         PrinterJob job = null;
         int pages = 0;
 
@@ -1117,7 +1134,13 @@ public class Printer extends PluginSupport {
                 failed(kind, I18N.get(this, "printer.job.refused"));
                 return;
             }
-            job_ = job;
+            synchronized (workLock_) {
+                if (closeGeneration_.get() != generation) {
+                    job.cancelJob();
+                    return;
+                }
+                job_ = job;
+            }
             apply(job, printer);
             pages = printPages(job, printer, kind, text, file);
             if (pages <= 0) {
@@ -1142,9 +1165,11 @@ public class Printer extends PluginSupport {
             failed(kind, (ex.getMessage() == null) ? ex.getClass().getSimpleName() : ex.getMessage());
         } finally {
             synchronized (workLock_) {
-                job_ = null;
-                working_ = false;
-                work_ = null;
+                if (closeGeneration_.get() == generation) {
+                    job_ = null;
+                    working_ = false;
+                    work_ = null;
+                }
             }
         }
     }
@@ -1191,7 +1216,10 @@ public class Printer extends PluginSupport {
      *
      * @param stage owner window
      */
-    private void setupWithDialog(Stage stage) {
+    private void setupWithDialog(Stage stage, long generation) {
+        if (closeGeneration_.get() != generation) {
+            return;
+        }
         PrinterJob job = null;
 
         try {
@@ -1205,7 +1233,13 @@ public class Printer extends PluginSupport {
                 failed(PAGE_SETUP, I18N.get(this, "printer.job.refused"));
                 return;
             }
-            job_ = job;
+            synchronized (workLock_) {
+                if (closeGeneration_.get() != generation) {
+                    job.cancelJob();
+                    return;
+                }
+                job_ = job;
+            }
             apply(job, printer);
             if (!job.showPageSetupDialog(stage)) {
                 job.cancelJob();
@@ -1239,9 +1273,11 @@ public class Printer extends PluginSupport {
             failed(PAGE_SETUP, (ex.getMessage() == null) ? ex.getClass().getSimpleName() : ex.getMessage());
         } finally {
             synchronized (workLock_) {
-                job_ = null;
-                working_ = false;
-                work_ = null;
+                if (closeGeneration_.get() == generation) {
+                    job_ = null;
+                    working_ = false;
+                    work_ = null;
+                }
             }
         }
     }
@@ -1253,7 +1289,10 @@ public class Printer extends PluginSupport {
      * @param stage window of the WebViewer, which holds the window of the dialog
      * @param kind dialog work kind ({@link #DIALOG} or {@link #WEB_PAGE_DIALOG})
      */
-    private void printWithDialog(Stage stage, String kind) {
+    private void printWithDialog(Stage stage, String kind, long generation) {
+        if (closeGeneration_.get() != generation) {
+            return;
+        }
         PrinterJob job = null;
 
         try {
@@ -1268,7 +1307,13 @@ public class Printer extends PluginSupport {
                 failed(kind, I18N.get(this, "printer.job.refused"));
                 return;
             }
-            job_ = job;
+            synchronized (workLock_) {
+                if (closeGeneration_.get() != generation) {
+                    job.cancelJob();
+                    return;
+                }
+                job_ = job;
+            }
             apply(job, printer);
             if (!job.showPrintDialog(stage)) {
                 job.cancelJob();
@@ -1296,7 +1341,8 @@ public class Printer extends PluginSupport {
                 failed(kind, I18N.get(this, "printer.job.notSpooled"));
                 return;
             }
-            ended(kind, 1, nameOf(job.getJobStatus()));
+            String actualPrinter = (job.getPrinter() != null) ? job.getPrinter().getName() : printer();
+            ended(kind, 1, nameOf(job.getJobStatus()), actualPrinter);
         } catch (RuntimeException ex) {
             if (job != null) {
                 try {
@@ -1309,9 +1355,11 @@ public class Printer extends PluginSupport {
             failed(kind, (ex.getMessage() == null) ? ex.getClass().getSimpleName() : ex.getMessage());
         } finally {
             synchronized (workLock_) {
-                job_ = null;
-                working_ = false;
-                work_ = null;
+                if (closeGeneration_.get() == generation) {
+                    job_ = null;
+                    working_ = false;
+                    work_ = null;
+                }
             }
         }
     }
@@ -1459,12 +1507,16 @@ public class Printer extends PluginSupport {
      * @param status state the printer answers with
      */
     private void ended(String kind, int pages, String status) {
+        ended(kind, pages, status, printer());
+    }
+
+    private void ended(String kind, int pages, String status, String printerName) {
         JsonObject end = new JsonObject();
 
         end.addProperty("work", kind);
         end.addProperty("pages", pages);
         end.addProperty("status", status);
-        end.addProperty("printer", printer());
+        end.addProperty("printer", printerName);
         result_ = gson_.toJson(end);
         done_.send("'" + kind + "'," + ScriptValue.literal(result_));
     }
@@ -1536,10 +1588,30 @@ public class Printer extends PluginSupport {
             way = (read == null) ? PageOrientation.PORTRAIT : read.getPageOrientation();
         }
         if (margins_ != null) {
-            return printer.createPageLayout(paper, way, margins_[0], margins_[1], margins_[2],
-                    margins_[3]);
+            try {
+                return printer.createPageLayout(paper, way, margins_[0], margins_[1], margins_[2],
+                        margins_[3]);
+            } catch (IllegalArgumentException ex) {
+                logException(ex);
+                return (read != null) ? read : defaultCreatePageLayout(printer, paper, way);
+            }
         }
-        return printer.createPageLayout(paper, way, MarginType.DEFAULT);
+        try {
+            return printer.createPageLayout(paper, way, MarginType.DEFAULT);
+        } catch (IllegalArgumentException ex) {
+            logException(ex);
+            return read;
+        }
+    }
+
+    private PageLayout defaultCreatePageLayout(javafx.print.Printer printer, Paper paper,
+            PageOrientation way) {
+        try {
+            return printer.createPageLayout(paper, way, MarginType.DEFAULT);
+        } catch (IllegalArgumentException ex) {
+            logException(ex);
+            return null;
+        }
     }
 
     /**
@@ -1747,20 +1819,27 @@ public class Printer extends PluginSupport {
      */
     @Override
     public void close() {
-        PrinterJob job = job_;
-
-        job_ = null;
-        if (job != null) {
-            try {
-                job.cancelJob();
-            } catch (RuntimeException ex) {
-                logException(ex);
+        try {
+            PrinterJob job;
+            synchronized (workLock_) {
+                closeGeneration_.incrementAndGet();
+                job = job_;
+                job_ = null;
+                working_ = false;
+                work_ = null;
+                result_ = null;
             }
+            if (job != null) {
+                try {
+                    job.cancelJob();
+                } catch (RuntimeException ex) {
+                    logException(ex);
+                }
+            }
+            done_.clear();
+        } finally {
+            super.close();
         }
-        working_ = false;
-        work_ = null;
-        result_ = null;
-        done_.clear();
     }
 
     /**

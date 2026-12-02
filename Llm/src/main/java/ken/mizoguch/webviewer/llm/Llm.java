@@ -276,12 +276,16 @@ public final class Llm extends PluginSupport {
 
     @Override
     public void close() {
-        continualController_.close();
-        localService_.stop();
-        tasks_.close();
-        remoteClient_.close();
-        dispatcher_.clear();
-        lastError_ = null;
+        try {
+            continualController_.close();
+            localService_.stop();
+            tasks_.close();
+            remoteClient_.close();
+            dispatcher_.clear();
+            lastError_ = null;
+        } finally {
+            super.close();
+        }
     }
 
     Path resolveSandboxPath(String path) {

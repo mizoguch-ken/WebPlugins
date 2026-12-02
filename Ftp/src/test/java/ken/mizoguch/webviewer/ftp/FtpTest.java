@@ -586,5 +586,10 @@ public class FtpTest {
 
         ftp_.close();
         assertFalse(ftp_.isConnected());
+
+        // pwd() while disconnected records lastError_ instead of leaving it null
+        recorder_.writes().clear();
+        assertNull(ftp_.pwd());
+        assertEquals(NOT_CONNECTED, ftp_.lastError());
     }
 }

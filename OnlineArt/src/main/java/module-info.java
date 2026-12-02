@@ -12,7 +12,7 @@ module OnlineArt {
     requires javafx.graphics;
     requires jdk.jsobject;
     requires javafx.web;
-    requires javafx.swing;
+    requires java.desktop;
 
     requires com.google.gson;
     requires nrjavaserial;

@@ -212,6 +212,9 @@ public class LinkBoxClientTest {
                 LinkBoxEnums.BUZ_OFF, LinkBoxEnums.DIRECTION_NONE, LinkBoxEnums.LED_OFF, LinkBoxEnums.SEG_OFF,
                 LinkBoxEnums.BUZ_OFF, List.of(1, 2), List.of("1")));
         assertFalse(client_.cmdClearAK((List<Integer>) null));
+        assertFalse(client_.cmdClearAK(Collections.singletonList((Integer) null)));
+        assertFalse(client_.cmdStartDev(Collections.singletonList((Integer) null)));
+        assertFalse(client_.cmdDemoAK(1, null));
         assertFalse(client_.cmdSetIPAddr(null, "255.255.255.0", "192.168.10.1"));
         assertFalse(client_.cmdSetIPAddr("::1", "255.255.255.0", "192.168.10.1"));
         assertFalse(client_.cmdSetHostAddr(null));

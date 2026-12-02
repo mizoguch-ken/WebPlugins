@@ -13,12 +13,12 @@
 2. **PDF Export (`jasper.pdf`) & Custom Font Extensions**:
    * **Important**: Neither DecoTofu/`WebViewer` nor `Jasper` scans or loads JARs from `web/plugins/lib/`.
    * `jasper.pdf(path)` requires `net.sf.jasperreports:jasperreports-pdf` (excluded from `Jasper.jar` by default due to its OpenPDF/LGPL license).
-   * To use `jasper.pdf(path)` or a custom JasperReports font JAR (`jasperfonts.jar`), either add the JAR to DecoTofu's **JVM classpath (`-cp`)** at startup or declare it in `Jasper/pom.xml` and rebuild/shade `Jasper.jar`.
+   * To use `jasper.pdf(path)` or a custom JasperReports font JAR (`jasperfonts.jar`), declare the dependency in `Jasper/pom.xml` and rebuild/shade `Jasper.jar` (adding it only to the host JVM `-cp` does not allow parent-loaded classes to link against child-loaded JasperReports classes).
 3. Runtime `.jrxml` compilation uses the Java compiler supplied by the JDK running `WebViewer`. On shutdown, host calls Java `jasper.close()`.
 
 > [!IMPORTANT]
-> `WebViewer` does **not** scan or load `web/plugins/lib/`. Custom font JARs (`jasperfonts.jar`) and `jasperreports-pdf` must be on the host JVM `-cp` or shaded into `Jasper.jar`.
-> `WebViewer` は `web/plugins/lib/` を自動読み込み**しません**。カスタムフォント JAR や `jasperreports-pdf` は JVM の `-cp` に追加するか、`Jasper.jar` に同梱ビルドしてください。
+> `WebViewer` does **not** scan or load `web/plugins/lib/`. Custom font JARs (`jasperfonts.jar`) and `jasperreports-pdf` must be declared in `Jasper/pom.xml` and shaded into `Jasper.jar`.
+> `WebViewer` は `web/plugins/lib/` を自動読み込み**しません**。カスタムフォント JAR や `jasperreports-pdf` は `Jasper/pom.xml` に追加して `Jasper.jar` に同梱ビルドしてください。
 
 ---
 

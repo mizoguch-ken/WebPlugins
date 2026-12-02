@@ -294,7 +294,7 @@ public class OnlineArtSendPacket extends OnlineArtPacket {
                     return;
                 }
                 index += written;
-                if ((maxRegisterNumber_ * 2) <= index) {
+                if ((maxRegisterNumber_ > 0) && ((maxRegisterNumber_ * 2) <= index) && (count < registerNumber)) {
                     isDivided_ = true;
                     dividedStartAddress_ = startAddress + count;
                     dividedAddressOffset_ = addressOffset;
@@ -356,7 +356,7 @@ public class OnlineArtSendPacket extends OnlineArtPacket {
             }
             index += written;
             count++;
-            if ((maxRegisterNumber_ * 2) <= index) {
+            if ((maxRegisterNumber_ > 0) && ((maxRegisterNumber_ * 2) <= index) && (count < registerNumber)) {
                 isDivided_ = true;
                 dividedStartAddress_ = startAddress + count;
                 dividedAddressOffset_ = addressOffset;
@@ -424,7 +424,7 @@ public class OnlineArtSendPacket extends OnlineArtPacket {
                     return;
                 }
                 index += written;
-                if ((maxRegisterNumber_ * 2) <= index) {
+                if ((maxRegisterNumber_ > 0) && ((maxRegisterNumber_ * 2) <= index) && (count < registerNumber)) {
                     isDivided_ = true;
                     dividedStartAddress_ = startAddress + count;
                     dividedAddressOffset_ = addressOffset;
@@ -486,7 +486,7 @@ public class OnlineArtSendPacket extends OnlineArtPacket {
             }
             index += written;
             count++;
-            if ((maxRegisterNumber_ * 2) <= index) {
+            if ((maxRegisterNumber_ > 0) && ((maxRegisterNumber_ * 2) <= index) && (count < registerNumber)) {
                 isDivided_ = true;
                 dividedStartAddress_ = startAddress + count;
                 dividedAddressOffset_ = addressOffset;

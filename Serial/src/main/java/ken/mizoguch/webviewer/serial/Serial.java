@@ -1337,37 +1337,10 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
             }
         }
 
-        OutputStream writer;
-        synchronized (writeLock_) {
-            writer = outputStream_;
-            outputStream_ = null;
-        }
-        if (writer != null) {
-            try {
-                writer.close();
-            } catch (IOException ex) {
-                logException(ex);
-            }
-        }
-
-        InputStream reader = inputStream_;
-        inputStream_ = null;
-        if (reader != null) {
-            try {
-                reader.close();
-            } catch (IOException ex) {
-                logException(ex);
-            }
-        }
-
-        for (ScriptNotifier notifier : notifiers_) {
-            notifier.clear();
-        }
-
         SerialPort port = port_;
         port_ = null;
-        if (port != null) {
-            try {
+        try {
+            if (port != null) {
                 port.setRTS(false);
                 port.setDTR(false);
 
@@ -1382,8 +1355,41 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
                 port.notifyOnParityError(false);
                 port.notifyOnRingIndicator(false);
                 port.removeEventListener();
+            }
+
+            OutputStream writer;
+            synchronized (writeLock_) {
+                writer = outputStream_;
+                outputStream_ = null;
+            }
+            if (writer != null) {
+                try {
+                    writer.close();
+                } catch (IOException ex) {
+                    logException(ex);
+                }
+            }
+
+            InputStream reader = inputStream_;
+            inputStream_ = null;
+            if (reader != null) {
+                try {
+                    reader.close();
+                } catch (IOException ex) {
+                    logException(ex);
+                }
+            }
+
+            for (ScriptNotifier notifier : notifiers_) {
+                notifier.clear();
+            }
+        } finally {
+            try {
+                if (port != null) {
+                    port.close();
+                }
             } finally {
-                port.close();
+                super.close();
             }
         }
     }

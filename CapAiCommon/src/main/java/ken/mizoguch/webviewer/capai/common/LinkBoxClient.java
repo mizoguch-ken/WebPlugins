@@ -665,9 +665,12 @@ public final class LinkBoxClient {
 
         request.append("StartDev");
         if (units != null) {
-            units.stream().forEach((unit) -> {
+            for (Integer unit : units) {
+                if (unit == null) {
+                    return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+                }
                 request.append(String.format("%04d", unit));
-            });
+            }
             count = 1000 * units.size();
         }
         return checkErrorCode(sendRequest("StartDev", request.toString(), count + clientTimeout_, 0, socket_,
@@ -682,6 +685,9 @@ public final class LinkBoxClient {
      * @return
      */
     public boolean cmdDemoAK(int unit, String view) {
+        if (view == null) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
         StringBuilder request = new StringBuilder();
 
         request.append("DemoAK").append(String.format("%04d", unit)).append(String.format("%5s", view));

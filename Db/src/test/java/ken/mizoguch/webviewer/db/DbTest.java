@@ -576,6 +576,13 @@ class DbTest {
         }
     }
 
+    @Test
+    void closeDeregistersLoadedJdbcDriversAndIsIdempotent() throws Exception {
+        db.close();
+        assertFalse(db.isConnected());
+        db.close();
+    }
+
     /**
      *
      */

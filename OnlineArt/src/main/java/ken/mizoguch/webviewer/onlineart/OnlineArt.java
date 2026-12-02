@@ -19,8 +19,10 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import javafx.application.Platform;
 import javafx.concurrent.Task;
 import javafx.concurrent.Worker;
 import javax.swing.event.EventListenerList;
@@ -1113,6 +1115,7 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
 
     private void cleanLinkState() {
         isExit_ = true;
+        reserveSendRequestCommand_ = 0;
         relay_ = null;
         register_ = null;
 
@@ -1227,64 +1230,43 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
         return setData(data, register_, position, bit);
     }
 
-    private boolean setReadRelay(int destination, int startAddress, int receiveAddressOffset, int sendAddressOffset,
-            int registerNumber) {
+    private boolean reserveSendRequest(int command, int destination, int startAddress, int receiveAddressOffset,
+            int sendAddressOffset, int registerNumber) {
         OnlineArtSendPacket requestPacket = artSendRequestPacket_;
         if ((requestPacket != null) && (reserveSendRequestCommand_ <= 0) && !requestPacket.isDivided()) {
             reserveSendRequestDestination_ = destination;
-            reserveSendRequestCommand_ = OnlineArtPacket.COMMAND_READ_RELAY;
             reserveSendRequestStartAddress_ = startAddress;
             reserveSendRequestReceiveAddressOffset_ = receiveAddressOffset;
             reserveSendRequestSendAddressOffset_ = sendAddressOffset;
             reserveSendRequestRegisterNumber_ = registerNumber;
+            reserveSendRequestCommand_ = command;
             return true;
         }
         return false;
+    }
+
+    private boolean setReadRelay(int destination, int startAddress, int receiveAddressOffset, int sendAddressOffset,
+            int registerNumber) {
+        return reserveSendRequest(OnlineArtPacket.COMMAND_READ_RELAY, destination, startAddress, receiveAddressOffset,
+                sendAddressOffset, registerNumber);
     }
 
     private boolean setReadRegister(int destination, int startAddress, int receiveAddressOffset, int sendAddressOffset,
             int registerNumber) {
-        OnlineArtSendPacket requestPacket = artSendRequestPacket_;
-        if ((requestPacket != null) && (reserveSendRequestCommand_ <= 0) && !requestPacket.isDivided()) {
-            reserveSendRequestDestination_ = destination;
-            reserveSendRequestCommand_ = OnlineArtPacket.COMMAND_READ_REGISTER;
-            reserveSendRequestStartAddress_ = startAddress;
-            reserveSendRequestReceiveAddressOffset_ = receiveAddressOffset;
-            reserveSendRequestSendAddressOffset_ = sendAddressOffset;
-            reserveSendRequestRegisterNumber_ = registerNumber;
-            return true;
-        }
-        return false;
+        return reserveSendRequest(OnlineArtPacket.COMMAND_READ_REGISTER, destination, startAddress,
+                receiveAddressOffset, sendAddressOffset, registerNumber);
     }
 
     private boolean setWriteRelay(int destination, int startAddress, int receiveAddressOffset, int sendAddressOffset,
             int registerNumber) {
-        OnlineArtSendPacket requestPacket = artSendRequestPacket_;
-        if ((requestPacket != null) && (reserveSendRequestCommand_ <= 0) && !requestPacket.isDivided()) {
-            reserveSendRequestDestination_ = destination;
-            reserveSendRequestCommand_ = OnlineArtPacket.COMMAND_WRITE_RELAY;
-            reserveSendRequestStartAddress_ = startAddress;
-            reserveSendRequestReceiveAddressOffset_ = receiveAddressOffset;
-            reserveSendRequestSendAddressOffset_ = sendAddressOffset;
-            reserveSendRequestRegisterNumber_ = registerNumber;
-            return true;
-        }
-        return false;
+        return reserveSendRequest(OnlineArtPacket.COMMAND_WRITE_RELAY, destination, startAddress, receiveAddressOffset,
+                sendAddressOffset, registerNumber);
     }
 
     private boolean setWriteRegister(int destination, int startAddress, int receiveAddressOffset, int sendAddressOffset,
             int registerNumber) {
-        OnlineArtSendPacket requestPacket = artSendRequestPacket_;
-        if ((requestPacket != null) && (reserveSendRequestCommand_ <= 0) && !requestPacket.isDivided()) {
-            reserveSendRequestDestination_ = destination;
-            reserveSendRequestCommand_ = OnlineArtPacket.COMMAND_WRITE_REGISTER;
-            reserveSendRequestStartAddress_ = startAddress;
-            reserveSendRequestReceiveAddressOffset_ = receiveAddressOffset;
-            reserveSendRequestSendAddressOffset_ = sendAddressOffset;
-            reserveSendRequestRegisterNumber_ = registerNumber;
-            return true;
-        }
-        return false;
+        return reserveSendRequest(OnlineArtPacket.COMMAND_WRITE_REGISTER, destination, startAddress,
+                receiveAddressOffset, sendAddressOffset, registerNumber);
     }
 
     private boolean setData(int[] src, int srcPos, int[] dest, int destPos, int length) {
@@ -1366,9 +1348,10 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
 
                     try {
                         // recv
-                        if (inputStream_ != null) {
-                            if (inputStream_.available() > 0) {
-                                int readByte = inputStream_.read();
+                        BufferedInputStream in = inputStream_;
+                        if (in != null) {
+                            if (in.available() > 0) {
+                                int readByte = in.read();
                                 if (readByte >= 0) {
                                     didWork = true;
                                     lastIoError = null;
@@ -1541,21 +1524,23 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
                         }
 
                         // send
-                        if (outputStream_ != null) {
+                        BufferedOutputStream out = outputStream_;
+                        if (out != null) {
                             if (linkUnitNumber_ > 0) {
                                 // synchronize
                                 if ((linkUnitNumber_ == 1)
                                         && (artSendRequestPacket_.isSendRequestTrigger()
-                                                || (currentTimeNanos >= (linkSynchronizeTime_
-                                                        + (lineOneCycleTime_ * 100000000))))) {
+                                                || ((currentTimeNanos
+                                                        - linkSynchronizeTime_) >= (lineOneCycleTime_
+                                                                * 100_000_000L)))) {
                                     artSendMasterPacket_.setSentTimeNanos(currentTimeNanos);
                                     artSendMasterPacket_.makeSynchronizeRequest(linkUnitNumber_, linkMaxUnitNumber_,
                                             linkBaseTime_, linkDelayTime_, linkRetryNumber_, linkMaxRegisterNumber_,
                                             linkConnectionUnits_);
                                     for (i = 0; i < artSendMasterPacket_.getIndex(); i++) {
-                                        outputStream_.write(artSendMasterPacket_.getBuffer(i));
+                                        out.write(artSendMasterPacket_.getBuffer(i));
                                     }
-                                    outputStream_.flush();
+                                    out.flush();
                                     lastIoError = null;
                                     linkSynchronizeTime_ = currentTimeNanos;
                                     linkRequestWaitTime_ = linkBaseTime_ + linkDelayTime_;
@@ -1590,9 +1575,9 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
                                 if (artSendResponsePacket_.isSendRequest()) {
                                     artSendResponsePacket_.setSentTimeNanos(currentTimeNanos);
                                     for (i = 0; i < artSendResponsePacket_.getIndex(); i++) {
-                                        outputStream_.write(artSendResponsePacket_.getBuffer(i));
+                                        out.write(artSendResponsePacket_.getBuffer(i));
                                     }
-                                    outputStream_.flush();
+                                    out.flush();
                                     lastIoError = null;
                                     if (linkTriggerUnitNumber_ > 0) {
                                         if (artReceivePacket_.getSource() == linkTriggerUnitNumber_) {
@@ -1613,11 +1598,10 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
 
                                 // request
                                 if (artSendRequestPacket_.isSendRequest()) {
+                                    long elapsedSinceSync = currentTimeNanos - linkSynchronizeTime_;
                                     if (artSendRequestPacket_.isSendRequestTrigger()
-                                            || ((linkSynchronizeTime_
-                                                    + (linkSendWaitTime_ * 100000000)) < currentTimeNanos)
-                                                    && (currentTimeNanos < (linkSynchronizeTime_
-                                                            + (lineOneCycleTime_ * 100000000)))) {
+                                            || ((elapsedSinceSync > (linkSendWaitTime_ * 100_000_000L))
+                                                    && (elapsedSinceSync < (lineOneCycleTime_ * 100_000_000L)))) {
                                         artSendRequestPacket_.setSentTimeNanos(currentTimeNanos);
                                         if (artSendRequestPacket_.isDivided()) {
                                             artSendRequestPacket_.makeDivided(relay_, register_);
@@ -1665,9 +1649,9 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
                                             }
                                         }
                                         for (i = 0; i < artSendRequestPacket_.getIndex(); i++) {
-                                            outputStream_.write(artSendRequestPacket_.getBuffer(i));
+                                            out.write(artSendRequestPacket_.getBuffer(i));
                                         }
-                                        outputStream_.flush();
+                                        out.flush();
                                         lastIoError = null;
                                         artSendRequestPacket_.setSendRequest(false);
                                         artSendRequestPacket_.setSendRequestTrigger(false);
@@ -1685,13 +1669,14 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
 
                                 // retry
                                 if (retryNumber < linkRetryNumber_) {
-                                    if (currentTimeNanos > (artSendRequestPacket_.getSentTimeNanos()
-                                            + (linkRequestWaitTime_ * 100000000))) {
+                                    if ((currentTimeNanos
+                                            - artSendRequestPacket_.getSentTimeNanos()) > (linkRequestWaitTime_
+                                                    * 100_000_000L)) {
                                         artSendRequestPacket_.setSentTimeNanos(currentTimeNanos);
                                         for (i = 0; i < artSendRequestPacket_.getIndex(); i++) {
-                                            outputStream_.write(artSendRequestPacket_.getBuffer(i));
+                                            out.write(artSendRequestPacket_.getBuffer(i));
                                         }
-                                        outputStream_.flush();
+                                        out.flush();
                                         lastIoError = null;
                                         retryNumber++;
 
@@ -1805,25 +1790,49 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
 
     @Override
     public void close() {
-        cancel();
+        try {
+            // the link loop ends when isExit_ is set : it is set here and not by cleanUp(), so close()
+            // can wait the end of the task before it frees the streams and the packets
+            isExit_ = true;
+            cancelOnFx();
 
-        // the link loop ends when isExit_ is set : it is set here and not by cleanUp(), so close()
-        // can wait the end of the task before it frees the streams and the packets
-        isExit_ = true;
+            // the streams and the packets of the unit are freed only when no link task reads them
+            // anymore : a task which never ends keeps them and the WebViewer reports it
+            if (!awaitTermination(TASK_TERMINATION_MILLIS)) {
+                logError(I18N.get(this, "onlineart.stillRunning"));
+                return;
+            }
+            cleanUp();
+            receiveRequestNotifier_.clear();
+            receiveResponseNotifier_.clear();
+            sendRequestNotifier_.clear();
+            sendResponseNotifier_.clear();
+            sendRetryNotifier_.clear();
+            errorNotifier_.clear();
+        } finally {
+            super.close();
+        }
+    }
 
-        // the streams and the packets of the unit are freed only when no link task reads them
-        // anymore : a task which never ends keeps them and the WebViewer reports it
-        if (!awaitTermination(TASK_TERMINATION_MILLIS)) {
-            logError(I18N.get(this, "onlineart.stillRunning"));
+    private void cancelOnFx() {
+        if (Platform.isFxApplicationThread()) {
+            cancel();
             return;
         }
-        cleanUp();
-        receiveRequestNotifier_.clear();
-        receiveResponseNotifier_.clear();
-        sendRequestNotifier_.clear();
-        sendResponseNotifier_.clear();
-        sendRetryNotifier_.clear();
-        errorNotifier_.clear();
+        CountDownLatch latch = new CountDownLatch(1);
+        try {
+            Platform.runLater(() -> {
+                try {
+                    cancel();
+                } finally {
+                    latch.countDown();
+                }
+            });
+            latch.await(2, TimeUnit.SECONDS);
+        } catch (IllegalStateException ignored) {
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**

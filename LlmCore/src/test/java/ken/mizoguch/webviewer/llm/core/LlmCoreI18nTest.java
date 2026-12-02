@@ -80,6 +80,20 @@ class LlmCoreI18nTest {
         System.setProperty(LlmCoreI18n.PROPERTY_LANGUAGE, LlmCoreI18n.LANG_EN);
         LlmCoreException dsEn = assertThrows(LlmCoreException.class, () -> new Dataset(null));
         assertEquals("Tokenizer is required", dsEn.getMessage());
+
+        System.setProperty(LlmCoreI18n.PROPERTY_LANGUAGE, "japanese");
+        assertEquals(Locale.JAPANESE, LlmCoreI18n.resolveLocale());
+        System.setProperty(LlmCoreI18n.PROPERTY_LANGUAGE, "ja-JP");
+        assertEquals(Locale.JAPANESE, LlmCoreI18n.resolveLocale());
+        System.setProperty(LlmCoreI18n.PROPERTY_LANGUAGE, "ja_JP");
+        assertEquals(Locale.JAPANESE, LlmCoreI18n.resolveLocale());
+        System.setProperty(LlmCoreI18n.PROPERTY_LANGUAGE, "english");
+        assertEquals(Locale.ENGLISH, LlmCoreI18n.resolveLocale());
+        System.setProperty(LlmCoreI18n.PROPERTY_LANGUAGE, "en-US");
+        assertEquals(Locale.ENGLISH, LlmCoreI18n.resolveLocale());
+        System.setProperty(LlmCoreI18n.PROPERTY_LANGUAGE, "en_US");
+        assertEquals(Locale.ENGLISH, LlmCoreI18n.resolveLocale());
+
         ModelConfig charConfig = new ModelConfig();
         charConfig.setVocabType(ModelConfig.VOCAB_CHAR);
         assertTrue(new ModelConfig().toString().contains("vocabType=byte"));

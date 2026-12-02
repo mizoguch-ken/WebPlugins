@@ -1,11 +1,17 @@
 package ken.mizoguch.webviewer.dbg;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import javafx.animation.PauseTransition;
 import javafx.application.Platform;
 import javafx.concurrent.Worker;
 import javafx.scene.web.WebEngine;
 import javafx.scene.web.WebView;
+import javafx.util.Duration;
+import netscape.javascript.JSObject;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -685,8 +691,10 @@ public class PanelTest {
 
         told(panel, "window.dbgUi.theme('{\"theme\":\"light\"}');");
         assertEquals("theme-light", told(panel, "return document.body.className;"));
+        assertEquals("ダーク", told(panel, "return document.getElementById('themeToggle').textContent;"));
         told(panel, "window.dbgUi.theme('{\"theme\":\"dark\"}');");
         assertEquals("theme-dark", told(panel, "return document.body.className;"));
+        assertEquals("ライト", told(panel, "return document.getElementById('themeToggle').textContent;"));
 
         told(panel, "window.__clearedNet = false; window.__clearedAll = false;"
                 + " window.dbg.clearNetwork = function () { window.__clearedNet = true; };"
@@ -694,5 +702,133 @@ public class PanelTest {
                 + " document.getElementById('netClear').click();");
         assertEquals("true", told(panel, "return String(window.__clearedNet);"));
         assertEquals("false", told(panel, "return String(window.__clearedAll);"));
+    }
+
+    private static void awaitRoundTripDom(WebEngine panel, int attemptsLeft, String[] snapshots,
+            CountDownLatch done) {
+        PauseTransition pause = new PauseTransition(Duration.millis(100));
+        pause.setOnFinished(event -> {
+            String tree = String.valueOf(panel.executeScript(
+                    "document.getElementById('tree').textContent"));
+            int srcCount = Integer.parseInt(String.valueOf(panel.executeScript(
+                    "document.getElementById('srclist').childNodes.length")));
+            String about = String.valueOf(panel.executeScript(
+                    "document.getElementById('about').textContent"));
+            String replExact = String.valueOf(panel.executeScript(
+                    "Array.prototype.some.call(document.querySelectorAll('#log .row'),"
+                    + " function (r) { return r.textContent.trim() === '3'; })"));
+            String logText = String.valueOf(panel.executeScript(
+                    "document.getElementById('log').textContent"));
+
+            boolean ready = tree.contains("held")
+                    && (srcCount >= 2)
+                    && about.contains("live test")
+                    && about.contains("complete")
+                    && "true".equals(replExact);
+            if (ready || (attemptsLeft <= 0)) {
+                snapshots[0] = tree;
+                snapshots[1] = String.valueOf(srcCount);
+                snapshots[2] = about;
+                snapshots[3] = logText;
+                snapshots[4] = replExact;
+                done.countDown();
+            } else {
+                awaitRoundTripDom(panel, attemptsLeft - 1, snapshots, done);
+            }
+        });
+        pause.play();
+    }
+
+    @Test
+    public void livePageAndPanelRoundTripPopulatesElementsSourcesAboutAndRepl() throws Exception {
+        toolkit();
+
+        Dbg plugin = new Dbg();
+        List<String> panelErrors = Collections.synchronizedList(new ArrayList<>());
+        String[] snapshots = new String[5];
+        String[] loadError = new String[1];
+        CountDownLatch done = new CountDownLatch(1);
+        WebView[] views = new WebView[2];
+
+        try {
+            Platform.runLater(() -> {
+                WebView pageView = new WebView();
+                WebView panelView = new WebView();
+                views[0] = pageView;
+                views[1] = panelView;
+
+                WebEngine page = pageView.getEngine();
+                WebEngine panel = panelView.getEngine();
+                panel.setOnError(event -> panelErrors.add(event.getMessage()));
+
+                panel.getLoadWorker().stateProperty().addListener((obs, was, now) -> {
+                    if (now == Worker.State.SUCCEEDED) {
+                        Object panelWin = panel.executeScript("window");
+                        if (panelWin instanceof JSObject obj) {
+                            obj.setMember("dbg", plugin.panelApi());
+                        }
+                        plugin.bridge().setPanel(panel);
+                        plugin.bridge().send("dbgUi.state", plugin.panelState());
+                        Platform.runLater(() -> {
+                            panel.executeScript(
+                                    "document.getElementById('tab-elements').click();"
+                                    + "document.getElementById('tab-sources').click();"
+                                    + "document.getElementById('tab-about').click();"
+                                    + "document.getElementById('ask').value = '1 + 2';"
+                                    + "document.getElementById('ask').onkeydown({ keyCode: 13 });");
+                            awaitRoundTripDom(panel, 100, snapshots, done);
+                        });
+                    } else if ((now == Worker.State.FAILED) || (now == Worker.State.CANCELLED)) {
+                        loadError[0] = "panel load " + now + ": " + panel.getLoadWorker().getException();
+                        done.countDown();
+                    }
+                });
+
+                page.getLoadWorker().stateProperty().addListener((obs, was, now) -> {
+                    if (now == Worker.State.SUCCEEDED) {
+                        Object pageWin = page.executeScript("window");
+                        if (pageWin instanceof JSObject obj) {
+                            obj.setMember("dbg", plugin.jsApi());
+                        }
+                        plugin.useLocal(null, page);
+                        plugin.setConsoleHook(true);
+                        panel.load(PanelTest.class.getResource(PANEL).toExternalForm());
+                    } else if ((now == Worker.State.FAILED) || (now == Worker.State.CANCELLED)) {
+                        loadError[0] = "page load " + now + ": " + page.getLoadWorker().getException();
+                        done.countDown();
+                    }
+                });
+
+                page.loadContent("<!DOCTYPE html><html><head><title>live test</title>"
+                        + "<style>.held{color:#111;}</style></head>"
+                        + "<body><div id=\"held\" class=\"held\"><p>hello</p></div>"
+                        + "<script>var __liveVal = 42;</script></body></html>");
+            });
+
+            assertTrue(done.await(30, TimeUnit.SECONDS), "live FX round-trip finished within 30s");
+            assertNull(loadError[0], "live page and panel loaded cleanly");
+            assertTrue(panelErrors.isEmpty(), "panel reported no JS errors: " + panelErrors);
+            assertNotNull(snapshots[0]);
+            assertTrue(snapshots[0].contains("held"), "Elements tree populated: " + snapshots[0]);
+            assertTrue(Integer.parseInt(snapshots[1]) >= 2, "Sources list populated: " + snapshots[1]);
+            assertTrue(snapshots[2].contains("live test") && snapshots[2].contains("complete"),
+                    "About tab populated: " + snapshots[2]);
+            assertEquals("true", snapshots[4], "REPL evaluated 1 + 2 -> 3 in log: " + snapshots[3]);
+            assertTrue(snapshots[3].contains("> 1 + 2"), "REPL input logged: " + snapshots[3]);
+        } finally {
+            CountDownLatch cleaned = new CountDownLatch(1);
+            Platform.runLater(() -> {
+                try {
+                    plugin.bridge().setPanel(null);
+                    plugin.useLocal(null, null);
+                    plugin.close();
+                    views[0] = null;
+                    views[1] = null;
+                } finally {
+                    cleaned.countDown();
+                }
+            });
+            cleaned.await(10, TimeUnit.SECONDS);
+        }
     }
 }

@@ -91,6 +91,7 @@ class SerialTest {
         } finally {
             serial.close();
         }
+        assertNull(serial.stage());
     }
 
     @Test
@@ -166,6 +167,7 @@ class SerialTest {
         } finally {
             serial.close();
         }
+        assertNull(serial.stage());
     }
 
     @Test
@@ -208,6 +210,7 @@ class SerialTest {
         } finally {
             serial.close();
         }
+        assertNull(serial.stage());
     }
 
     private static void setField(Object target, String name, Object value) throws Exception {

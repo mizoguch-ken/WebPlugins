@@ -327,25 +327,29 @@ public class Dbg extends PluginSupport {
         final String build = local.resolve(FIREBUG_BUILD).toUri().toString();
         final String base = local.toUri().toString();
 
-        runOnFx(() -> {
+        runLaterFx(() -> {
             WebEngine webEngine = pageEngine();
 
             if (webEngine == null) {
                 return;
             }
-            webEngine.executeScript(
-                    "if(!document.getElementById('FirebugLite')){"
-                            + "E=document['createElement'+'NS']&&document.documentElement.namespaceURI;"
-                            + "E=E?document['createElement'+'NS'](E,'script'):document['createElement']('script');"
-                            + "E['setAttribute']('id','FirebugLite');"
-                            + "E['setAttribute']('src','"
-                            + ScriptValue.quote(build)
-                            + "' + 'firebug-lite-beta.js'+'#startOpened');"
-                            + "E['setAttribute']('FirebugLite','4');"
-                            + "(document['getElementsByTagName']('head')[0]||document['getElementsByTagName']('body')[0]).appendChild(E);"
-                            + "E=new Image;"
-                            + "E['setAttribute']('src','" + ScriptValue.quote(base) + "'+'#startOpened');"
-                            + "}");
+            try {
+                webEngine.executeScript(
+                        "if(!document.getElementById('FirebugLite')){"
+                                + "E=document['createElement'+'NS']&&document.documentElement.namespaceURI;"
+                                + "E=E?document['createElement'+'NS'](E,'script'):document['createElement']('script');"
+                                + "E['setAttribute']('id','FirebugLite');"
+                                + "E['setAttribute']('src','"
+                                + ScriptValue.quote(build)
+                                + "' + 'firebug-lite-beta.js'+'#startOpened');"
+                                + "E['setAttribute']('FirebugLite','4');"
+                                + "(document['getElementsByTagName']('head')[0]||document['getElementsByTagName']('body')[0]).appendChild(E);"
+                                + "E=new Image;"
+                                + "E['setAttribute']('src','" + ScriptValue.quote(base) + "'+'#startOpened');"
+                                + "}");
+            } catch (RuntimeException ex) {
+                writeStackTrace(FUNCTION_NAME, ex);
+            }
         });
     }
 
@@ -720,12 +724,16 @@ public class Dbg extends PluginSupport {
         if (isConsoleOut_ && !isHook_) {
             write(FUNCTION_NAME, value, err);
         }
-        runOnFx(() -> {
+        runLaterFx(() -> {
             WebEngine webEngine = pageEngine();
 
             if (webEngine != null) {
                 // the message of the page is escaped : it can not carry an other javascript
-                webEngine.executeScript(console + "(" + ScriptValue.literal(value) + ")");
+                try {
+                    webEngine.executeScript(console + "(" + ScriptValue.literal(value) + ")");
+                } catch (RuntimeException ex) {
+                    writeStackTrace(FUNCTION_NAME, ex);
+                }
             } else if (isConsoleOut_ && isHook_) {
                 write(FUNCTION_NAME, value, err);
             }
@@ -739,6 +747,10 @@ public class Dbg extends PluginSupport {
 
     Object panelApi() {
         return panelJsApi_;
+    }
+
+    Bridge bridge() {
+        return bridge_;
     }
 
     @Override
@@ -781,12 +793,14 @@ public class Dbg extends PluginSupport {
 
     @Override
     public void close() {
-        devTools_.close();
-        isHook_ = false;
-        isFirebug_ = false;
-        lastError_ = null;
-        removeFiles();
-        super.close();
+        try {
+            devTools_.close(this::removeFiles);
+            isHook_ = false;
+            isFirebug_ = false;
+            lastError_ = null;
+        } finally {
+            super.close();
+        }
     }
 
     @Override
@@ -911,7 +925,7 @@ public class Dbg extends PluginSupport {
         if ((engine == null) || (script == null) || script.isEmpty()) {
             return;
         }
-        runOnFx(() -> {
+        runLaterFx(() -> {
             try {
                 engine.executeScript(script);
             } catch (RuntimeException ex) {
@@ -926,14 +940,18 @@ public class Dbg extends PluginSupport {
         });
     }
 
+    private static void runLaterFx(Runnable task) {
+        try {
+            Platform.runLater(task);
+        } catch (IllegalStateException ignored) {
+        }
+    }
+
     private static void runOnFx(Runnable task) {
         if (Platform.isFxApplicationThread()) {
             task.run();
         } else {
-            try {
-                Platform.runLater(task);
-            } catch (IllegalStateException ignored) {
-            }
+            runLaterFx(task);
         }
     }
 

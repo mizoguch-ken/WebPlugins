@@ -335,6 +335,7 @@ public class LinkBoxClientPluginTest {
         } finally {
             concrete.close();
         }
+        assertNull(concrete.stage());
     }
 }
 

@@ -219,8 +219,20 @@ public class WebCamTest {
         Stage stage = (Stage) get("webcamStage_");
         assertNotNull(stage);
         assertEquals("Webカメラ", callFx(stage::getTitle));
+        javafx.scene.layout.StackPane container = (javafx.scene.layout.StackPane) get("imageContainer_");
+        javafx.scene.control.Label badge = (javafx.scene.control.Label) get("statusBadgeLabel_");
+        javafx.scene.control.Label resLabel = (javafx.scene.control.Label) get("resolutionLabel_");
+        javafx.scene.control.Label fpsLabel = (javafx.scene.control.Label) get("fpsLabel_");
+        assertTrue(container.getStyleClass().contains("plugin-viewport"));
+        assertFalse(container.getStyleClass().contains("kit-surface"));
+        assertTrue(badge.getStyleClass().contains("plugin-badge"));
+        assertFalse(badge.getStyleClass().contains("kit-badge"));
+        assertTrue(resLabel.getStyleClass().contains("plugin-muted-label"));
+        assertTrue(fpsLabel.getStyleClass().contains("plugin-muted-label"));
+
         runFx(() -> webCam_.close());
         assertFalse((Boolean) callFx(() -> webCam_.isPlaying()));
+        assertTrue(badge.getStyleClass().contains("plugin-badge-warn"));
         assertTrue(recorder_.writes().contains("カメラデバイスが開かれていません"));
     }
 
@@ -705,13 +717,19 @@ public class WebCamTest {
         JsonArray colors = JsonParser.parseString(webCam_.getSupportedImageColors()).getAsJsonArray();
         assertTrue(colors.size() > 50);
         boolean hasGray = false;
+        boolean hasMaxSentinel = false;
         for (var el : colors) {
-            if ("COLOR_BGR2GRAY".equals(el.getAsString())) {
+            String color = el.getAsString();
+            if ("COLOR_BGR2GRAY".equals(color)) {
                 hasGray = true;
-                break;
+            }
+            if ("COLOR_COLORCVT_MAX".equals(color)) {
+                hasMaxSentinel = true;
             }
         }
         assertTrue(hasGray);
+        assertFalse(hasMaxSentinel);
+        assertTrue(JsonParser.parseString(webCam_.getWebcams()).isJsonArray());
 
         assertEquals(Boolean.FALSE, webCam_.setOpacity(-0.1d));
         assertEquals(Boolean.FALSE, webCam_.setOpacity(1.1d));
@@ -745,5 +763,19 @@ public class WebCamTest {
         assertTrue(status.get("opened").getAsBoolean());
         assertFalse(status.get("playing").getAsBoolean());
         assertFalse(status.get("fitToWindow").getAsBoolean());
+
+        Throwable[] offFxError = new Throwable[1];
+        Thread offFxClose = new Thread(() -> {
+            try {
+                webCam_.close();
+            } catch (Throwable ex) {
+                offFxError[0] = ex;
+            }
+        });
+        offFxClose.start();
+        offFxClose.join(5000L);
+        assertFalse(offFxClose.isAlive());
+        assertNull(offFxError[0]);
+        assertNull(webCam_.stage());
     }
 }

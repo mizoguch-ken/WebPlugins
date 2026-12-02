@@ -136,13 +136,12 @@ public final class PluginTheme {
             scene.getStylesheets().remove(darkUrl);
         }
 
-        String hostUrl = (host != null) ? host.themeStylesheetUrl() : null;
-        if ((hostUrl != null) && !hostUrl.isBlank()) {
-            String normalizedHostUrl = hostUrl.trim();
-            if (!scene.getStylesheets().contains(normalizedHostUrl)) {
-                scene.getStylesheets().add(normalizedHostUrl);
+        String hostUrl = resolveHostStylesheetUrl(host, effective);
+        if (hostUrl != null) {
+            if (!scene.getStylesheets().contains(hostUrl)) {
+                scene.getStylesheets().add(hostUrl);
             }
-            scene.getProperties().put(SCENE_PROP_HOST_URL, normalizedHostUrl);
+            scene.getProperties().put(SCENE_PROP_HOST_URL, hostUrl);
         }
 
         String kitUrl = isDark(effective) ? darkUrl : lightUrl;
@@ -152,6 +151,14 @@ public final class PluginTheme {
         }
 
         scene.setFill(backgroundColor(effective));
+    }
+
+    static String resolveHostStylesheetUrl(WebViewerPlugin host, String effectiveTheme) {
+        if ((host == null) || !equalsTheme(resolve(host), effectiveTheme)) {
+            return null;
+        }
+        String hostUrl = host.themeStylesheetUrl();
+        return ((hostUrl != null) && !hostUrl.isBlank()) ? hostUrl.trim() : null;
     }
 
     /**

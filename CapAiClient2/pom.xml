@@ -34,6 +34,12 @@
             <groupId>ken.mizoguch</groupId>
             <artifactId>capai-common</artifactId>
         </dependency>
+        <!-- the WebViewer which loads the plug-in holds gson : the plug-in does not shade it -->
+        <dependency>
+            <groupId>com.google.code.gson</groupId>
+            <artifactId>gson</artifactId>
+            <scope>provided</scope>
+        </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

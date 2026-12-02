@@ -90,6 +90,7 @@ public class WebCam extends ServiceSupport<Void> {
     private static final double MIN_STAGE_HEIGHT = 260.0d;
     private static final long FX_SYNC_TIMEOUT_SECONDS = 5L;
     private static final long FPS_UPDATE_INTERVAL_NANOS = 1_000_000_000L;
+    private static final int MAX_NOTIFY_FRAME_LENGTH = 8 * 1024 * 1024;
     private static final Map<String, Integer> COLOR_CODES = createColorCodes();
 
     /**
@@ -401,14 +402,20 @@ public class WebCam extends ServiceSupport<Void> {
      * @return JSON device array
      */
     public String getWebcams() {
-        /* the library of the camera writes the list of the devices it found in the stream of the
-        virtual machine when it is not asked to keep quiet, which disturbs the reader of that stream */
-        int idx = videoInput.listDevices(true);
         List<WebcamInfo> webcamInfos = new ArrayList<>();
+        if (System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
+            try {
+                /* the library of the camera writes the list of the devices it found in the stream of the
+                virtual machine when it is not asked to keep quiet, which disturbs the reader of that stream */
+                int idx = videoInput.listDevices(true);
 
-        for (int i = 0; i < idx; i++) {
-            BytePointer deviceName = videoInput.getDeviceName(i);
-            webcamInfos.add(new WebcamInfo(i, (deviceName != null) ? deviceName.getString() : ""));
+                for (int i = 0; i < idx; i++) {
+                    BytePointer deviceName = videoInput.getDeviceName(i);
+                    webcamInfos.add(new WebcamInfo(i, (deviceName != null) ? deviceName.getString() : ""));
+                }
+            } catch (UnsatisfiedLinkError | NoClassDefFoundError ex) {
+                writeException(ex);
+            }
         }
 
         return gson_.toJson(webcamInfos);
@@ -1212,32 +1219,30 @@ public class WebCam extends ServiceSupport<Void> {
         fitToggle_.setOnAction(event -> setFitToWindow(fitToggle_.isSelected()));
 
         ToolBar toolbar = new ToolBar(playStopButton_, snapshotButton_, new Separator(), onTopToggle_, fitToggle_);
-        toolbar.getStyleClass().add("kit-toolbar");
 
         imageContainer_ = new StackPane(webcamImageView_);
         imageContainer_.setMinSize(0.0d, 0.0d);
-        imageContainer_.getStyleClass().add("kit-surface");
+        imageContainer_.getStyleClass().add("plugin-viewport");
         Size configured = webcamImageSize_;
         double prefW = ((configured != null) && (configured.width() > 0)) ? configured.width() : DEFAULT_VIEW_WIDTH;
         double prefH = ((configured != null) && (configured.height() > 0)) ? configured.height() : DEFAULT_VIEW_HEIGHT;
         imageContainer_.setPrefSize(prefW, prefH);
 
         statusBadgeLabel_ = new Label();
-        statusBadgeLabel_.getStyleClass().add("kit-badge");
+        statusBadgeLabel_.getStyleClass().add("plugin-badge");
         resolutionLabel_ = new Label();
-        resolutionLabel_.getStyleClass().add("kit-muted");
+        resolutionLabel_.getStyleClass().add("plugin-muted-label");
         fpsLabel_ = new Label();
-        fpsLabel_.getStyleClass().add("kit-muted");
+        fpsLabel_.getStyleClass().add("plugin-muted-label");
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
 
         HBox statusBar = new HBox(10.0d, statusBadgeLabel_, spacer, resolutionLabel_, fpsLabel_);
         statusBar.setAlignment(Pos.CENTER_LEFT);
         statusBar.setPadding(new Insets(6.0d, 10.0d, 6.0d, 10.0d));
-        statusBar.getStyleClass().add("kit-footer");
+        statusBar.getStyleClass().add("status-bar");
 
         webcamPane_ = new BorderPane();
-        webcamPane_.getStyleClass().add("kit-root");
         webcamPane_.setTop(toolbar);
         webcamPane_.setCenter(imageContainer_);
         webcamPane_.setBottom(statusBar);
@@ -1381,6 +1386,12 @@ public class WebCam extends ServiceSupport<Void> {
                     ? "webcam.status.noCamera"
                     : (playing ? "webcam.status.playing" : "webcam.status.stopped");
             statusBadgeLabel_.setText(text(locale, key));
+            statusBadgeLabel_.getStyleClass().removeAll("plugin-badge-active", "plugin-badge-warn");
+            if (!opened) {
+                statusBadgeLabel_.getStyleClass().add("plugin-badge-warn");
+            } else if (playing) {
+                statusBadgeLabel_.getStyleClass().add("plugin-badge-active");
+            }
         }
         updateStatusLabels();
     }
@@ -1388,12 +1399,13 @@ public class WebCam extends ServiceSupport<Void> {
     private void updateStatusLabels() {
         if (resolutionLabel_ != null) {
             Size size = webcamImageSize_;
-            if (webcam_ == null) {
+            OpenCVFrameGrabber webcam = webcam_;
+            if (webcam == null) {
                 resolutionLabel_.setText("-");
             } else if ((size != null) && (size.width() > 0) && (size.height() > 0)) {
                 resolutionLabel_.setText(size.width() + "x" + size.height());
             } else {
-                resolutionLabel_.setText(webcam_.getImageWidth() + "x" + webcam_.getImageHeight());
+                resolutionLabel_.setText(webcam.getImageWidth() + "x" + webcam.getImageHeight());
             }
         }
         if (fpsLabel_ != null) {
@@ -1499,7 +1511,6 @@ public class WebCam extends ServiceSupport<Void> {
                 try (OpenCVFrameConverter.ToMat openCVFrameConverter = new OpenCVFrameConverter.ToMat()) {
                     Mat matImage;
                     Mat matBlob;
-                    AtomicReference<WritableImage> webcamImage = new AtomicReference<>();
                     BufferedImage bufferedImage;
                     ByteArrayOutputStream byteArrayImage = new ByteArrayOutputStream();
                     byte[] bytesBlob;
@@ -1584,12 +1595,12 @@ public class WebCam extends ServiceSupport<Void> {
                                                 if (bufferedImage != null) {
                                                     try {
                                                         if (needView) {
-                                                            webcamImage.set(SwingFXUtils.toFXImage(
-                                                                    bufferedImage, webcamImage.get()));
+                                                            WritableImage nextImage = SwingFXUtils.toFXImage(
+                                                                    bufferedImage, null);
                                                             isUpdateWebcamView_ = true;
 
                                                             runFx(() -> {
-                                                                imageProperty_.set(webcamImage.get());
+                                                                imageProperty_.set(nextImage);
                                                                 isUpdateWebcamView_ = false;
                                                             });
                                                         }
@@ -1611,7 +1622,8 @@ public class WebCam extends ServiceSupport<Void> {
                                                                     snap.complete(base64);
                                                                 }
 
-                                                                if (needResultBase64) {
+                                                                if (needResultBase64
+                                                                        && (base64.length() <= MAX_NOTIFY_FRAME_LENGTH)) {
                                                                     notifyResultBase64_.send(
                                                                             ScriptValue.literal(base64)
                                                                                     + ", "
@@ -1619,11 +1631,13 @@ public class WebCam extends ServiceSupport<Void> {
                                                                 }
 
                                                                 if (needResultDataUrl) {
-                                                                    notifyResultDataUrl_.send(
-                                                                            ScriptValue.literal(
-                                                                                    toDataUrl(imageType, base64))
-                                                                                    + ", "
-                                                                                    + ScriptValue.literal(imageType));
+                                                                    String dataUrl = toDataUrl(imageType, base64);
+                                                                    if (dataUrl.length() <= MAX_NOTIFY_FRAME_LENGTH) {
+                                                                        notifyResultDataUrl_.send(
+                                                                                ScriptValue.literal(dataUrl)
+                                                                                        + ", "
+                                                                                        + ScriptValue.literal(imageType));
+                                                                    }
                                                                 }
 
                                                                 if (needResultImage) {
@@ -1802,6 +1816,7 @@ public class WebCam extends ServiceSupport<Void> {
 
     @Override
     public void onLanguageChanged(Locale locale) {
+        super.onLanguageChanged(locale);
         if (webcamStage_ != null) {
             runFx(() -> applyLocalizedTexts(locale));
         }
@@ -1809,6 +1824,7 @@ public class WebCam extends ServiceSupport<Void> {
 
     @Override
     public void onThemeChanged(String theme) {
+        super.onThemeChanged(theme);
         Stage stage = webcamStage_;
         if (stage != null) {
             runFx(() -> {
@@ -1827,35 +1843,39 @@ public class WebCam extends ServiceSupport<Void> {
     public void close() {
         // the capture loop ends when isPlay_ is cleared : it is cleared and the task is cancelled
         // before the wait, so close() can free the camera when no task reads it anymore
-        isPlay_ = false;
-        measuredFps_ = 0.0;
-        cancelSnapshotRequest();
-        notifyResultBase64_.clear();
-        notifyResultDataUrl_.clear();
-        cancel();
+        try {
+            isPlay_ = false;
+            measuredFps_ = 0.0;
+            cancelSnapshotRequest();
+            notifyResultBase64_.clear();
+            notifyResultDataUrl_.clear();
+            callFxSync(this::cancel, Boolean.FALSE);
 
-        // the camera is freed only when no capture task reads it anymore : a task which never
-        // ends keeps the device open, so the task does not read a freed grabber
-        if (!awaitTermination(TASK_TERMINATION_MILLIS)) {
-            writeError(I18N.get(this, "webcam.stillRunning"));
-            return;
-        }
-        if (webcam_ != null) {
-            try {
-                webcam_.close();
-            } catch (FrameGrabber.Exception ex) {
-                writeException(ex);
+            // the camera is freed only when no capture task reads it anymore : a task which never
+            // ends keeps the device open, so the task does not read a freed grabber
+            if (!awaitTermination(TASK_TERMINATION_MILLIS)) {
+                writeError(I18N.get(this, "webcam.stillRunning"));
+                return;
             }
-            webcam_ = null;
+            if (webcam_ != null) {
+                try {
+                    webcam_.close();
+                } catch (FrameGrabber.Exception ex) {
+                    writeException(ex);
+                }
+                webcam_ = null;
+            }
+            Stage stage = webcamStage_;
+            if (stage != null) {
+                runFx(stage::close);
+            }
+            resultImage_ = null;
+            resultImageBase64_ = null;
+            resultBlob_ = null;
+            updateUiControls();
+        } finally {
+            super.close();
         }
-        Stage stage = webcamStage_;
-        if (stage != null) {
-            runFx(stage::close);
-        }
-        resultImage_ = null;
-        resultImageBase64_ = null;
-        resultBlob_ = null;
-        updateUiControls();
     }
 
     /**
@@ -2267,7 +2287,6 @@ public class WebCam extends ServiceSupport<Void> {
         codes.put("COLOR_BayerGB2RGBA", opencv_imgproc.COLOR_BayerGB2RGBA);
         codes.put("COLOR_BayerRG2RGBA", opencv_imgproc.COLOR_BayerRG2RGBA);
         codes.put("COLOR_BayerGR2RGBA", opencv_imgproc.COLOR_BayerGR2RGBA);
-        codes.put("COLOR_COLORCVT_MAX", opencv_imgproc.COLOR_COLORCVT_MAX);
         return Collections.unmodifiableMap(codes);
     }
 }

@@ -34,10 +34,16 @@ final class LlmCoreI18n {
         String prop = System.getProperty(PROPERTY_LANGUAGE);
         if (prop != null) {
             String trimmed = prop.trim().toLowerCase(Locale.ROOT);
-            if (LANG_JA.equals(trimmed)) {
+            if (LANG_JA.equals(trimmed)
+                    || "japanese".equals(trimmed)
+                    || trimmed.startsWith("ja-")
+                    || trimmed.startsWith("ja_")) {
                 return Locale.JAPANESE;
             }
-            if (LANG_EN.equals(trimmed)) {
+            if (LANG_EN.equals(trimmed)
+                    || "english".equals(trimmed)
+                    || trimmed.startsWith("en-")
+                    || trimmed.startsWith("en_")) {
                 return Locale.ENGLISH;
             }
             if (!trimmed.isEmpty() && !LANG_AUTO.equals(trimmed)) {

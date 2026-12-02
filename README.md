@@ -26,7 +26,7 @@ Plug-in modules are packaged as self-contained shaded JARs (`target/<Module>.jar
 | **Dbg** | `Dbg.jar` | `dbg` | Built-in DevTools debugger panel & console logger / 開発者ツールパネル・デバッガー | [Dbg](Dbg/README.md) |
 | **File** | `File.jar` | `file` | Sandboxed local file & directory operations / Web フォルダー配下のファイル・ディレクトリ操作 | [File](File/README.md) |
 | **Ftp** | `Ftp.jar` | `ftp` | FTP / FTPS client (Apache Commons Net) / FTP・FTPS クライアント | [Ftp](Ftp/README.md) |
-| **Jasper** | `Jasper.jar` | `jasper` | JasperReports compilation, printing & HTML/XML/XLSX/CSV/DOCX/text/PDF export (PDF requires `jasperreports-pdf` on classpath) / JasperReports 帳票出力・印刷 | [Jasper](Jasper/README.md) |
+| **Jasper** | `Jasper.jar` | `jasper` | JasperReports compilation, printing & HTML/XML/XLSX/CSV/DOCX/text/PDF export (PDF requires shading `jasperreports-pdf` into `Jasper.jar`) / JasperReports 帳票出力・印刷 | [Jasper](Jasper/README.md) |
 | **Llm** | `Llm.jar` | `llm` | Local Transformer (`LlmCore`), continual learning & biological memory, multi-provider remote APIs (OpenAI-compatible & Anthropic), sessions, RAG & tasks / ローカル Transformer 学習・継続学習・二層記憶、マルチプロバイダ外部 LLM、セッション、RAG | [Llm](Llm/README.md) |
 | **OnlineArt** | `OnlineArt.jar` | `onlineArt` | Online Art serial link relay/register exchange / オンラインアート通信リンク | [OnlineArt](OnlineArt/README.md) |
 | **Printer** | `Printer.jar` | `printer` | Page, text, and image printing via JavaFX Print API / ページ・テキスト・画像の印刷 | [Printer](Printer/README.md) |
@@ -59,8 +59,8 @@ Library modules produce plain (unshaded) JARs. They are **not** placed in `web/p
    * 外部ライブラリの扱い（`WebViewer` は `web/plugins/*.jar` のみを読み込み、`web/plugins/lib/` は自動走査しません）:
    * **Db**: Place JDBC driver JARs anywhere inside `web/` (for example `web/plugins/lib/postgresql.jar`) and pass the relative path (such as `'plugins/lib/postgresql.jar'`) to `db.connect(...)` or `db.connectWithLibraries(...)`.
    * **Db**: JDBC ドライバー JAR を `web/` 配下（例: `web/plugins/lib/postgresql.jar`）に配置し、JavaScript から `'plugins/lib/postgresql.jar'` のように指定して読み込みます。
-   * **Jasper**: Custom font extension JARs and `jasperreports-pdf` (required for `jasper.pdf(path)`) must be placed on the host's JVM classpath (`-cp`) or added to `Jasper/pom.xml` and shaded into `Jasper.jar`.
-   * **Jasper**: カスタムフォント JAR や `jasper.pdf(path)` 用の `jasperreports-pdf` は、ホスト起動時の JVM クラスパス（`-cp`）に追加するか `Jasper/pom.xml` で `Jasper.jar` に shade してください。
+   * **Jasper**: Custom font extension JARs and `jasperreports-pdf` (required for `jasper.pdf(path)`) must be declared in `Jasper/pom.xml` and shaded into `Jasper.jar` (host JVM `-cp` classes cannot link against child-loaded JasperReports classes).
+   * **Jasper**: カスタムフォント JAR や `jasper.pdf(path)` 用の `jasperreports-pdf` は、`Jasper/pom.xml` に追加して `Jasper.jar` に shade してください（親クラスローダーはプラグイン内の JasperReports クラスを参照できません）。
    * **Gson / JavaFX**: Host `WebViewer` supplies `Gson` (`<scope>provided</scope>`) at runtime; `WebCam` additionally requires the `javafx.swing` JDK module.
    * **Gson / JavaFX**: `Gson` はホストの `WebViewer` が実行時に提供します（`<scope>provided</scope>`）。`WebCam` を使用する場合は `javafx.swing` モジュールも必要です。
 4. Restart the `WebViewer` (DecoTofu). When the page finishes loading, `setup()` is invoked automatically and plug-ins can be called via `window.<objectName>`. (Note: host calls Java `plugin.close()` on window close; a JavaScript `close()` function is not auto-called.)

@@ -90,6 +90,31 @@ public class JasperTest {
     }
 
     @Test
+    public void compilerClasspathAndMissingPdfExtensionAreReportedCleanly() throws Exception {
+        String cp = Jasper.buildCompilerClasspath();
+        assertFalse(cp.isBlank(), "Compiler classpath must include plugin code source");
+
+        jasper_.pdf("out.pdf");
+        assertTrue(recorder_.messages_.contains("No report"));
+
+        String jrxml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                + "<jasperReport name=\"pdfcheck\" pageWidth=\"300\" pageHeight=\"200\" "
+                + "columnWidth=\"260\" leftMargin=\"20\" rightMargin=\"20\" topMargin=\"20\" bottomMargin=\"20\">\n"
+                + "  <field name=\"item\" class=\"java.lang.String\"/>\n"
+                + "  <detail><band height=\"20\"><element kind=\"textField\" x=\"0\" y=\"0\" width=\"240\" height=\"20\">"
+                + "<expression><![CDATA[$F{item}]]></expression></element></band></detail>\n"
+                + "</jasperReport>\n";
+        Files.writeString(tempDir.resolve("pdfcheck.jrxml"), jrxml);
+        jasper_.jrxml("pdfcheck.jrxml");
+        jasper_.setCsvDataWithHeader("item\nRow1\n", true);
+
+        JRException ex = assertThrows(JRException.class, () -> jasper_.pdf("out.pdf"));
+        assertTrue(ex.getMessage().contains("jasperreports-pdf"), ex.getMessage());
+        assertNotNull(jasper_.lastError());
+        assertTrue(jasper_.lastError().contains("jasperreports-pdf"), jasper_.lastError());
+    }
+
+    @Test
     public void nonReportSerializedObjectThrowsJRException() throws IOException {
         Path badJasper = tempDir.resolve("not-a-report.jasper");
         try (ObjectOutputStream out = new ObjectOutputStream(Files.newOutputStream(badJasper))) {

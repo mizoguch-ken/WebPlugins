@@ -163,6 +163,29 @@ public class LicenseDialog {
         });
     }
 
+    /**
+     * closes all currently open license dialogs owned by the specified host plugin
+     *
+     * @param host host {@link WebViewerPlugin}, ignored when {@code null}
+     */
+    public static void closeOpenDialogs(WebViewerPlugin host) {
+        if (host == null) {
+            return;
+        }
+        runOnFx(() -> {
+            List<Map.Entry<Object, DialogEntry>> matches = new ArrayList<>();
+            for (Map.Entry<Object, DialogEntry> entry : OPEN_DIALOGS.entrySet()) {
+                if (entry.getValue().host == host) {
+                    matches.add(entry);
+                }
+            }
+            for (Map.Entry<Object, DialogEntry> entry : matches) {
+                OPEN_DIALOGS.remove(entry.getKey());
+                entry.getValue().stage.close();
+            }
+        });
+    }
+
     private Object dialogKey() {
         if (getClass() == LicenseDialog.class) {
             return "text:" + licenses_.length() + ":" + licenses_.hashCode() + ":" + licenses_;

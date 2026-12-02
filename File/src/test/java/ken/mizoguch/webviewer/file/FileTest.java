@@ -359,4 +359,42 @@ class FileTest {
             messages.add(msg);
         }
     }
+
+    @Test
+    void approvedExternalSubdirRelativePathsRmAndReloadCleanupWork() throws IOException {
+        Path externalDir = Files.createTempDirectory(tempDir.getParent(), "ext-approved-");
+        try {
+            Path subDir = Files.createDirectory(externalDir.resolve("sub"));
+            Path nested = Files.writeString(subDir.resolve("nested.txt"), "hello-ext\n");
+            Files.writeString(subDir.resolve("remove-me.txt"), "bye");
+
+            plugin.approveDirectory(externalDir);
+            assertEquals(subDir.toAbsolutePath().normalize().toString(),
+                    plugin.cd(subDir.toAbsolutePath().normalize().toString()));
+            assertTrue(plugin.exists("nested.txt"));
+            assertEquals("hello-ext", plugin.readAsText("nested.txt", null));
+
+            assertTrue(plugin.rm("remove-me.txt"));
+            assertEquals(subDir.toAbsolutePath().normalize().toString(), plugin.pwd(),
+                    "rm inside approved subdir must preserve current approved dir");
+
+            assertEquals(externalDir.toAbsolutePath().normalize().toString(), plugin.cd(".."));
+            assertEquals(subDir.toAbsolutePath().normalize().toString(), plugin.cd("sub"));
+
+            assertTrue(plugin.reader(nested.toString(), null));
+            plugin.state(Worker.State.SUCCEEDED);
+            plugin.state(Worker.State.RUNNING);
+            assertNull(plugin.readerReadLine(), "reload must close active reader");
+            assertFalse(plugin.exists(nested.toString()), "reload must revoke external approvals");
+        } finally {
+            try (var walk = Files.walk(externalDir)) {
+                walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                    try {
+                        Files.deleteIfExists(p);
+                    } catch (IOException ignored) {
+                    }
+                });
+            }
+        }
+    }
 }

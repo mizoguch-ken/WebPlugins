@@ -74,6 +74,7 @@ public abstract class PluginSupport implements WebViewerPlugin {
      */
     @Override
     public void close() {
+        LicenseDialog.closeOpenDialogs(this);
         host_.close();
     }
 

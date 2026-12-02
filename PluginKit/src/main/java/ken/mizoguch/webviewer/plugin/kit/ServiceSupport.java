@@ -75,6 +75,7 @@ public abstract class ServiceSupport<V> extends Service<V> implements WebViewerP
      */
     @Override
     public void close() {
+        LicenseDialog.closeOpenDialogs(this);
         host_.close();
     }
 

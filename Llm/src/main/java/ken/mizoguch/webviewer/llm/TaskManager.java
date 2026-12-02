@@ -339,7 +339,8 @@ final class TaskManager {
         localExecutor_.shutdownNow();
         remoteExecutor_.shutdownNow();
         try {
-            localExecutor_.awaitTermination(200L, TimeUnit.MILLISECONDS);
+            localExecutor_.awaitTermination(500L, TimeUnit.MILLISECONDS);
+            remoteExecutor_.awaitTermination(500L, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
         }

@@ -9,6 +9,8 @@ import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
+import java.util.concurrent.TimeUnit;
+import javafx.application.Platform;
 import javafx.concurrent.Service;
 import javafx.concurrent.Task;
 import javax.swing.event.EventListenerList;
@@ -28,6 +30,7 @@ public final class LinkBoxServer extends Service<Void> {
     private volatile Channel serverChannel_;
 
     private volatile int serverPort_;
+    private volatile boolean running_;
 
     /**
      *
@@ -84,11 +87,16 @@ public final class LinkBoxServer extends Service<Void> {
         return true;
     }
 
+    boolean isServerRunning() {
+        return running_ || (Platform.isFxApplicationThread() && isRunning());
+    }
+
     @Override
     protected Task<Void> createTask() {
         return new Task<Void>() {
             @Override
             protected Void call() {
+                running_ = true;
                 for (LinkBoxServerListener listener : eventListenerList_.getListeners(LinkBoxServerListener.class)) {
                     listener.startLinkBoxServer();
                 }
@@ -122,6 +130,7 @@ public final class LinkBoxServer extends Service<Void> {
                 } catch (Exception ex) {
                     exceptionCaught(ex);
                 } finally {
+                    running_ = false;
                     shutdownGroups();
                     for (LinkBoxServerListener listener : eventListenerList_.getListeners(LinkBoxServerListener.class)) {
                         listener.stopLinkBoxServer();
@@ -138,10 +147,21 @@ public final class LinkBoxServer extends Service<Void> {
     public void stop() {
         Channel channel = serverChannel_;
         if (channel != null) {
-            channel.close();
+            channel.close().awaitUninterruptibly(2, TimeUnit.SECONDS);
         }
-        if (isRunning()) {
-            cancel();
+        if (Platform.isFxApplicationThread()) {
+            if (isRunning()) {
+                cancel();
+            }
+        } else {
+            try {
+                Platform.runLater(() -> {
+                    if (isRunning()) {
+                        cancel();
+                    }
+                });
+            } catch (IllegalStateException ignored) {
+            }
         }
         shutdownGroups();
     }
@@ -157,10 +177,10 @@ public final class LinkBoxServer extends Service<Void> {
         workerGroup_ = null;
         bossGroup_ = null;
         if (workerGroup != null) {
-            workerGroup.shutdownGracefully();
+            workerGroup.shutdownGracefully().awaitUninterruptibly(2, TimeUnit.SECONDS);
         }
         if (bossGroup != null) {
-            bossGroup.shutdownGracefully();
+            bossGroup.shutdownGracefully().awaitUninterruptibly(2, TimeUnit.SECONDS);
         }
     }
 

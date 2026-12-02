@@ -186,5 +186,6 @@ public class CapAiServerTest {
         } finally {
             server.close();
         }
+        assertNull(server.stage());
     }
 }

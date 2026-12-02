@@ -4,6 +4,8 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import javafx.application.Platform;
 import javafx.concurrent.Worker;
 import javafx.scene.Scene;
@@ -90,7 +92,7 @@ final class DevTools {
      * which is already open is only brought in front of the other ones
      */
     void open() {
-        runOnFx(() -> {
+        runLaterFx(() -> {
             Stage opened = stage_;
 
             if (opened != null) {
@@ -209,7 +211,18 @@ final class DevTools {
      * the page are kept while the panel is closed and read again when the panel is opened again
      */
     void close() {
-        runOnFx(() -> {
+        close(null);
+    }
+
+    void close(Runnable afterClose) {
+        if (stage_ == null) {
+            bridge_.setPanel(null);
+            if (afterClose != null) {
+                afterClose.run();
+            }
+            return;
+        }
+        Runnable finish = () -> {
             bridge_.setPanel(null);
 
             Stage window = stage_;
@@ -219,17 +232,44 @@ final class DevTools {
             if (window != null) {
                 window.close();
             }
-        });
+            if (afterClose != null) {
+                afterClose.run();
+            }
+        };
+        if (Platform.isFxApplicationThread()) {
+            finish.run();
+            return;
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        try {
+            Platform.runLater(() -> {
+                try {
+                    finish.run();
+                } finally {
+                    latch.countDown();
+                }
+            });
+            latch.await(2, TimeUnit.SECONDS);
+        } catch (IllegalStateException ex) {
+            finish.run();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            finish.run();
+        }
+    }
+
+    private static void runLaterFx(Runnable task) {
+        try {
+            Platform.runLater(task);
+        } catch (IllegalStateException ignored) {
+        }
     }
 
     private static void runOnFx(Runnable task) {
         if (Platform.isFxApplicationThread()) {
             task.run();
         } else {
-            try {
-                Platform.runLater(task);
-            } catch (IllegalStateException ignored) {
-            }
+            runLaterFx(task);
         }
     }
 }

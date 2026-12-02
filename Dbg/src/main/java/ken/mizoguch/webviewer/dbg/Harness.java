@@ -80,7 +80,7 @@ public final class Harness extends Application {
             Object window = page.executeScript("window");
 
             if (window instanceof JSObject object) {
-                object.setMember(plugin_.functionName(), plugin_);
+                object.setMember(plugin_.functionName(), plugin_.jsApi());
             }
         } catch (RuntimeException ex) {
             plugin_.writeStackTrace(plugin_.functionName(), ex);

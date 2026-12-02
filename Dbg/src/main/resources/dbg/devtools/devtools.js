@@ -559,7 +559,7 @@
     function updateThemeButton() {
         var btn = el('themeToggle');
         if (btn) {
-            btn.textContent = tr((theme === 'light') ? 'theme.light' : 'theme.dark');
+            btn.textContent = tr((theme === 'light') ? 'theme.dark' : 'theme.light');
             btn.title = tr('btn.theme');
         }
     }
@@ -679,6 +679,12 @@
      * @param done function which reads the answer of the page
      */
     function ask(name, args, done) {
+        if ((typeof dbg === 'undefined') || !dbg || !dbg.cmd) {
+            if (done) {
+                done({ error: tr('err.pluginRefused') });
+            }
+            return;
+        }
         var head = read(dbg.cmd(name, JSON.stringify(args || {})));
 
         if (!head) {
@@ -2843,6 +2849,6 @@
 
     applyStaticI18n();
     setTheme(theme);
-    askAbout();
+    about();
     el('ask').focus();
 }());

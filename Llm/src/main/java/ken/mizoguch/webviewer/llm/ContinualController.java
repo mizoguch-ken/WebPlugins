@@ -69,15 +69,22 @@ final class ContinualController {
     }
 
     void close() {
+        boolean stopConsolidation;
         synchronized (stateLock_) {
             closed_ = true;
             enabled_ = false;
+            stopConsolidation = consolidationActive_;
         }
         service_.core().requestLearningPreemption();
-        if (consolidationActive_) {
+        if (stopConsolidation) {
             service_.core().stop();
         }
         scheduler_.shutdownNow();
+        try {
+            scheduler_.awaitTermination(1000L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     void preemptForUser() {

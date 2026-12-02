@@ -401,6 +401,11 @@ class PrinterTest {
                 "onThemeChanged", "jsApi")) {
             assertFalse(exposed.contains(hidden), "Hidden method exposed: " + hidden);
         }
+
+        plugin.close();
+        assertNull(plugin.stage());
+        assertTrue(plugin.isIdle());
+        plugin.close();
     }
 
     /**

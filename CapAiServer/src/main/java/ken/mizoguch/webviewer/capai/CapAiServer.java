@@ -133,7 +133,10 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
      */
     private void setNotify(ScriptNotifier notifier, String func) {
         notifier.setFunction(scriptFunction(func));
+        syncServerListener();
+    }
 
+    private void syncServerListener() {
         if ((serverStart_.function() == null) && (serverStop_.function() == null)
                 && (serverRequest_.function() == null) && (serverResponse_.function() == null)
                 && (serverError_.function() == null)) {
@@ -148,7 +151,7 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
      * @return
      */
     public Boolean isLinkBoxServerRunning() {
-        return linkBoxServer_.isRunning();
+        return linkBoxServer_.isServerRunning();
     }
 
     /**
@@ -166,7 +169,7 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
      * @return true if updated, false if invalid port, null if server is already running
      */
     public Boolean setListenPort(int port) {
-        if (!linkBoxServer_.isRunning()) {
+        if (!linkBoxServer_.isServerRunning()) {
             return linkBoxServer_.setListenPort(port);
         }
         return null;
@@ -177,7 +180,8 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
      * @return
      */
     public Boolean openLinkBoxServer() {
-        if (!linkBoxServer_.isRunning()) {
+        if (!linkBoxServer_.isServerRunning()) {
+            syncServerListener();
             if (linkBoxServer_.getState() == State.READY) {
                 linkBoxServer_.start();
             } else {
@@ -193,7 +197,7 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
      * @return
      */
     public Boolean closeLinkBoxServer() {
-        if (linkBoxServer_.isRunning()) {
+        if (linkBoxServer_.isServerRunning()) {
             linkBoxServer_.stop();
             return true;
         }
@@ -302,9 +306,7 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
 
     @Override
     public void close() {
-        if (linkBoxServer_.isRunning()) {
-            linkBoxServer_.stop();
-        }
+        linkBoxServer_.stop();
         linkBoxServer_.removeLinkBoxServerListener(this);
 
         serverStart_.clear();
@@ -312,6 +314,7 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
         serverRequest_.clear();
         serverResponse_.clear();
         serverError_.clear();
+        super.close();
     }
 
     /**

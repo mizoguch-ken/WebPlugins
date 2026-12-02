@@ -126,9 +126,19 @@ public class LicenseDialogTest {
             public String theme() {
                 return PluginTheme.THEME_LIGHT;
             }
+
+            @Override
+            public String themeStylesheetUrl() {
+                return "file:///host-light.css";
+            }
         };
         assertEquals(PluginTheme.THEME_LIGHT, PluginTheme.resolve(lightHost));
+        assertEquals("file:///host-light.css",
+                PluginTheme.resolveHostStylesheetUrl(lightHost, PluginTheme.THEME_LIGHT));
+        assertNull(PluginTheme.resolveHostStylesheetUrl(lightHost, PluginTheme.THEME_DARK));
         assertNotNull(PluginTheme.stylesheetUrl(PluginTheme.THEME_LIGHT));
         assertNotNull(PluginTheme.stylesheetUrl(PluginTheme.THEME_DARK));
+        assertDoesNotThrow(() -> LicenseDialog.closeOpenDialogs(null));
+        assertDoesNotThrow(() -> LicenseDialog.closeOpenDialogs(lightHost));
     }
 }

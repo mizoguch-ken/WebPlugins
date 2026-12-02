@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.Driver;
+import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
@@ -26,6 +27,7 @@ import java.sql.Statement;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,8 +47,9 @@ public class Db extends PluginSupport {
     private static final String FUNCTION_NAME = "db";
     private static final PluginI18n.Bundle I18N = PluginI18n.bundle(Db.class);
 
-    private Connection conn_;
-    private URLClassLoader loader_;
+    private final Object connLock_ = new Object();
+    private volatile Connection conn_;
+    private volatile URLClassLoader loader_;
     private int queryTimeout_;
     private int maxRows_;
     private volatile String lastError_;
@@ -210,39 +213,47 @@ public class Db extends PluginSupport {
 
     private Boolean connectWithUrls(URL[] urls, String url, String user, String pass)
             throws SQLException {
-        // the connection and the class loader of the previous library are
-        // closed before the new connection : the loader is kept while the
-        // connection uses the driver it loaded
-        closeConnection();
-        loader_ = URLClassLoader.newInstance(urls, getClass().getClassLoader());
-        try {
-            ServiceLoader<Driver> srvcLoader = ServiceLoader.load(Driver.class, loader_);
-            for (Driver driver : srvcLoader) {
-                Properties prop = new Properties();
-                if (user != null) {
-                    prop.setProperty("user", user);
+        synchronized (connLock_) {
+            // the connection and the class loader of the previous library are
+            // closed before the new connection : the loader is kept while the
+            // connection uses the driver it loaded
+            closeConnection();
+            URLClassLoader loader = URLClassLoader.newInstance(urls, getClass().getClassLoader());
+            loader_ = loader;
+            ClassLoader previousTccl = Thread.currentThread().getContextClassLoader();
+            try {
+                Thread.currentThread().setContextClassLoader(loader);
+                ServiceLoader<Driver> srvcLoader = ServiceLoader.load(Driver.class, loader);
+                for (Driver driver : srvcLoader) {
+                    Properties prop = new Properties();
+                    if (user != null) {
+                        prop.setProperty("user", user);
+                    }
+                    if (pass != null) {
+                        prop.setProperty("password", pass);
+                    }
+                    Connection conn = driver.connect(url, prop);
+                    if (conn != null) {
+                        conn_ = conn;
+                        lastError_ = null;
+                        return true;
+                    }
                 }
-                if (pass != null) {
-                    prop.setProperty("password", pass);
-                }
-                conn_ = driver.connect(url, prop);
-                if (conn_ != null) {
-                    lastError_ = null;
-                    return true;
-                }
+            } catch (ServiceConfigurationError ex) {
+                // the library is not usable as a set of drivers
+                logException(ex);
+                closeConnection();
+                return null;
+            } catch (SQLException | RuntimeException ex) {
+                closeConnection();
+                throw ex;
+            } finally {
+                Thread.currentThread().setContextClassLoader(previousTccl);
             }
-        } catch (ServiceConfigurationError ex) {
-            // the library is not usable as a set of drivers
-            logException(ex);
+            // no driver of the library answers the url of the database
             closeConnection();
-            return null;
-        } catch (SQLException | RuntimeException ex) {
-            closeConnection();
-            throw ex;
+            return false;
         }
-        // no driver of the library answers the url of the database
-        closeConnection();
-        return false;
     }
 
     /**
@@ -397,21 +408,36 @@ public class Db extends PluginSupport {
      * driver are loaded by it
      */
     private void closeConnection() {
-        if (conn_ != null) {
-            try {
-                conn_.close();
-            } catch (SQLException ex) {
-                logException(ex);
-            }
+        synchronized (connLock_) {
+            Connection conn = conn_;
             conn_ = null;
-        }
-        if (loader_ != null) {
-            try {
-                loader_.close();
-            } catch (IOException ex) {
-                logException(ex);
+            if (conn != null) {
+                try {
+                    conn.close();
+                } catch (SQLException ex) {
+                    logException(ex);
+                }
             }
+            URLClassLoader loader = loader_;
             loader_ = null;
+            if (loader != null) {
+                Enumeration<Driver> drivers = DriverManager.getDrivers();
+                while (drivers.hasMoreElements()) {
+                    Driver driver = drivers.nextElement();
+                    if (driver.getClass().getClassLoader() == loader) {
+                        try {
+                            DriverManager.deregisterDriver(driver);
+                        } catch (SQLException | SecurityException ex) {
+                            logException(ex);
+                        }
+                    }
+                }
+                try {
+                    loader.close();
+                } catch (IOException ex) {
+                    logException(ex);
+                }
+            }
         }
     }
 
@@ -771,6 +797,7 @@ public class Db extends PluginSupport {
     @Override
     public void close() {
         closeConnection();
+        super.close();
     }
 
     /**

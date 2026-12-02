@@ -16,6 +16,7 @@
     <properties>
         <mainClass>ken.mizoguch.webviewer.jasper.Jasper</mainClass>
         <shade.skip>false</shade.skip>
+        <jar.multiRelease>true</jar.multiRelease>
     </properties>
 
     <dependencies>

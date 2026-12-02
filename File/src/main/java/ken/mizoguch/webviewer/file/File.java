@@ -331,7 +331,7 @@ public class File extends PluginSupport {
             while ((directory_ != null) && !Files.exists(directory_)) {
                 directory_ = directory_.getParent();
             }
-            if ((directory_ == null) || ((root != null) && !directory_.toAbsolutePath().normalize().startsWith(root))) {
+            if ((directory_ == null) || !isCurrentDirectoryPermitted(directory_, root)) {
                 directory_ = webPath_;
             }
             return true;
@@ -1014,9 +1014,13 @@ public class File extends PluginSupport {
                 Path currentDir = directory_.toAbsolutePath().normalize();
                 for (Path dir : approvedDirs_) {
                     if (currentDir.startsWith(dir)) {
-                        Path checked = SandboxPath.resolve(dir, currentDir, trimmed);
-                        if (checked != null) {
-                            return checked;
+                        Path target = currentDir.resolve(candidate).normalize();
+                        if (target.startsWith(dir)) {
+                            String rel = dir.equals(target) ? "." : dir.relativize(target).toString();
+                            Path checked = SandboxPath.resolve(dir, dir, rel);
+                            if (checked != null) {
+                                return checked;
+                            }
                         }
                     }
                 }
@@ -1025,6 +1029,19 @@ public class File extends PluginSupport {
         } catch (InvalidPathException ex) {
             return null;
         }
+    }
+
+    private boolean isCurrentDirectoryPermitted(Path dir, Path root) {
+        Path normalized = dir.toAbsolutePath().normalize();
+        if ((root != null) && normalized.startsWith(root)) {
+            return true;
+        }
+        for (Path approvedDir : approvedDirs_) {
+            if (normalized.startsWith(approvedDir)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void clearApprovalsAndResetOutsideDir() {
@@ -1075,6 +1092,8 @@ public class File extends PluginSupport {
                 pageWasReady_ = true;
             } else if (pageWasReady_
                     && ((state == Worker.State.SCHEDULED) || (state == Worker.State.RUNNING))) {
+                closeReader();
+                closeWriter();
                 clearApprovalsAndResetOutsideDir();
                 pageWasReady_ = false;
             }
@@ -1086,6 +1105,7 @@ public class File extends PluginSupport {
         closeReader();
         closeWriter();
         clearApprovalsAndResetOutsideDir();
+        super.close();
     }
 
     /**

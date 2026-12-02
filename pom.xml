@@ -28,16 +28,22 @@
         <!-- the shaded jar is the deliverable of a plug-in only : the api and the kit are plain
         libraries and are not shaded -->
         <shade.skip>true</shade.skip>
+        <jar.multiRelease>false</jar.multiRelease>
 
         <gson.version>2.14.0</gson.version>
         <slf4j.version>2.0.19</slf4j.version>
         <junit.version>5.14.4</junit.version>
+        <commons-io.version>2.21.0</commons-io.version>
+        <commons-logging.version>1.4.0</commons-logging.version>
         <commons-net.version>3.13.0</commons-net.version>
         <nrjavaserial.version>5.2.1</nrjavaserial.version>
         <netty.version>4.2.18.Final</netty.version>
         <jasperreports.version>7.0.8</jasperreports.version>
+        <javacpp.version>1.5.14</javacpp.version>
         <javacv.version>1.5.14</javacv.version>
+        <openblas.version>0.3.34-1.5.14</openblas.version>
         <opencv.version>4.14.0-1.5.14</opencv.version>
+        <videoinput.version>0.200-1.5.9</videoinput.version>
         <ffmpeg.version>8.1.2-1.5.14</ffmpeg.version>
     </properties>
 
@@ -95,6 +101,16 @@
                 <version>${slf4j.version}</version>
             </dependency>
             <dependency>
+                <groupId>commons-io</groupId>
+                <artifactId>commons-io</artifactId>
+                <version>${commons-io.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>commons-logging</groupId>
+                <artifactId>commons-logging</artifactId>
+                <version>${commons-logging.version}</version>
+            </dependency>
+            <dependency>
                 <groupId>commons-net</groupId>
                 <artifactId>commons-net</artifactId>
                 <version>${commons-net.version}</version>
@@ -128,6 +144,31 @@
                 <groupId>net.sf.jasperreports</groupId>
                 <artifactId>jasperreports-json</artifactId>
                 <version>${jasperreports.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.bytedeco</groupId>
+                <artifactId>javacv</artifactId>
+                <version>${javacv.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.bytedeco</groupId>
+                <artifactId>javacpp</artifactId>
+                <version>${javacpp.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.bytedeco</groupId>
+                <artifactId>openblas</artifactId>
+                <version>${openblas.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.bytedeco</groupId>
+                <artifactId>opencv</artifactId>
+                <version>${opencv.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.bytedeco</groupId>
+                <artifactId>videoinput</artifactId>
+                <version>${videoinput.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.bytedeco</groupId>
@@ -217,7 +258,6 @@
                             <filter>
                                 <artifact>*:*</artifact>
                                 <excludes>
-                                    <exclude>org/datanucleus/**</exclude>
                                     <exclude>META-INF/*.SF</exclude>
                                     <exclude>META-INF/*.DSA</exclude>
                                     <exclude>META-INF/*.RSA</exclude>
@@ -225,7 +265,7 @@
                                     loads the plug-in jars with itself as the parent loader :
                                     a plug-in which shades its own copy of the interface would
                                     not implement the interface of the loader which reads it -->
-                                    <exclude>ken/mizoguch/webviewer/plugin/WebViewerPlugin.class</exclude>
+                                    <exclude>ken/mizoguch/webviewer/plugin/*.class</exclude>
                                     <!-- the WebViewer reads the jar of a plug-in in its class path,
                                     not in its module path : the descriptor of the shaded jar would
                                     only carry the requires of the module which was shaded last -->
@@ -236,31 +276,12 @@
                                     libraries are not read : the pom of a library and the
                                     configuration of its native image are of no use to the WebViewer,
                                     which runs the plug-in on the virtual machine of its JDK -->
+                                    <exclude>META-INF/LICENSE</exclude>
+                                    <exclude>META-INF/LICENSE.txt</exclude>
+                                    <exclude>META-INF/DEPENDENCIES</exclude>
                                     <exclude>META-INF/MANIFEST.MF</exclude>
                                     <exclude>META-INF/maven/**</exclude>
                                     <exclude>META-INF/native-image/**</exclude>
-                                </excludes>
-                            </filter>
-                            <!-- the properties of its version are written in every library of netty
-                            under the same name : the plug-in reads the version of the library which
-                            holds the class of the version, so the copies of the other libraries of
-                            netty are not shaded in the jar of the plug-in -->
-                            <filter>
-                                <artifact>io.netty:netty-buffer</artifact>
-                                <excludes>
-                                    <exclude>META-INF/io.netty.versions.properties</exclude>
-                                </excludes>
-                            </filter>
-                            <filter>
-                                <artifact>io.netty:netty-resolver</artifact>
-                                <excludes>
-                                    <exclude>META-INF/io.netty.versions.properties</exclude>
-                                </excludes>
-                            </filter>
-                            <filter>
-                                <artifact>io.netty:netty-transport</artifact>
-                                <excludes>
-                                    <exclude>META-INF/io.netty.versions.properties</exclude>
                                 </excludes>
                             </filter>
                         </filters>
@@ -275,11 +296,17 @@
                             <configuration>
                                 <transformers>
                                     <transformer
-                                        implementation="org.apache.maven.plugins.shade.resource.AppendingTransformer">
-                                        <resource>reference.conf</resource>
-                                    </transformer>
+                                        implementation="org.apache.maven.plugins.shade.resource.ApacheNoticeResourceTransformer" />
                                     <transformer
                                         implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer" />
+                                    <transformer
+                                        implementation="org.apache.maven.plugins.shade.resource.AppendingTransformer">
+                                        <resource>jasperreports_extension.properties</resource>
+                                    </transformer>
+                                    <transformer
+                                        implementation="org.apache.maven.plugins.shade.resource.AppendingTransformer">
+                                        <resource>META-INF/io.netty.versions.properties</resource>
+                                    </transformer>
                                     <transformer
                                         implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
                                         <manifestEntries>
@@ -289,6 +316,7 @@
                                             <Implementation-Vendor-Id>${project.groupId}</Implementation-Vendor-Id>
                                             <Built-By>${project.organization.name}</Built-By>
                                             <Main-Class>${mainClass}</Main-Class>
+                                            <Multi-Release>${jar.multiRelease}</Multi-Release>
                                         </manifestEntries>
                                     </transformer>
                                 </transformers>

@@ -10,9 +10,13 @@ import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
+import java.net.URISyntaxException;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.CodeSource;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -20,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 import javafx.concurrent.Worker;
 import javax.imageio.ImageIO;
 import javax.print.PrintService;
@@ -30,6 +35,7 @@ import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import ken.mizoguch.webviewer.plugin.kit.PluginSupport;
 import ken.mizoguch.webviewer.plugin.kit.SandboxPath;
+import net.sf.jasperreports.engine.DefaultJasperReportsContext;
 import net.sf.jasperreports.engine.JRDataSource;
 import net.sf.jasperreports.engine.JRException;
 import net.sf.jasperreports.engine.JasperCompileManager;
@@ -38,7 +44,9 @@ import net.sf.jasperreports.engine.JasperFillManager;
 import net.sf.jasperreports.engine.JasperPrint;
 import net.sf.jasperreports.engine.JasperPrintManager;
 import net.sf.jasperreports.engine.JasperReport;
+import net.sf.jasperreports.engine.SimpleJasperReportsContext;
 import net.sf.jasperreports.engine.data.JRCsvDataSource;
+import net.sf.jasperreports.engine.design.JRCompiler;
 import net.sf.jasperreports.engine.design.JasperDesign;
 import net.sf.jasperreports.engine.export.JRCsvExporter;
 import net.sf.jasperreports.engine.export.JRPrintServiceExporter;
@@ -133,7 +141,7 @@ public class Jasper extends PluginSupport {
         if (file == null) {
             return;
         }
-        Object loaded = JRLoader.loadObject(file.toFile());
+        Object loaded = withPluginClassLoader(() -> JRLoader.loadObject(file.toFile()));
         if (!(loaded instanceof JasperReport)) {
             throw new JRException(I18N.get(this, "jasper.report.invalid", file.getFileName()));
         }
@@ -151,8 +159,10 @@ public class Jasper extends PluginSupport {
         if (file == null) {
             return;
         }
-        JasperDesign design = JRXmlLoader.load(file.toFile());
-        report_ = JasperCompileManager.compileReport(design);
+        report_ = withPluginClassLoader(() -> {
+            JasperDesign design = JRXmlLoader.load(file.toFile());
+            return JasperCompileManager.getInstance(buildCompilerContext()).compile(design);
+        });
     }
 
     /**
@@ -172,7 +182,11 @@ public class Jasper extends PluginSupport {
         if (dst == null) {
             return false;
         }
-        JasperCompileManager.compileReportToFile(src.toString(), dst.toString());
+        withPluginClassLoader(() -> {
+            JasperCompileManager.getInstance(buildCompilerContext())
+                    .compileToFile(src.toString(), dst.toString());
+            return null;
+        });
         return true;
     }
 
@@ -211,30 +225,32 @@ public class Jasper extends PluginSupport {
             logError(I18N.get(this, "jasper.zoom.incorrect", zoom));
             return null;
         }
-        JasperPrint jasperPrint = fillReport();
-        if (jasperPrint == null) {
-            return null;
-        }
-        int pages = jasperPrint.getPages().size();
-        if ((pageIndex < 0) || (pageIndex >= pages)) {
-            logError(I18N.get(this, "jasper.page.incorrect", pageIndex));
-            return null;
-        }
-        java.awt.Image rendered = JasperPrintManager.printPageToImage(jasperPrint, pageIndex, (float) zoom);
-        if (rendered == null) {
-            return null;
-        }
-        BufferedImage buffered = toBufferedImage(rendered);
-        if (buffered == null) {
-            return null;
-        }
-        try (ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-            ImageIO.write(buffered, "png", baos);
-            return Base64.getEncoder().encodeToString(baos.toByteArray());
-        } catch (IOException ex) {
-            logException(ex);
-            return null;
-        }
+        return withPluginClassLoader(() -> {
+            JasperPrint jasperPrint = fillReport();
+            if (jasperPrint == null) {
+                return null;
+            }
+            int pages = jasperPrint.getPages().size();
+            if ((pageIndex < 0) || (pageIndex >= pages)) {
+                logError(I18N.get(this, "jasper.page.incorrect", pageIndex));
+                return null;
+            }
+            java.awt.Image rendered = JasperPrintManager.printPageToImage(jasperPrint, pageIndex, (float) zoom);
+            if (rendered == null) {
+                return null;
+            }
+            BufferedImage buffered = toBufferedImage(rendered);
+            if (buffered == null) {
+                return null;
+            }
+            try (ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                ImageIO.write(buffered, "png", baos);
+                return Base64.getEncoder().encodeToString(baos.toByteArray());
+            } catch (IOException ex) {
+                logException(ex);
+                return null;
+            }
+        });
     }
 
     /**
@@ -522,21 +538,23 @@ public class Jasper extends PluginSupport {
             logError(I18N.get(this, "jasper.printer.incorrect"));
             return;
         }
-        JasperPrint jasperPrint = fillReport();
+        withPluginClassLoader(() -> {
+            JasperPrint jasperPrint = fillReport();
+            if (jasperPrint == null) {
+                return null;
+            }
+            HashPrintServiceAttributeSet printServiceAttributeSet = new HashPrintServiceAttributeSet();
+            printServiceAttributeSet.add(new PrinterName(printerName, Locale.getDefault()));
 
-        if (jasperPrint == null) {
-            return;
-        }
-        HashPrintServiceAttributeSet printServiceAttributeSet = new HashPrintServiceAttributeSet();
-        printServiceAttributeSet.add(new PrinterName(printerName, Locale.getDefault()));
+            SimplePrintServiceExporterConfiguration configuration = new SimplePrintServiceExporterConfiguration();
+            configuration.setPrintServiceAttributeSet(printServiceAttributeSet);
 
-        SimplePrintServiceExporterConfiguration configuration = new SimplePrintServiceExporterConfiguration();
-        configuration.setPrintServiceAttributeSet(printServiceAttributeSet);
-
-        JRPrintServiceExporter exporter = new JRPrintServiceExporter();
-        exporter.setExporterInput(new SimpleExporterInput(jasperPrint));
-        exporter.setConfiguration(configuration);
-        exporter.exportReport();
+            JRPrintServiceExporter exporter = new JRPrintServiceExporter();
+            exporter.setExporterInput(new SimpleExporterInput(jasperPrint));
+            exporter.setConfiguration(configuration);
+            exporter.exportReport();
+            return null;
+        });
     }
 
     private static boolean hasPrintService(String printerName) {
@@ -562,12 +580,18 @@ public class Jasper extends PluginSupport {
         if (file == null) {
             return;
         }
-        JasperPrint jasperPrint = fillReport();
-
-        if (jasperPrint == null) {
-            return;
-        }
-        JasperExportManager.exportReportToPdfFile(jasperPrint, file.toString());
+        withPluginClassLoader(() -> {
+            JasperPrint jasperPrint = fillReport();
+            if (jasperPrint != null) {
+                if (!isPdfExporterAvailable()) {
+                    String msg = I18N.get(this, "jasper.pdf.missingExtension");
+                    logError(msg);
+                    throw new JRException(msg);
+                }
+                JasperExportManager.exportReportToPdfFile(jasperPrint, file.toString());
+            }
+            return null;
+        });
     }
 
     /**
@@ -580,12 +604,13 @@ public class Jasper extends PluginSupport {
         if (file == null) {
             return;
         }
-        JasperPrint jasperPrint = fillReport();
-
-        if (jasperPrint == null) {
-            return;
-        }
-        JasperExportManager.exportReportToHtmlFile(jasperPrint, file.toString());
+        withPluginClassLoader(() -> {
+            JasperPrint jasperPrint = fillReport();
+            if (jasperPrint != null) {
+                JasperExportManager.exportReportToHtmlFile(jasperPrint, file.toString());
+            }
+            return null;
+        });
     }
 
     /**
@@ -598,12 +623,13 @@ public class Jasper extends PluginSupport {
         if (file == null) {
             return;
         }
-        JasperPrint jasperPrint = fillReport();
-
-        if (jasperPrint == null) {
-            return;
-        }
-        JasperExportManager.exportReportToXmlFile(jasperPrint, file.toString(), true);
+        withPluginClassLoader(() -> {
+            JasperPrint jasperPrint = fillReport();
+            if (jasperPrint != null) {
+                JasperExportManager.exportReportToXmlFile(jasperPrint, file.toString(), true);
+            }
+            return null;
+        });
     }
 
     /**
@@ -617,14 +643,17 @@ public class Jasper extends PluginSupport {
         if (file == null) {
             return;
         }
-        JasperPrint jasperPrint = fillReport();
-        if (jasperPrint == null) {
-            return;
-        }
-        JRXlsxExporter exporter = new JRXlsxExporter();
-        exporter.setExporterInput(new SimpleExporterInput(jasperPrint));
-        exporter.setExporterOutput(new SimpleOutputStreamExporterOutput(file.toString()));
-        exporter.exportReport();
+        withPluginClassLoader(() -> {
+            JasperPrint jasperPrint = fillReport();
+            if (jasperPrint == null) {
+                return null;
+            }
+            JRXlsxExporter exporter = new JRXlsxExporter();
+            exporter.setExporterInput(new SimpleExporterInput(jasperPrint));
+            exporter.setExporterOutput(new SimpleOutputStreamExporterOutput(file.toString()));
+            exporter.exportReport();
+            return null;
+        });
     }
 
     /**
@@ -638,14 +667,17 @@ public class Jasper extends PluginSupport {
         if (file == null) {
             return;
         }
-        JasperPrint jasperPrint = fillReport();
-        if (jasperPrint == null) {
-            return;
-        }
-        JRCsvExporter exporter = new JRCsvExporter();
-        exporter.setExporterInput(new SimpleExporterInput(jasperPrint));
-        exporter.setExporterOutput(new SimpleWriterExporterOutput(file.toString(), StandardCharsets.UTF_8.name()));
-        exporter.exportReport();
+        withPluginClassLoader(() -> {
+            JasperPrint jasperPrint = fillReport();
+            if (jasperPrint == null) {
+                return null;
+            }
+            JRCsvExporter exporter = new JRCsvExporter();
+            exporter.setExporterInput(new SimpleExporterInput(jasperPrint));
+            exporter.setExporterOutput(new SimpleWriterExporterOutput(file.toString(), StandardCharsets.UTF_8.name()));
+            exporter.exportReport();
+            return null;
+        });
     }
 
     /**
@@ -659,14 +691,17 @@ public class Jasper extends PluginSupport {
         if (file == null) {
             return;
         }
-        JasperPrint jasperPrint = fillReport();
-        if (jasperPrint == null) {
-            return;
-        }
-        JRDocxExporter exporter = new JRDocxExporter();
-        exporter.setExporterInput(new SimpleExporterInput(jasperPrint));
-        exporter.setExporterOutput(new SimpleOutputStreamExporterOutput(file.toString()));
-        exporter.exportReport();
+        withPluginClassLoader(() -> {
+            JasperPrint jasperPrint = fillReport();
+            if (jasperPrint == null) {
+                return null;
+            }
+            JRDocxExporter exporter = new JRDocxExporter();
+            exporter.setExporterInput(new SimpleExporterInput(jasperPrint));
+            exporter.setExporterOutput(new SimpleOutputStreamExporterOutput(file.toString()));
+            exporter.exportReport();
+            return null;
+        });
     }
 
     /**
@@ -680,18 +715,78 @@ public class Jasper extends PluginSupport {
         if (file == null) {
             return;
         }
-        JasperPrint jasperPrint = fillReport();
-        if (jasperPrint == null) {
-            return;
+        withPluginClassLoader(() -> {
+            JasperPrint jasperPrint = fillReport();
+            if (jasperPrint == null) {
+                return null;
+            }
+            JRTextExporter exporter = new JRTextExporter();
+            exporter.setExporterInput(new SimpleExporterInput(jasperPrint));
+            exporter.setExporterOutput(new SimpleWriterExporterOutput(file.toString(), StandardCharsets.UTF_8.name()));
+            SimpleTextReportConfiguration config = new SimpleTextReportConfiguration();
+            config.setCharWidth(10f);
+            config.setCharHeight(15f);
+            exporter.setConfiguration(config);
+            exporter.exportReport();
+            return null;
+        });
+    }
+
+    @FunctionalInterface
+    private interface JRSupplier<T> {
+        T get() throws JRException;
+    }
+
+    private static <T> T withPluginClassLoader(JRSupplier<T> action) throws JRException {
+        Thread currentThread = Thread.currentThread();
+        ClassLoader previous = currentThread.getContextClassLoader();
+        currentThread.setContextClassLoader(Jasper.class.getClassLoader());
+        try {
+            return action.get();
+        } finally {
+            currentThread.setContextClassLoader(previous);
         }
-        JRTextExporter exporter = new JRTextExporter();
-        exporter.setExporterInput(new SimpleExporterInput(jasperPrint));
-        exporter.setExporterOutput(new SimpleWriterExporterOutput(file.toString(), StandardCharsets.UTF_8.name()));
-        SimpleTextReportConfiguration config = new SimpleTextReportConfiguration();
-        config.setCharWidth(10f);
-        config.setCharHeight(15f);
-        exporter.setConfiguration(config);
-        exporter.exportReport();
+    }
+
+    private static SimpleJasperReportsContext buildCompilerContext() {
+        SimpleJasperReportsContext ctx = new SimpleJasperReportsContext(
+                DefaultJasperReportsContext.getInstance());
+        String cp = buildCompilerClasspath();
+        if (!cp.isEmpty()) {
+            ctx.setProperty(JRCompiler.COMPILER_CLASSPATH, cp);
+        }
+        return ctx;
+    }
+
+    static String buildCompilerClasspath() {
+        List<String> entries = new ArrayList<>();
+        try {
+            CodeSource source = Jasper.class.getProtectionDomain().getCodeSource();
+            URL location = (source != null) ? source.getLocation() : null;
+            if (location != null) {
+                entries.add(Path.of(location.toURI()).toAbsolutePath().normalize().toString());
+            }
+        } catch (URISyntaxException | SecurityException | IllegalArgumentException ex) {
+            // ignore unusable code source location
+        }
+        String appCp = System.getProperty("java.class.path");
+        if ((appCp != null) && !appCp.isBlank()) {
+            for (String part : appCp.split(Pattern.quote(File.pathSeparator))) {
+                if (!part.isBlank() && !entries.contains(part)) {
+                    entries.add(part);
+                }
+            }
+        }
+        return String.join(File.pathSeparator, entries);
+    }
+
+    private static boolean isPdfExporterAvailable() {
+        try {
+            Class.forName("net.sf.jasperreports.pdf.JRPdfExporter", false, Jasper.class.getClassLoader());
+            return true;
+        } catch (ClassNotFoundException | LinkageError ex) {
+            return false;
+        }
     }
 
     /**
@@ -705,12 +800,14 @@ public class Jasper extends PluginSupport {
             logError(I18N.get(this, "jasper.report.none"));
             return null;
         }
-        Map<String, Object> params = new HashMap<>(parameters_);
-        JRDataSource dataSource = buildDataSource();
-        if (dataSource == null) {
-            return JasperFillManager.fillReport(report_, params);
-        }
-        return JasperFillManager.fillReport(report_, params, dataSource);
+        return withPluginClassLoader(() -> {
+            Map<String, Object> params = new HashMap<>(parameters_);
+            JRDataSource dataSource = buildDataSource();
+            if (dataSource == null) {
+                return JasperFillManager.fillReport(report_, params);
+            }
+            return JasperFillManager.fillReport(report_, params, dataSource);
+        });
     }
 
     private void logError(String message) {
@@ -749,6 +846,7 @@ public class Jasper extends PluginSupport {
         report_ = null;
         clearParameters();
         clearData();
+        super.close();
     }
 
     /**

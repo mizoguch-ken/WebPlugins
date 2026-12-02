@@ -102,7 +102,9 @@ public final class ScriptNotifier {
      * @param function name of the function, null when the page does not want the notification
      */
     public void setFunction(String function) {
-        function_ = function;
+        synchronized (stateLock_) {
+            function_ = function;
+        }
         scheduleDrainIfReady();
     }
 
@@ -158,8 +160,10 @@ public final class ScriptNotifier {
      * forget the notifications of the page which are not read yet
      */
     public void clear() {
-        pendingNoArg_.set(false);
-        queue_.clear();
+        synchronized (stateLock_) {
+            pendingNoArg_.set(false);
+            queue_.clear();
+        }
     }
 
     /**
@@ -176,11 +180,8 @@ public final class ScriptNotifier {
      * by ScriptValue
      */
     public void send(String arguments) {
-        if (!enqueue(arguments)) {
+        if (!enqueueInternal(arguments, true, false)) {
             return;
-        }
-        if (arguments == null) {
-            pendingNoArg_.set(true);
         }
         scheduleDrainIfReady();
     }
@@ -258,26 +259,27 @@ public final class ScriptNotifier {
      * @return true when the page wants the notification
      */
     boolean keep(String arguments) {
-        if (function_ == null) {
-            return false;
-        }
-
-        enqueueArguments(arguments);
-        return true;
+        return enqueueInternal(arguments, false, true);
     }
 
-    private boolean enqueue(String arguments) {
-        if (function_ == null) {
-            return false;
+    private boolean enqueueInternal(String arguments, boolean markNoArg, boolean acceptedIfFull) {
+        boolean dropped = false;
+        synchronized (stateLock_) {
+            if (function_ == null) {
+                return false;
+            }
+            if (arguments != null) {
+                if (!queue_.offer(arguments)) {
+                    dropped = true;
+                }
+            } else if (markNoArg) {
+                pendingNoArg_.set(true);
+            }
         }
-        return enqueueArguments(arguments);
-    }
-
-    private boolean enqueueArguments(String arguments) {
-        if ((arguments != null) && !queue_.offer(arguments)) {
+        if (dropped) {
             String message = (droppedSupplier_ != null) ? droppedSupplier_.get() : dropped_;
             host_.write(host_.functionName(), message, true);
-            return false;
+            return acceptedIfFull;
         }
         return true;
     }

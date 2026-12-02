@@ -600,4 +600,47 @@ public class OnlineArtTest {
             assertFalse(exposed.contains(hidden), "Hidden method exposed: " + hidden);
         }
     }
+
+    @Test
+    @DisplayName("OnlineArtSendPacket guards division boundary and off-FX close detaches host safely")
+    void sendPacketDivisionGuardAndOffFxCloseWork() throws Exception {
+        OnlineArtSendPacket packet = new OnlineArtSendPacket();
+        int[] data = new int[32];
+
+        packet.setMaxRegisterNumber(0);
+        packet.makeWriteRegisterRequest(1, 1, 0, 0, 4, data);
+        assertFalse(packet.isDivided());
+
+        packet.setMaxRegisterNumber(2);
+        packet.makeWriteRegisterRequest(1, 1, 0, 0, 2, data);
+        assertFalse(packet.isDivided());
+
+        packet.makeWriteRegisterRequest(1, 1, 0, 0, 3, data);
+        assertTrue(packet.isDivided());
+
+        packet.setMaxRegisterNumber(1);
+        packet.makeWriteRelayRequest(1, 1, 0, 0, 16, data);
+        assertFalse(packet.isDivided());
+
+        packet.makeReadRelayResponse(1, 1, 0, 0, 17, data);
+        assertTrue(packet.isDivided());
+
+        packet.setMaxRegisterNumber(2);
+        packet.makeReadRegisterResponse(1, 1, 0, 0, 2, data);
+        assertFalse(packet.isDivided());
+
+        Throwable[] offFxError = new Throwable[1];
+        Thread offFxClose = new Thread(() -> {
+            try {
+                onlineArt_.close();
+            } catch (Throwable ex) {
+                offFxError[0] = ex;
+            }
+        });
+        offFxClose.start();
+        offFxClose.join(5000L);
+        assertFalse(offFxClose.isAlive());
+        assertNull(offFxError[0]);
+        assertNull(onlineArt_.stage());
+    }
 }

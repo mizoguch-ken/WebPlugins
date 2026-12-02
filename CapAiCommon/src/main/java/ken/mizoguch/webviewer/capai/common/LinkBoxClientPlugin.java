@@ -118,7 +118,10 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
      */
     private void setNotify(ScriptNotifier notifier, String func) {
         notifier.setFunction(scriptFunction(func));
+        syncClientListener();
+    }
 
+    private void syncClientListener() {
         if ((clientStart_.function() == null) && (clientStop_.function() == null)
                 && (clientRequest_.function() == null) && (clientResponse_.function() == null)
                 && (clientError_.function() == null)) {
@@ -173,6 +176,7 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
      */
     public Boolean openLinkBoxClient() {
         if (!linkBoxClient_.isRunning()) {
+            syncClientListener();
             return linkBoxClient_.start();
         }
         return null;
@@ -770,6 +774,7 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         clientRequest_.clear();
         clientResponse_.clear();
         clientError_.clear();
+        super.close();
     }
 
     /**
