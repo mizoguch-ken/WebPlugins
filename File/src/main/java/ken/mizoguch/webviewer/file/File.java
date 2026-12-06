@@ -126,7 +126,7 @@ public class File extends PluginSupport {
      * @throws java.io.IOException
      */
     public Boolean createNewFile(String path) throws IOException {
-        Files.createFile(getPath(path));
+        Files.createFile(getWritePath(path, true));
         return true;
     }
 
@@ -254,7 +254,7 @@ public class File extends PluginSupport {
      * @throws java.io.IOException
      */
     public String mv(String src, String dst) throws IOException {
-        return Files.move(getPath(src), getPath(dst)).toString();
+        return Files.move(getWritePath(src, true), getWritePath(dst, true)).toString();
     }
 
     /**
@@ -269,7 +269,7 @@ public class File extends PluginSupport {
         if (!Files.isRegularFile(source)) {
             throw new IOException(I18N.get(this, "file.notRegular", src));
         }
-        return Files.copy(source, getPath(dst), StandardCopyOption.REPLACE_EXISTING).toString();
+        return Files.copy(source, getWritePath(dst, true), StandardCopyOption.REPLACE_EXISTING).toString();
     }
 
     /**
@@ -298,7 +298,7 @@ public class File extends PluginSupport {
      * @throws java.io.IOException
      */
     public String touch(String path, long time) throws IOException {
-        return Files.setLastModifiedTime(getPath(path), FileTime.fromMillis(time)).toString();
+        return Files.setLastModifiedTime(getWritePath(path, true), FileTime.fromMillis(time)).toString();
     }
 
     /**
@@ -308,7 +308,7 @@ public class File extends PluginSupport {
      * @throws java.io.IOException
      */
     public String mkdir(String path) throws IOException {
-        return Files.createDirectories(getPath(path)).toString();
+        return Files.createDirectories(getWritePath(path, true)).toString();
     }
 
     /**
@@ -319,13 +319,11 @@ public class File extends PluginSupport {
      */
     public Boolean rm(String path) throws IOException {
         Path file = getPath(path);
-        Path root = (webPath_ != null) ? webPath_.toAbsolutePath().normalize() : null;
-        Path normalized = file.toAbsolutePath().normalize();
-
-        if (((root != null) && normalized.equals(root)) || approvedDirs_.contains(normalized)) {
+        if (isProtectedWriteTarget(file, true)) {
             logError(I18N.get(this, "file.path.incorrect", path));
             return false;
         }
+        Path root = (webPath_ != null) ? webPath_.toAbsolutePath().normalize() : null;
         if (Files.deleteIfExists(file)) {
             // the deleted file can be the current directory of the plug-in
             while ((directory_ != null) && !Files.exists(directory_)) {
@@ -659,7 +657,7 @@ public class File extends PluginSupport {
     }
 
     private Boolean writeText(String path, String text, String charset, boolean append) throws IOException {
-        Path file = getPath(path);
+        Path file = getWritePath(path, true);
 
         if (text == null) {
             logError(I18N.get(this, "file.content.incorrect", path));
@@ -722,9 +720,13 @@ public class File extends PluginSupport {
      * @throws java.io.IOException
      */
     public Boolean writeAsBase64(String path, String base64) throws IOException {
-        Path file = getPath(path);
+        Path file = getWritePath(path, true);
         if (base64 == null) {
             logError(I18N.get(this, "file.content.incorrect", path));
+            return false;
+        }
+        if (base64.length() > (BINARY_MAX_BYTES * 2L)) {
+            logError(I18N.get(this, "file.tooLarge", path));
             return false;
         }
         byte[] bytes;
@@ -804,7 +806,7 @@ public class File extends PluginSupport {
     }
 
     private Boolean openWriter(String path, String charset, boolean append) throws IOException {
-        Path file = getPath(path);
+        Path file = getWritePath(path, true);
         Charset resolvedCharset = resolveCharset(charset);
 
         closeWriter();
@@ -902,6 +904,41 @@ public class File extends PluginSupport {
             throw new IOException(I18N.get(this, "file.path.incorrect", path));
         }
         return file;
+    }
+
+    private Path getWritePath(String path, boolean rejectProtectedRoots) throws IOException {
+        Path file = getPath(path);
+        if (isProtectedWriteTarget(file, rejectProtectedRoots)) {
+            logError(I18N.get(this, "file.path.incorrect", path));
+            throw new IOException(I18N.get(this, "file.path.incorrect", path));
+        }
+        return file;
+    }
+
+    private boolean isProtectedWriteTarget(Path file, boolean rejectProtectedRoots) {
+        Path normalized = file.toAbsolutePath().normalize();
+        Path webRoot = (webPath_ != null) ? webPath_.toAbsolutePath().normalize() : null;
+        if (rejectProtectedRoots
+                && (((webRoot != null) && normalized.equals(webRoot)) || approvedDirs_.contains(normalized))) {
+            return true;
+        }
+        if (webRoot != null) {
+            Path pluginsDir = webRoot.resolve("plugins").normalize();
+            if (normalized.equals(pluginsDir) || normalized.startsWith(pluginsDir)) {
+                return true;
+            }
+            if (Files.exists(pluginsDir, LinkOption.NOFOLLOW_LINKS) && Files.exists(normalized)) {
+                try {
+                    Path realPlugins = pluginsDir.toRealPath();
+                    Path realTarget = normalized.toRealPath();
+                    if (realTarget.equals(realPlugins) || realTarget.startsWith(realPlugins)) {
+                        return true;
+                    }
+                } catch (IOException ignored) {
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -1070,6 +1107,11 @@ public class File extends PluginSupport {
     @Override
     public Object jsApi() {
         return jsApi_;
+    }
+
+    @Override
+    public PopupPolicy popupPolicy() {
+        return PopupPolicy.ISOLATED;
     }
 
     @Override

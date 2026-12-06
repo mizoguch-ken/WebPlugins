@@ -68,7 +68,7 @@ final class RemoteHttpClient implements AutoCloseable {
     }
 
     private final Object clientLock_ = new Object();
-    private final Map<ClientKey, HttpClient> clients_ = new LinkedHashMap<>();
+    private final Map<ClientKey, HttpClient> clients_ = new LinkedHashMap<>(16, 0.75f, true);
     private final ScheduledExecutorService watchdog_ = Executors.newSingleThreadScheduledExecutor(
             Thread.ofPlatform().daemon().name("llm_stream_watchdog", 0).factory());
     private volatile boolean closed_;
@@ -230,7 +230,7 @@ final class RemoteHttpClient implements AutoCloseable {
                 request, HttpResponse.BodyHandlers.ofInputStream());
         cancel.bindFuture(future);
 
-        HttpResponse<InputStream> response;
+        HttpResponse<InputStream> response = null;
         try {
             response = future.get();
         } catch (CancellationException ex) {
@@ -253,6 +253,20 @@ final class RemoteHttpClient implements AutoCloseable {
                     LlmI18n.get("llm.http.requestFailed", reason), cause), false);
         } finally {
             cancel.unbindFuture(future);
+            if (response == null) {
+                future.whenComplete((r, err) -> {
+                    if (r != null) {
+                        InputStream body = r.body();
+                        if (body != null) {
+                            try {
+                                body.close();
+                            } catch (IOException ignored) {
+                                // Best-effort close for response arriving after cancellation.
+                            }
+                        }
+                    }
+                });
+            }
         }
 
         try (InputStream rawStream = response.body()) {
@@ -544,9 +558,20 @@ final class RemoteHttpClient implements AutoCloseable {
             }
         }
         if (evicted != null) {
-            shutdownClientQuietly(evicted);
+            gracefulShutdownQuietly(evicted);
         }
         return client;
+    }
+
+    private static void gracefulShutdownQuietly(HttpClient client) {
+        if (client == null) {
+            return;
+        }
+        try {
+            client.shutdown();
+        } catch (Exception ignored) {
+            // Best-effort graceful pool shutdown after LRU eviction.
+        }
     }
 
     @Override

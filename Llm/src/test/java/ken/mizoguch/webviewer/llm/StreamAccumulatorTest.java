@@ -227,6 +227,21 @@ class StreamAccumulatorTest {
     }
 
     @Test
+    @DisplayName("caps oversized streamed text payloads")
+    void capsStreamedTextSize() {
+        StreamAccumulator.EndpointAccumulator acc = StreamAccumulator.create(
+                RemoteConfig.Provider.OPENAI, RemoteHttpClient.CHAT, null);
+        String chunk = "a".repeat((StreamAccumulator.MAX_TEXT_CHARS / 4) + 1024);
+        String json = "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + chunk + "\"}}]}";
+        for (int i = 0; i < 3; i++) {
+            assertTrue(acc.accept("message", json));
+        }
+        LlmRemoteException ex = assertThrows(LlmRemoteException.class,
+                () -> acc.accept("message", json));
+        assertEquals("stream_limit_exceeded", ex.errorType());
+    }
+
+    @Test
     @DisplayName("emits '{}' instead of empty string for zero-argument Anthropic tool_use streams")
     void anthropicZeroArgToolUseProducesValidJsonObjectArgs() {
         StreamAccumulator.EndpointAccumulator acc = StreamAccumulator.create(

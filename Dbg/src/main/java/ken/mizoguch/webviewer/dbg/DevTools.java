@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javafx.application.Platform;
 import javafx.concurrent.Worker;
 import javafx.scene.Scene;
@@ -193,6 +194,16 @@ final class DevTools {
         if (engine_ != panel) {
             return;
         }
+        String loc = panel.getLocation();
+        try {
+            String expectedPrefix = host_.files().toAbsolutePath().normalize().resolve(Dbg.DBG_TREE).toUri().toString();
+            if ((loc == null) || !loc.startsWith(expectedPrefix)) {
+                return;
+            }
+        } catch (IOException | RuntimeException ex) {
+            host_.writeStackTrace(host_.functionName(), ex);
+            return;
+        }
         try {
             Object window = panel.executeScript("window");
 
@@ -222,39 +233,46 @@ final class DevTools {
             }
             return;
         }
-        Runnable finish = () -> {
+        AtomicBoolean finalized = new AtomicBoolean(false);
+        Runnable finalizeOnce = () -> {
+            if (!finalized.compareAndSet(false, true)) {
+                return;
+            }
             bridge_.setPanel(null);
-
             Stage window = stage_;
-
             stage_ = null;
             engine_ = null;
             if (window != null) {
-                window.close();
+                if (Platform.isFxApplicationThread()) {
+                    window.close();
+                } else {
+                    runLaterFx(window::close);
+                }
             }
             if (afterClose != null) {
                 afterClose.run();
             }
         };
         if (Platform.isFxApplicationThread()) {
-            finish.run();
+            finalizeOnce.run();
             return;
         }
         CountDownLatch latch = new CountDownLatch(1);
         try {
             Platform.runLater(() -> {
                 try {
-                    finish.run();
+                    finalizeOnce.run();
                 } finally {
                     latch.countDown();
                 }
             });
             latch.await(2, TimeUnit.SECONDS);
         } catch (IllegalStateException ex) {
-            finish.run();
+            // Toolkit not running; finalize off-FX without touching Stage directly
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            finish.run();
+        } finally {
+            finalizeOnce.run();
         }
     }
 

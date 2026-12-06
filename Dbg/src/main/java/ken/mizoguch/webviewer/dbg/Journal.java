@@ -33,6 +33,7 @@ final class Journal {
      * maximum number of the requests of the page kept for the panel
      */
     static final int NETWORK_MAX = 500;
+    static final int ENTRY_MAX_LENGTH = 64 * 1024;
 
     private final ArrayDeque<String> console_ = new ArrayDeque<>();
     private final ArrayDeque<String> network_ = new ArrayDeque<>();
@@ -46,17 +47,56 @@ final class Journal {
      * @param json the message, already written in json by the agent of the page
      */
     synchronized void add(String kind, String json) {
-        if ((json == null) || json.isEmpty()) {
+        if ((json == null) || json.isEmpty() || (json.length() > ENTRY_MAX_LENGTH)) {
+            return;
+        }
+        String trimmed = json.trim();
+        if (!isBalancedJsonObject(trimmed)) {
             return;
         }
         ArrayDeque<String> queue = network(kind);
         int max = NETWORK.equals(kind) ? NETWORK_MAX : CONSOLE_MAX;
 
-        queue.addLast(json);
+        queue.addLast(trimmed);
         while (queue.size() > max) {
             queue.pollFirst();
             dropped_++;
         }
+    }
+
+    private static boolean isBalancedJsonObject(String text) {
+        if ((text == null) || (text.length() < 2) || (text.charAt(0) != '{') || (text.charAt(text.length() - 1) != '}')) {
+            return false;
+        }
+        int depth = 0;
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (escaped) {
+                escaped = false;
+                continue;
+            }
+            if (inString) {
+                if (ch == '\\') {
+                    escaped = true;
+                } else if (ch == '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (ch == '"') {
+                inString = true;
+            } else if (ch == '{') {
+                depth++;
+            } else if (ch == '}') {
+                depth--;
+                if ((depth < 0) || ((depth == 0) && (i != (text.length() - 1)))) {
+                    return false;
+                }
+            }
+        }
+        return !inString && !escaped && (depth == 0);
     }
 
     /**

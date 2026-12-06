@@ -104,12 +104,14 @@ record RemoteConfig(
         String trimmed = configInput.trim();
         if (!trimmed.startsWith("{")) {
             ParsedUrl url = parseUrlAndQuery(trimmed);
-            Map<String, String> mergedQuery = mergeQueryMaps(
-                    (base != null) ? base.queryParams() : Map.of(), url.queryParams(), false);
+            boolean sameOrigin = (base != null) && sameOrigin(base.baseUri(), url.baseUri());
+            Map<String, String> mergedQuery = sameOrigin
+                    ? mergeQueryMaps(base.queryParams(), url.queryParams(), false)
+                    : url.queryParams();
             return new RemoteConfig(
                     (base != null) ? base.provider() : Provider.OPENAI,
                     url.baseUri(),
-                    (base != null) ? base.apiKey() : null,
+                    sameOrigin ? base.apiKey() : null,
                     (base != null) ? base.authHeader() : defaultAuthHeader(Provider.OPENAI),
                     (base != null) ? base.authPrefix()
                             : defaultAuthPrefix(Provider.OPENAI, defaultAuthHeader(Provider.OPENAI)),
@@ -119,7 +121,7 @@ record RemoteConfig(
                     (base != null) ? base.streamIdleTimeoutSeconds() : DEFAULT_TIMEOUT_SECONDS,
                     (base != null) ? base.maxRetries() : DEFAULT_RETRIES,
                     (base != null) && base.http2(),
-                    (base != null) ? base.headers() : Map.of(),
+                    sameOrigin ? base.headers() : Map.of(),
                     mergedQuery);
         }
 
@@ -242,11 +244,12 @@ record RemoteConfig(
             resolvedAuthPrefix = defaultAuthPrefix(provider, resolvedAuthHeader);
         }
 
-        String resolvedKey = resolveApiKey(base, apiKey, apiKeyEnv);
+        boolean sameOrigin = (base == null) || sameOrigin(base.baseUri(), baseUri);
+        String resolvedKey = resolveApiKey(sameOrigin ? base : null, apiKey, apiKeyEnv);
         String resolvedModel = resolveModel(base, defaultModel);
         Map<String, String> resolvedHeaders = (headerObj != null)
                 ? validateHeaders(headerObj)
-                : ((base != null) ? base.headers() : Map.of());
+                : (((base != null) && sameOrigin) ? base.headers() : Map.of());
 
         if ((resolvedKey != null) && hasHeaderIgnoreCase(resolvedHeaders, resolvedAuthHeader)) {
             throw LlmRemoteException.config(
@@ -554,6 +557,30 @@ record RemoteConfig(
         out.add("queryParams", new JsonArray());
         out.addProperty("state", state);
         return out;
+    }
+
+    private static boolean sameOrigin(URI a, URI b) {
+        if ((a == null) || (b == null)) {
+            return false;
+        }
+        String schemeA = a.getScheme();
+        String schemeB = b.getScheme();
+        String hostA = a.getHost();
+        String hostB = b.getHost();
+        if ((schemeA == null) || (schemeB == null) || (hostA == null) || (hostB == null)) {
+            return false;
+        }
+        return schemeA.equalsIgnoreCase(schemeB)
+                && hostA.equalsIgnoreCase(hostB)
+                && (effectivePort(a) == effectivePort(b));
+    }
+
+    private static int effectivePort(URI uri) {
+        int port = uri.getPort();
+        if (port >= 0) {
+            return port;
+        }
+        return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
     }
 
     @Override

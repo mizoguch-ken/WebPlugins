@@ -11,7 +11,7 @@
 
 ## Modules / モジュール一覧
 
-### Plug-ins / プラグイン (14 Modules)
+### Plug-ins / プラグイン (15 Modules)
 
 Plug-in modules are packaged as self-contained shaded JARs (`target/<Module>.jar`, without a version suffix in the filename) and placed in the `web/plugins` folder.
 プラグインモジュールは依存ライブラリを内包した shaded JAR（`target/<Module>.jar`、ファイル名にバージョン番号を含まない形式）としてビルドされ、`web/plugins` フォルダーに配置して使用します。
@@ -31,6 +31,7 @@ Plug-in modules are packaged as self-contained shaded JARs (`target/<Module>.jar
 | **OnlineArt** | `OnlineArt.jar` | `onlineArt` | Online Art serial link relay/register exchange / オンラインアート通信リンク | [OnlineArt](OnlineArt/README.md) |
 | **Printer** | `Printer.jar` | `printer` | Page, text, and image printing via JavaFX Print API / ページ・テキスト・画像の印刷 | [Printer](Printer/README.md) |
 | **Serial** | `Serial.jar` | `serial` | Serial port communication (`nrjavaserial`) / シリアルポート通信 | [Serial](Serial/README.md) |
+| **WebAuto** | `WebAuto.jar` | `webauto` | Dual-engine web automation (`webview` + Chrome/Edge CDP), deterministic business workflows & LLM tool-calling agent / デュアルエンジン Web 自動操作（内蔵 `WebView` + Chrome/Edge CDP）・定型ワークフロー・LLM 自律エージェント | [WebAuto](WebAuto/README.md) |
 | **WebCam** | `WebCam.jar` | `webcam` | Camera capture, OpenCV blob conversion & preview window (`JavaCV`) / カメラ撮影・OpenCV 変換・プレビュー表示 | [WebCam](WebCam/README.md) |
 
 ### Support Libraries / 共通ライブラリ (4 Modules)
@@ -70,8 +71,8 @@ Library modules produce plain (unshaded) JARs. They are **not** placed in `web/p
 
 ## Security & Stability Design / 安全性・安定性設計
 
-* **Path Sandboxing (`SandboxPath`)**: File paths supplied by JavaScript in `File`, `Ftp` (local path), `Jasper`, `Llm`, and `Printer` are canonicalized and restricted to the page's `webPath()` directory. Any path traversal (`..`) outside `webPath()` is rejected.
-  * **パスのサンドボックス化 (`SandboxPath`)**: `File`、`Ftp`（ローカルパス）、`Jasper`、`Llm`、`Printer` に JavaScript から渡されるファイルパスは正規化され、ページの `webPath()` ディレクトリ配下に制限されます。`webPath()` の外へ出るパストラバーサル（`..`）は拒否されます。
+* **Path Sandboxing (`SandboxPath`)**: File paths supplied by JavaScript in `File`, `Ftp` (local path), `Jasper`, `Llm`, `Printer`, and `WebAuto` are canonicalized and restricted to the page's `webPath()` directory. Any path traversal (`..`) outside `webPath()` is rejected.
+  * **パスのサンドボックス化 (`SandboxPath`)**: `File`、`Ftp`（ローカルパス）、`Jasper`、`Llm`、`Printer`、`WebAuto` に JavaScript から渡されるファイルパスは正規化され、ページの `webPath()` ディレクトリ配下に制限されます。`webPath()` の外へ出るパストラバーサル（`..`）は拒否されます。
 * **JavaScript Injection Prevention (`ScriptFunction` & `ScriptValue`)**:
   * Every notification callback name registered via `setNotify*(func)` is validated by `ScriptFunction.isValid(func)` to ensure it is a strict JavaScript identifier/property path before execution.
   * All data passed into `WebEngine.executeScript(...)` is escaped via `ScriptValue.literal(...)` or `ScriptValue.quote(...)` (including `\`, `'`, `"`, `\r`, `\n`, `\u0000`, `\u2028`, `\u2029`, and control characters).
@@ -117,5 +118,5 @@ mvn -B -pl Db -am package
 
 * Every plug-in provides `<plugin>.licenses()` in JavaScript, which opens a `LicenseDialog` displaying the third-party license notices bundled in that plug-in's `licenses.txt`.
   * 各プラグインは JavaScript から `<plugin>.licenses()` を呼び出すことで、内包するライブラリのライセンス表示ダイアログ（`licenses.txt`）を開きます。
-* Internal support modules (`PluginApi`, `PluginKit`, `CapAiCommon`, `LlmCore`) contain no third-party code of their own. Most plug-ins use `Gson` (`<scope>provided</scope>` from the host `WebViewer`) alongside their shaded libraries (`Netty`, `Apache Commons Net`, `nrjavaserial`, `JasperReports`, `JavaCV` / `OpenCV` / `FFmpeg`, `Firebug Lite`, `SLF4J`), which are documented in each plug-in's `README.md`.
+* Internal support modules (`PluginApi`, `PluginKit`, `CapAiCommon`, `LlmCore`) contain no third-party code of their own. Most plug-ins use `Gson` (`<scope>provided</scope>` from the host `WebViewer`) alongside their shaded libraries (`Netty`, `Apache Commons Net`, `nrjavaserial`, `JasperReports`, `JavaCV` / `OpenCV`, `Firebug Lite`, `SLF4J`), which are documented in each plug-in's `README.md`.
   * 内部サポートモジュール（`PluginApi`, `PluginKit`, `CapAiCommon`, `LlmCore`）自体は外部ライブラリを内包しません。各プラグインが依存・内包する外部ライブラリおよび `Gson`（ホスト `WebViewer` が提供）のライセンス詳細は、各モジュールの `README.md` を参照してください。

@@ -531,7 +531,7 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
             logError(I18N.get(this, "onlineart.data.outOfRange"));
             return false;
         }
-        if (!isRunning()) {
+        if (!isRunning() && (runningTasks_.get() == 0)) {
             lastError_ = null;
             startUp(relayNumber, registerNumber);
             if (getState() == Worker.State.READY) {
@@ -1100,7 +1100,7 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
         if ((relayNumber < 0) || (registerNumber < 0)) {
             return false;
         }
-        if (!isRunning()) {
+        if (!isRunning() && (runningTasks_.get() == 0)) {
             artReceivePacket_ = new OnlineArtReceivePacket();
             artSendMasterPacket_ = new OnlineArtSendPacket();
             artSendResponsePacket_ = new OnlineArtSendPacket();
@@ -1366,6 +1366,9 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
                                                 case OnlineArtPacket.DATATYPE_REQUEST:
                                                     switch (artReceivePacket_.getCommand()) {
                                                         case OnlineArtPacket.COMMAND_SYNCHRONIZE:
+                                                            if (artReceivePacket_.getDataLength() < 6) {
+                                                                break;
+                                                            }
                                                             linkMaxUnitNumber_ = artReceivePacket_.getData(0);
                                                             linkBaseTime_ = artReceivePacket_.getData(1);
                                                             linkDelayTime_ = artReceivePacket_.getData(2);
@@ -1373,14 +1376,14 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
                                                             linkMaxRegisterNumber_ = artReceivePacket_.getData(4);
                                                             linkConnectionUnits_ = artReceivePacket_.getData(5);
                                                             linkSynchronizeTime_ = currentTimeNanos;
-                                                            linkRequestWaitTime_ = linkBaseTime_ + linkDelayTime_;
-                                                            linkSendWaitTime_ = ((linkRetryNumber_ + 1)
-                                                                    * (linkBaseTime_ + linkDelayTime_))
+                                                            linkRequestWaitTime_ = (long) linkBaseTime_ + linkDelayTime_;
+                                                            linkSendWaitTime_ = ((long) linkRetryNumber_ + 1L)
+                                                                    * ((long) linkBaseTime_ + linkDelayTime_)
                                                                     * linkUnitNumber_;
                                                             linkSendDelayTime_ = linkDelayTime_;
-                                                            lineOneCycleTime_ = ((linkRetryNumber_ + 1)
-                                                                    * (linkBaseTime_ + linkDelayTime_))
-                                                                    * (linkMaxUnitNumber_ + 2);
+                                                            lineOneCycleTime_ = ((long) linkRetryNumber_ + 1L)
+                                                                    * ((long) linkBaseTime_ + linkDelayTime_)
+                                                                    * (linkMaxUnitNumber_ + 2L);
                                                             artSendMasterPacket_
                                                                     .setMaxRegisterNumber(linkMaxRegisterNumber_);
                                                             artSendRequestPacket_
@@ -1400,6 +1403,9 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
                                                             }
                                                             break;
                                                         case OnlineArtPacket.COMMAND_READ_RELAY:
+                                                            if (artReceivePacket_.getDataLength() < 2) {
+                                                                break;
+                                                            }
                                                             artSendResponsePacket_.makeReadRelayResponse(
                                                                     artReceivePacket_.getSource(), linkUnitNumber_,
                                                                     artReceivePacket_.getData(0),
@@ -1408,6 +1414,9 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
                                                             artSendResponsePacket_.setSendRequest(true);
                                                             break;
                                                         case OnlineArtPacket.COMMAND_READ_REGISTER:
+                                                            if (artReceivePacket_.getDataLength() < 2) {
+                                                                break;
+                                                            }
                                                             artSendResponsePacket_.makeReadRegisterResponse(
                                                                     artReceivePacket_.getSource(), linkUnitNumber_,
                                                                     artReceivePacket_.getData(0),
@@ -1416,14 +1425,22 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
                                                             artSendResponsePacket_.setSendRequest(true);
                                                             break;
                                                         case OnlineArtPacket.COMMAND_WRITE_RELAY:
-                                                            for (i = 0, startAddress = (artReceivePacket_.getData(0)
-                                                                    + linkReceiveAddressOffset_), registerNumber = artReceivePacket_
-                                                                            .getData(1); i < registerNumber; i++) {
-                                                                setData(((artReceivePacket_
-                                                                        .getData((i / 16) + 2) >>> (i % 16))
-                                                                        & 0x0001) == 0x0001, relay_,
-                                                                        (startAddress + i) / 16,
-                                                                        (startAddress + i) % 16);
+                                                            if (artReceivePacket_.getDataLength() < 2) {
+                                                                break;
+                                                            }
+                                                            startAddress = artReceivePacket_.getData(0)
+                                                                    + linkReceiveAddressOffset_;
+                                                            registerNumber = Math.min(artReceivePacket_.getData(1),
+                                                                    Math.max(0, (artReceivePacket_.getDataLength() - 2)
+                                                                            * 16));
+                                                            for (i = 0; i < registerNumber; i++) {
+                                                                int word = artReceivePacket_.getData((i / 16) + 2);
+                                                                if (word >= 0) {
+                                                                    setData(((word >>> (i % 16)) & 0x0001) == 0x0001,
+                                                                            relay_,
+                                                                            (startAddress + i) / 16,
+                                                                            (startAddress + i) % 16);
+                                                                }
                                                             }
                                                             artSendResponsePacket_.makeWriteRelayResponse(
                                                                     artReceivePacket_.getSource(), linkUnitNumber_,
@@ -1433,11 +1450,19 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
                                                             artSendResponsePacket_.setSendRequest(true);
                                                             break;
                                                         case OnlineArtPacket.COMMAND_WRITE_REGISTER:
-                                                            for (i = 0, startAddress = (artReceivePacket_.getData(0)
-                                                                    + linkReceiveAddressOffset_), registerNumber = artReceivePacket_
-                                                                            .getData(1); i < registerNumber; i++) {
-                                                                setData(artReceivePacket_.getData(i + 2), register_,
-                                                                        startAddress + i);
+                                                            if (artReceivePacket_.getDataLength() < 2) {
+                                                                break;
+                                                            }
+                                                            startAddress = artReceivePacket_.getData(0)
+                                                                    + linkReceiveAddressOffset_;
+                                                            registerNumber = Math.min(artReceivePacket_.getData(1),
+                                                                    Math.max(0,
+                                                                            artReceivePacket_.getDataLength() - 2));
+                                                            for (i = 0; i < registerNumber; i++) {
+                                                                int word = artReceivePacket_.getData(i + 2);
+                                                                if (word >= 0) {
+                                                                    setData(word, register_, startAddress + i);
+                                                                }
                                                             }
                                                             artSendResponsePacket_.makeWriteRegisterResponse(
                                                                     artReceivePacket_.getSource(), linkUnitNumber_,
@@ -1464,23 +1489,39 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
                                                 case OnlineArtPacket.DATATYPE_RESPONSE:
                                                     switch (artReceivePacket_.getCommand()) {
                                                         case OnlineArtPacket.COMMAND_READ_RELAY:
-                                                            for (i = 0, startAddress = (artReceivePacket_.getData(0)
-                                                                    + reserveSendRequestReceiveAddressOffset_), registerNumber = artReceivePacket_
-                                                                            .getData(1); i < registerNumber; i++) {
-                                                                setData(((artReceivePacket_
-                                                                        .getData((i / 16) + 2) >>> (i % 16))
-                                                                        & 0x0001) == 0x0001, relay_,
-                                                                        (startAddress + i) / 16,
-                                                                        (startAddress + i) % 16);
+                                                            if (artReceivePacket_.getDataLength() < 2) {
+                                                                break;
+                                                            }
+                                                            startAddress = artReceivePacket_.getData(0)
+                                                                    + reserveSendRequestReceiveAddressOffset_;
+                                                            registerNumber = Math.min(artReceivePacket_.getData(1),
+                                                                    Math.max(0, (artReceivePacket_.getDataLength() - 2)
+                                                                            * 16));
+                                                            for (i = 0; i < registerNumber; i++) {
+                                                                int word = artReceivePacket_.getData((i / 16) + 2);
+                                                                if (word >= 0) {
+                                                                    setData(((word >>> (i % 16)) & 0x0001) == 0x0001,
+                                                                            relay_,
+                                                                            (startAddress + i) / 16,
+                                                                            (startAddress + i) % 16);
+                                                                }
                                                             }
                                                             break;
 
                                                         case OnlineArtPacket.COMMAND_READ_REGISTER:
-                                                            for (i = 0, startAddress = (artReceivePacket_.getData(0)
-                                                                    + reserveSendRequestReceiveAddressOffset_), registerNumber = artReceivePacket_
-                                                                            .getData(1); i < registerNumber; i++) {
-                                                                setData(artReceivePacket_.getData(i + 2), register_,
-                                                                        startAddress + i);
+                                                            if (artReceivePacket_.getDataLength() < 2) {
+                                                                break;
+                                                            }
+                                                            startAddress = artReceivePacket_.getData(0)
+                                                                    + reserveSendRequestReceiveAddressOffset_;
+                                                            registerNumber = Math.min(artReceivePacket_.getData(1),
+                                                                    Math.max(0,
+                                                                            artReceivePacket_.getDataLength() - 2));
+                                                            for (i = 0; i < registerNumber; i++) {
+                                                                int word = artReceivePacket_.getData(i + 2);
+                                                                if (word >= 0) {
+                                                                    setData(word, register_, startAddress + i);
+                                                                }
                                                             }
                                                             break;
 
@@ -1543,12 +1584,12 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
                                     out.flush();
                                     lastIoError = null;
                                     linkSynchronizeTime_ = currentTimeNanos;
-                                    linkRequestWaitTime_ = linkBaseTime_ + linkDelayTime_;
-                                    linkSendWaitTime_ = ((linkRetryNumber_ + 1) * (linkBaseTime_ + linkDelayTime_))
-                                            * linkUnitNumber_;
+                                    linkRequestWaitTime_ = (long) linkBaseTime_ + linkDelayTime_;
+                                    linkSendWaitTime_ = ((long) linkRetryNumber_ + 1L)
+                                            * ((long) linkBaseTime_ + linkDelayTime_) * linkUnitNumber_;
                                     linkSendDelayTime_ = linkDelayTime_;
-                                    lineOneCycleTime_ = ((linkRetryNumber_ + 1) * (linkBaseTime_ + linkDelayTime_))
-                                            * (linkMaxUnitNumber_ + 2);
+                                    lineOneCycleTime_ = ((long) linkRetryNumber_ + 1L)
+                                            * ((long) linkBaseTime_ + linkDelayTime_) * (linkMaxUnitNumber_ + 2L);
                                     artSendMasterPacket_.setMaxRegisterNumber(linkMaxRegisterNumber_);
                                     artSendRequestPacket_.setMaxRegisterNumber(linkMaxRegisterNumber_);
                                     artSendRequestPacket_.setSendRequest(true);
@@ -1776,6 +1817,11 @@ public class OnlineArt extends ServiceSupport<Void> implements OnlineArtListener
     @Override
     public String functionName() {
         return FUNCTION_NAME;
+    }
+
+    @Override
+    public PopupPolicy popupPolicy() {
+        return PopupPolicy.SHARED;
     }
 
     @Override

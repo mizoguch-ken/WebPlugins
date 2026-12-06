@@ -18,6 +18,25 @@ import javafx.stage.Stage;
  */
 public interface WebViewerPlugin {
 
+    /**
+     * Controls how a plug-in participates when a popup {@code WebViewer} window is opened from
+     * a trusted page.
+     */
+    enum PopupPolicy {
+        /**
+         * Creates a dedicated plug-in instance owned and closed by the popup window.
+         */
+        ISOLATED,
+        /**
+         * Shares the parent window's plug-in instance without transferring close ownership.
+         */
+        SHARED,
+        /**
+         * Excludes the plug-in from popup windows.
+         */
+        NONE
+    }
+
     // webviewer -> plugin
     /**
      * Initializes this plug-in with its host WebViewer.
@@ -61,6 +80,26 @@ public interface WebViewerPlugin {
         return this;
     }
 
+    /**
+     * Returns how this plug-in should participate when a trusted page opens a popup window.
+     *
+     * @return popup participation policy (defaults to {@link PopupPolicy#SHARED})
+     */
+    default PopupPolicy popupPolicy() {
+        return PopupPolicy.SHARED;
+    }
+
+    /**
+     * Creates a dedicated instance for a popup window when {@link #popupPolicy()} is
+     * {@link PopupPolicy#ISOLATED}.
+     *
+     * @return fresh uninitialized plug-in instance for the popup host
+     * @throws ReflectiveOperationException if instantiation fails
+     */
+    default WebViewerPlugin createPopupInstance() throws ReflectiveOperationException {
+        return getClass().getDeclaredConstructor().newInstance();
+    }
+
     // plugin -> webviewer
     /**
      * Returns the primary JavaFX stage hosting the WebView.
@@ -89,6 +128,16 @@ public interface WebViewerPlugin {
      * @return web root directory path, or {@code null} when detached
      */
     Path webPath();
+
+    /**
+     * Returns whether the host currently displays a local trusted {@code file://} page under
+     * {@link #webPath()}. Hosts that do not track origin locality default to {@code true}.
+     *
+     * @return {@code true} for local trusted pages, {@code false} for remote HTTP(S) origins
+     */
+    default boolean isLocalOrigin() {
+        return true;
+    }
 
     // console
     /**

@@ -112,6 +112,10 @@ function setup() {
 ## Security & Constraints / セキュリティと制約
 
 * **Path Sandboxing (`SandboxPath`)**: All 10 file methods (`jasper`, `jrxml`, `compile`, `pdf`, `html`, `xml`, `xlsx`, `csv`, `docx`, `text`) strictly require paths under `<appDir>/web/` (`~/` resolves to `web/`). Traversal (`..`) and escaping symlinks are rejected.
+* **Origin & Compile Policy / オリジン・コンパイル制御**:
+  * Remote HTTP(S) origins are blocked from loading `.jasper` / `.jrxml` templates by default unless `-Ddecotofu.jasper.allowRemoteOrigin=true` is specified.
+  * Runtime `.jrxml` compilation (`jrxml` / `compile`) can be disabled completely—even for local pages—by setting `-Ddecotofu.jasper.allowCompile=false` (precompiled `.jasper` reports remain allowed under strict `ObjectInputFilter` deserialization).
+  * JRXML files are validated with StAX (`SUPPORT_DTD=false`, external entities disabled) from a single in-memory read before `JRXmlLoader` runs. Popup windows receive isolated `Jasper` instances (`PopupPolicy.ISOLATED`).
 
 ---
 

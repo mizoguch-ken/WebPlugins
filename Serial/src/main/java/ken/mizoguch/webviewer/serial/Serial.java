@@ -726,6 +726,8 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
                 }
             }
 
+            data_ = new LinkedBlockingQueue<>(MAX_BUFFER_SIZE);
+
             port_.addEventListener(this);
             port_.notifyOnDataAvailable(true);
             port_.notifyOnOutputEmpty(notifyOutputEmpty_.function() != null);
@@ -737,8 +739,6 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
             port_.notifyOnOverrunError(notifyOverrunError_.function() != null);
             port_.notifyOnParityError(notifyParityError_.function() != null);
             port_.notifyOnRingIndicator(notifyRingIndicator_.function() != null);
-
-            data_ = new LinkedBlockingQueue<>(MAX_BUFFER_SIZE);
 
             owner_ = true;
             configured = true;
@@ -1300,6 +1300,11 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
     @Override
     public Object jsApi() {
         return jsApi_;
+    }
+
+    @Override
+    public PopupPolicy popupPolicy() {
+        return PopupPolicy.SHARED;
     }
 
     /**

@@ -390,6 +390,7 @@ public final class LocalApi {
             return false;
         }
         continual_.preemptForUser();
+        continual_.awaitConsolidationIdle(500L);
         if (!tasks_.isLocalIdle() || !service_.isIdle()) {
             continual_.releaseUser();
             owner_.logError(LlmI18n.get(owner_, "llm.local.busy"));

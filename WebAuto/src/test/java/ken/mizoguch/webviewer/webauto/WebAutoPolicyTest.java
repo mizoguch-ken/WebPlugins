@@ -1,0 +1,108 @@
+package ken.mizoguch.webviewer.webauto;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.junit.jupiter.api.Test;
+
+class WebAutoPolicyTest {
+
+    @Test
+    void navigationUrlEnforcesSchemesAllowlistAndBlocklist() {
+        WebAutoPolicy policy = new WebAutoPolicy();
+
+        assertDoesNotThrow(() -> policy.validateNavigationUrl("https://example.com/portal"));
+        assertDoesNotThrow(() -> policy.validateNavigationUrl("http://127.0.0.1:8080/app"));
+        assertDoesNotThrow(() -> policy.validateNavigationUrl("about:blank"));
+
+        assertThrows(WebAutoException.class, () -> policy.validateNavigationUrl(null));
+        assertThrows(WebAutoException.class, () -> policy.validateNavigationUrl(""));
+        assertThrows(WebAutoException.class, () -> policy.validateNavigationUrl("file:///C:/secret.txt"));
+        assertThrows(WebAutoException.class, () -> policy.validateNavigationUrl("javascript:alert(1)"));
+        assertThrows(WebAutoException.class, () -> policy.validateNavigationUrl("data:text/html,<h1>hi</h1>"));
+
+        policy.updateFromJson("""
+                {
+                  "allowedSchemes": ["http", "https", "file"],
+                  "allowedHosts": ["example.com", "*.trusted.local"],
+                  "blockedHosts": ["evil.trusted.local", "blocked.example.com"]
+                }
+                """);
+
+        assertDoesNotThrow(() -> policy.validateNavigationUrl("file:///C:/app/test.html"));
+        assertDoesNotThrow(() -> policy.validateNavigationUrl("https://example.com/ok"));
+        assertDoesNotThrow(() -> policy.validateNavigationUrl("https://portal.trusted.local/login"));
+
+        assertThrows(WebAutoException.class, () -> policy.validateNavigationUrl("https://sub.example.com/no"));
+        assertThrows(WebAutoException.class, () -> policy.validateNavigationUrl("https://evil.trusted.local/bad"));
+        assertThrows(WebAutoException.class, () -> policy.validateNavigationUrl("https://other.org/"));
+
+        policy.reset();
+        assertThrows(WebAutoException.class, () -> policy.validateNavigationUrl("file:///C:/app/test.html"));
+        assertDoesNotThrow(() -> policy.validateNavigationUrl("https://other.org/"));
+    }
+
+    @Test
+    void cdpUrlRestrictsRemoteEndpointsByDefault() {
+        WebAutoPolicy policy = new WebAutoPolicy();
+
+        assertDoesNotThrow(() -> policy.validateCdpUrl("http://127.0.0.1:9222"));
+        assertDoesNotThrow(() -> policy.validateCdpUrl("ws://localhost:9222/devtools/page/1"));
+        assertDoesNotThrow(() -> policy.validateCdpUrl("ws://[::1]:9222/devtools/page/2"));
+
+        WebAutoException blocked = assertThrows(WebAutoException.class,
+                () -> policy.validateCdpUrl("ws://192.168.1.25:9222/devtools/page/1"));
+        assertEquals("policy", blocked.code());
+
+        policy.updateFromJson("{\"allowRemoteCdp\": true}");
+        assertDoesNotThrow(() -> policy.validateCdpUrl("ws://192.168.1.25:9222/devtools/page/1"));
+    }
+
+    @Test
+    void resourceBoundsPasswordRedactionAndConfirmKeywordsWork() {
+        WebAutoPolicy policy = new WebAutoPolicy();
+        assertTrue(policy.redactPasswords());
+        assertEquals(WebAutoPolicy.DEFAULT_MAX_SESSIONS, policy.maxSessions());
+
+        policy.updateFromJson("""
+                {
+                  "redactPasswords": false,
+                  "maxSessions": 999,
+                  "maxWorkflowSteps": 999999,
+                  "maxAgentSteps": 500,
+                  "defaultTimeoutMs": 50,
+                  "confirmKeywords": ["Delete", "承認"]
+                }
+                """);
+
+        assertFalse(policy.redactPasswords());
+        assertEquals(WebAutoPolicy.MAX_MAX_SESSIONS, policy.maxSessions());
+        assertEquals(WebAutoPolicy.MAX_WORKFLOW_STEPS, policy.maxWorkflowSteps());
+        assertEquals(WebAutoPolicy.MAX_AGENT_STEPS, policy.maxAgentSteps());
+        assertEquals(WebAutoPolicy.MIN_TIMEOUT_MS, policy.defaultTimeoutMs());
+
+        assertEquals("delete", policy.matchesConfirmKeyword("btn-delete-order"));
+        assertEquals("承認", policy.matchesConfirmKeyword("Click button", "稟議を承認する"));
+        assertEquals("承認", policy.matchesConfirmKeyword("\uFF1D承認する"));
+        assertNull(policy.matchesConfirmKeyword("Search", "Open next page"));
+        assertFalse(policy.allowCustomExecutable());
+
+        assertThrows(WebAutoException.class,
+                () -> policy.validateNavigationUrl("https://user:pass@example.com/"));
+        assertThrows(WebAutoException.class,
+                () -> policy.validateNavigationUrl("http://0177.0.0.1/admin"));
+        assertThrows(WebAutoException.class,
+                () -> policy.validateNavigationUrl("http://0x7f000001/"));
+        assertThrows(WebAutoException.class,
+                () -> policy.validateCdpUrl("ws://127.0.0.1:9222/#frag"));
+        policy.updateFromJson("{\"allowedSchemes\":[\"http\",\"https\",\"file\"]}");
+        assertThrows(WebAutoException.class,
+                () -> policy.validateNavigationUrl("file://fileserver/share/x.html"));
+        assertNotNull(policy.toJson());
+    }
+}

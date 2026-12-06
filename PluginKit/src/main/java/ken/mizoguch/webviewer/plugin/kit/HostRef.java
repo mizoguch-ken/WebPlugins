@@ -113,6 +113,17 @@ public class HostRef {
     }
 
     /**
+     * Returns whether the host currently displays a local trusted {@code file://} page under
+     * {@link #webPath()}.
+     *
+     * @return {@code true} when local or unknown, {@code false} for remote HTTP(S) origins
+     */
+    public boolean isLocalOrigin() {
+        WebViewerPlugin viewer = webViewer_;
+        return (viewer == null) || viewer.isLocalOrigin();
+    }
+
+    /**
      * write the trace of an exception in the console of the WebViewer
      *
      * @param name name of the plug-in

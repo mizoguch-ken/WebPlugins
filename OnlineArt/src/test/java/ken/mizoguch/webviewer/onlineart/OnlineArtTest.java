@@ -643,4 +643,33 @@ public class OnlineArtTest {
         assertNull(offFxError[0]);
         assertNull(onlineArt_.stage());
     }
+
+    @Test
+    @DisplayName("OnlineArtReceivePacket tracks payload dataLength and does not expose stale words")
+    void receivePacketTracksDataLengthAndPreventsStaleReads() {
+        OnlineArtSendPacket tx = new OnlineArtSendPacket();
+        OnlineArtReceivePacket rx = new OnlineArtReceivePacket();
+
+        tx.makeWriteRegisterRequest(1, 2, 0, 10, 4, new int[]{0x1111, 0x2222, 0x3333, 0x4444});
+        boolean ok = false;
+        for (int i = 0; i < tx.getIndex(); i++) {
+            ok = rx.read(tx.getBuffer(i));
+        }
+        assertTrue(ok);
+        assertEquals(6, rx.getDataLength());
+        assertEquals(0x4444, rx.getData(5));
+
+        tx.makeWriteRegisterRequest(1, 2, 0, 20, 1, new int[]{0x9999});
+        ok = false;
+        for (int i = 0; i < tx.getIndex(); i++) {
+            ok = rx.read(tx.getBuffer(i));
+        }
+        assertTrue(ok);
+        assertEquals(3, rx.getDataLength());
+        assertEquals(0x9999, rx.getData(2));
+        assertEquals(-1, rx.getData(3));
+        assertEquals(-1, rx.getData(5));
+        rx.close();
+        tx.close();
+    }
 }

@@ -778,4 +778,21 @@ public class WebCamTest {
         assertNull(offFxError[0]);
         assertNull(webCam_.stage());
     }
+
+    @Test
+    @DisplayName("blobInfo enforces max size bounds and ScriptValue accepts large base64 frame payloads")
+    void blobInfoDimensionBoundsAndLargeFrameScriptValue() throws Exception {
+        recorder_.traces().clear();
+        webCam_.setNotifyResultBlob("onBlob",
+                "{\"size\":{\"width\":99999,\"height\":224}}");
+        assertFalse(recorder_.traces().isEmpty());
+
+        Field maxField = WebCam.class.getDeclaredField("MAX_NOTIFY_FRAME_LENGTH");
+        maxField.setAccessible(true);
+        int maxLen = maxField.getInt(null);
+        String bigFrame = "A".repeat(12000);
+        String escaped = ken.mizoguch.webviewer.plugin.kit.ScriptValue.literal(
+                bigFrame, maxLen);
+        assertEquals(12002, escaped.length());
+    }
 }

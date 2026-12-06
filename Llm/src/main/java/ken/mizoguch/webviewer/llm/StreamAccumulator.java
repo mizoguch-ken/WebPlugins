@@ -25,7 +25,19 @@ final class StreamAccumulator {
     static final int MAX_TOOL_CALLS = 128;
     static final int MAX_OUTPUT_ITEMS = 256;
     static final int MAX_TOOL_ARGS_CHARS = 1024 * 1024;
+    static final int MAX_TEXT_CHARS = 16 * 1024 * 1024;
     private static final int MAX_CHOICES = 16;
+
+    private static long appendBounded(StringBuilder target, String chunk, long totalChars) {
+        long nextTotal = totalChars + chunk.length();
+        if (nextTotal > MAX_TEXT_CHARS) {
+            throw LlmRemoteException.stream(
+                    LlmI18n.get("llm.stream.textExceedsLimit"),
+                    "stream_limit_exceeded", null);
+        }
+        target.append(chunk);
+        return nextTotal;
+    }
 
     interface EndpointAccumulator {
         boolean accept(String eventType, String data);
@@ -115,12 +127,12 @@ final class StreamAccumulator {
                 }
                 argsDelta = text(fnIn, "arguments");
                 if (argsDelta != null) {
-                    totalArgs += argsDelta.length();
-                    if (totalArgs > MAX_TOOL_ARGS_CHARS) {
+                    if (argsDelta.length() > (MAX_TOOL_ARGS_CHARS - totalArgs)) {
                         throw LlmRemoteException.stream(
                                 LlmI18n.get("llm.stream.toolArgsExceedLimit"),
                                 "stream_limit_exceeded", null);
                     }
+                    totalArgs += argsDelta.length();
                     String prev = text(fnOut, "arguments");
                     fnOut.addProperty("arguments", ((prev == null) ? "" : prev) + argsDelta);
                 }
@@ -144,6 +156,7 @@ final class StreamAccumulator {
         private final TreeMap<Integer, ChoiceBuffer> choices_ = new TreeMap<>();
         private JsonObject usage_;
         private int totalToolArgChars_;
+        private long totalTextChars_;
         private boolean emitted_;
         private boolean receivedAny_;
         private boolean ended_;
@@ -222,7 +235,7 @@ final class StreamAccumulator {
                     reasoning = text(delta, "reasoning");
                 }
                 if ((reasoning != null) && !reasoning.isEmpty()) {
-                    buf.reasoning_.append(reasoning);
+                    totalTextChars_ = appendBounded(buf.reasoning_, reasoning, totalTextChars_);
                     emitted_ = true;
                     if (listener_ != null) {
                         listener_.onReasoning(reasoning);
@@ -230,14 +243,14 @@ final class StreamAccumulator {
                 }
                 String refusal = text(delta, "refusal");
                 if ((refusal != null) && !refusal.isEmpty()) {
-                    buf.refusal_.append(refusal);
+                    totalTextChars_ = appendBounded(buf.refusal_, refusal, totalTextChars_);
                     emitted_ = true;
                 }
             }
 
             String piece = extractText(choice, delta);
             if ((piece != null) && !piece.isEmpty()) {
-                buf.text_.append(piece);
+                totalTextChars_ = appendBounded(buf.text_, piece, totalTextChars_);
                 emitted_ = true;
                 if (listener_ != null) {
                     listener_.onToken(piece);
@@ -381,6 +394,7 @@ final class StreamAccumulator {
         private final TreeMap<Integer, StringBuilder> itemTexts_ = new TreeMap<>();
         private final Map<String, Integer> itemIdToIndex_ = new LinkedHashMap<>();
         private int totalToolArgChars_;
+        private long totalTextChars_;
         private JsonObject usage_;
         private JsonObject whole_;
         private boolean emitted_;
@@ -447,7 +461,7 @@ final class StreamAccumulator {
                     || "response.refusal.delta".equals(kind)) {
                 String delta = text(event, "delta");
                 if ((delta != null) && !delta.isEmpty()) {
-                    text_.append(delta);
+                    totalTextChars_ = appendBounded(text_, delta, totalTextChars_);
                     Integer idx = resolveOptionalIndex(event);
                     if (idx != null) {
                         itemTexts_.computeIfAbsent(idx, ignored -> new StringBuilder())
@@ -462,7 +476,7 @@ final class StreamAccumulator {
                     || "response.reasoning_summary_text.delta".equals(kind)) {
                 String delta = text(event, "delta");
                 if ((delta != null) && !delta.isEmpty()) {
-                    reasoning_.append(delta);
+                    totalTextChars_ = appendBounded(reasoning_, delta, totalTextChars_);
                     emitted_ = true;
                     if (listener_ != null) {
                         listener_.onReasoning(delta);
@@ -546,12 +560,12 @@ final class StreamAccumulator {
             }
             String delta = text(event, "delta");
             if ((delta != null) && !delta.isEmpty()) {
-                totalToolArgChars_ += delta.length();
-                if (totalToolArgChars_ > MAX_TOOL_ARGS_CHARS) {
+                if (delta.length() > (MAX_TOOL_ARGS_CHARS - totalToolArgChars_)) {
                     throw LlmRemoteException.stream(
                             LlmI18n.get("llm.stream.toolArgsExceedLimit"),
                             "stream_limit_exceeded", null);
                 }
+                totalToolArgChars_ += delta.length();
                 String prev = text(item, "arguments");
                 item.addProperty("arguments", ((prev == null) ? "" : prev) + delta);
                 emitted_ = true;
@@ -722,6 +736,7 @@ final class StreamAccumulator {
         private final Map<Integer, ToolBlock> toolBlocks_ = new LinkedHashMap<>();
         private final List<ToolBlock> orderedTools_ = new ArrayList<>();
         private int totalToolArgChars_;
+        private long totalTextChars_;
         private boolean emitted_;
         private boolean receivedAny_;
         private boolean ended_;
@@ -833,7 +848,7 @@ final class StreamAccumulator {
                         } else if ("text".equals(blockType)) {
                             String initial = text(block, "text");
                             if ((initial != null) && !initial.isEmpty()) {
-                                text_.append(initial);
+                                totalTextChars_ = appendBounded(text_, initial, totalTextChars_);
                                 emitted_ = true;
                                 if (listener_ != null) {
                                     listener_.onToken(initial);
@@ -842,7 +857,7 @@ final class StreamAccumulator {
                         } else if ("thinking".equals(blockType)) {
                             String initial = text(block, "thinking");
                             if ((initial != null) && !initial.isEmpty()) {
-                                reasoning_.append(initial);
+                                totalTextChars_ = appendBounded(reasoning_, initial, totalTextChars_);
                                 emitted_ = true;
                                 if (listener_ != null) {
                                     listener_.onReasoning(initial);
@@ -859,7 +874,7 @@ final class StreamAccumulator {
                         if ("text_delta".equals(deltaType)) {
                             String txt = text(delta, "text");
                             if ((txt != null) && !txt.isEmpty()) {
-                                text_.append(txt);
+                                totalTextChars_ = appendBounded(text_, txt, totalTextChars_);
                                 emitted_ = true;
                                 if (listener_ != null) {
                                     listener_.onToken(txt);
@@ -868,7 +883,7 @@ final class StreamAccumulator {
                         } else if ("thinking_delta".equals(deltaType)) {
                             String th = text(delta, "thinking");
                             if ((th != null) && !th.isEmpty()) {
-                                reasoning_.append(th);
+                                totalTextChars_ = appendBounded(reasoning_, th, totalTextChars_);
                                 emitted_ = true;
                                 if (listener_ != null) {
                                     listener_.onReasoning(th);
@@ -878,12 +893,12 @@ final class StreamAccumulator {
                             ToolBlock tb = toolBlocks_.get(blockIdx);
                             String partial = text(delta, "partial_json");
                             if ((tb != null) && (partial != null) && !partial.isEmpty()) {
-                                totalToolArgChars_ += partial.length();
-                                if (totalToolArgChars_ > MAX_TOOL_ARGS_CHARS) {
+                                if (partial.length() > (MAX_TOOL_ARGS_CHARS - totalToolArgChars_)) {
                                     throw LlmRemoteException.stream(
                                             LlmI18n.get("llm.stream.toolArgsExceedLimit"),
                                             "stream_limit_exceeded", null);
                                 }
+                                totalToolArgChars_ += partial.length();
                                 tb.appendArgs(partial);
                                 emitted_ = true;
                                 if (listener_ != null) {

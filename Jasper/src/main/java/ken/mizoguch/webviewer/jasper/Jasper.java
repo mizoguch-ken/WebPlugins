@@ -8,13 +8,19 @@ import com.google.gson.JsonPrimitive;
 import com.google.gson.JsonSyntaxException;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.ObjectInputFilter;
+import java.io.ObjectInputStream;
+import java.io.ObjectStreamClass;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.CodeSource;
 import java.util.ArrayList;
@@ -31,6 +37,10 @@ import javax.print.PrintService;
 import javax.print.PrintServiceLookup;
 import javax.print.attribute.HashPrintServiceAttributeSet;
 import javax.print.attribute.standard.PrinterName;
+import javax.xml.stream.XMLInputFactory;
+import javax.xml.stream.XMLStreamConstants;
+import javax.xml.stream.XMLStreamException;
+import javax.xml.stream.XMLStreamReader;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import ken.mizoguch.webviewer.plugin.kit.PluginSupport;
@@ -53,7 +63,6 @@ import net.sf.jasperreports.engine.export.JRPrintServiceExporter;
 import net.sf.jasperreports.engine.export.JRTextExporter;
 import net.sf.jasperreports.engine.export.ooxml.JRDocxExporter;
 import net.sf.jasperreports.engine.export.ooxml.JRXlsxExporter;
-import net.sf.jasperreports.engine.util.JRLoader;
 import net.sf.jasperreports.engine.xml.JRXmlLoader;
 import net.sf.jasperreports.export.SimpleExporterInput;
 import net.sf.jasperreports.export.SimpleOutputStreamExporterOutput;
@@ -70,6 +79,9 @@ public class Jasper extends PluginSupport {
 
     private static final String FUNCTION_NAME = "jasper";
     private static final PluginI18n.Bundle I18N = PluginI18n.bundle(Jasper.class);
+    static final String PROPERTY_ALLOW_REMOTE_ORIGIN = "decotofu.jasper.allowRemoteOrigin";
+    static final String PROPERTY_ALLOW_COMPILE = "decotofu.jasper.allowCompile";
+    private static final long MAX_JRXML_BYTES = 16L * 1024L * 1024L;
 
     private enum DataKind {
         NONE,
@@ -136,16 +148,123 @@ public class Jasper extends PluginSupport {
      * @throws JRException
      */
     public void jasper(String path) throws JRException {
+        ensureOriginAllowedOrThrow();
         Path file = getPath(path);
 
         if (file == null) {
             return;
         }
-        Object loaded = withPluginClassLoader(() -> JRLoader.loadObject(file.toFile()));
+        Object loaded = withPluginClassLoader(() -> loadJasperObjectFiltered(file));
         if (!(loaded instanceof JasperReport)) {
             throw new JRException(I18N.get(this, "jasper.report.invalid", file.getFileName()));
         }
         report_ = (JasperReport) loaded;
+    }
+
+    private Object loadJasperObjectFiltered(Path file) throws JRException {
+        try (InputStream fis = Files.newInputStream(file);
+                InputStream bis = new BufferedInputStream(fis);
+                ObjectInputStream ois = new ObjectInputStream(bis) {
+                    @Override
+                    protected Class<?> resolveClass(ObjectStreamClass desc)
+                            throws IOException, ClassNotFoundException {
+                        try {
+                            return Class.forName(desc.getName(), false, Jasper.class.getClassLoader());
+                        } catch (ClassNotFoundException ex) {
+                            return super.resolveClass(desc);
+                        }
+                    }
+                }) {
+            ois.setObjectInputFilter(Jasper::filterJasperDeserialization);
+            return ois.readObject();
+        } catch (IOException | ClassNotFoundException | SecurityException ex) {
+            throw new JRException(I18N.get(this, "jasper.report.invalid", file.getFileName()), ex);
+        }
+    }
+
+    private static ObjectInputFilter.Status filterJasperDeserialization(ObjectInputFilter.FilterInfo info) {
+        if ((info.depth() > 64L) || (info.references() > 50_000L)
+                || (info.arrayLength() > 100_000L) || (info.streamBytes() > (32L * 1024L * 1024L))) {
+            return ObjectInputFilter.Status.REJECTED;
+        }
+        Class<?> serialClass = info.serialClass();
+        if (serialClass == null) {
+            return ObjectInputFilter.Status.UNDECIDED;
+        }
+        Class<?> target = serialClass;
+        while (target.isArray()) {
+            target = target.getComponentType();
+        }
+        if (target.isPrimitive() || (target == Object.class) || (target == String.class)
+                || Enum.class.isAssignableFrom(target)) {
+            return ObjectInputFilter.Status.ALLOWED;
+        }
+        String name = target.getName();
+        if (isAllowedJasperClass(name)) {
+            return ObjectInputFilter.Status.ALLOWED;
+        }
+        return ObjectInputFilter.Status.REJECTED;
+    }
+
+    private static boolean isAllowedJasperClass(String name) {
+        if (name.startsWith("net.sf.jasperreports.") || name.startsWith("java.awt.geom.")) {
+            return true;
+        }
+        return switch (name) {
+            case "java.lang.Boolean",
+                    "java.lang.Byte",
+                    "java.lang.Character",
+                    "java.lang.Double",
+                    "java.lang.Float",
+                    "java.lang.Integer",
+                    "java.lang.Long",
+                    "java.lang.Number",
+                    "java.lang.Short",
+                    "java.lang.StringBuffer",
+                    "java.lang.StringBuilder",
+                    "java.math.BigDecimal",
+                    "java.math.BigInteger",
+                    "java.awt.Color",
+                    "java.awt.Dimension",
+                    "java.awt.Font",
+                    "java.awt.Insets",
+                    "java.awt.Point",
+                    "java.awt.Rectangle",
+                    "java.util.ArrayList",
+                    "java.util.Arrays$ArrayList",
+                    "java.util.Calendar",
+                    "java.util.Collections$EmptyList",
+                    "java.util.Collections$EmptyMap",
+                    "java.util.Collections$EmptySet",
+                    "java.util.Collections$SingletonList",
+                    "java.util.Collections$SingletonMap",
+                    "java.util.Collections$SingletonSet",
+                    "java.util.Collections$UnmodifiableCollection",
+                    "java.util.Collections$UnmodifiableList",
+                    "java.util.Collections$UnmodifiableMap",
+                    "java.util.Collections$UnmodifiableRandomAccessList",
+                    "java.util.Collections$UnmodifiableSet",
+                    "java.util.Date",
+                    "java.util.EnumMap",
+                    "java.util.EnumSet",
+                    "java.util.GregorianCalendar",
+                    "java.util.HashMap",
+                    "java.util.HashSet",
+                    "java.util.Hashtable",
+                    "java.util.LinkedHashMap",
+                    "java.util.LinkedHashSet",
+                    "java.util.LinkedList",
+                    "java.util.Locale",
+                    "java.util.Map$Entry",
+                    "java.util.Properties",
+                    "java.util.SimpleTimeZone",
+                    "java.util.TimeZone",
+                    "java.util.TreeMap",
+                    "java.util.TreeSet",
+                    "java.util.UUID",
+                    "java.util.Vector" -> true;
+            default -> name.startsWith("java.text.");
+        };
     }
 
     /**
@@ -154,13 +273,15 @@ public class Jasper extends PluginSupport {
      * @throws JRException
      */
     public void jrxml(String path) throws JRException {
+        ensureOriginAllowedOrThrow();
+        ensureCompileAllowedOrThrow();
         Path file = getPath(path);
 
         if (file == null) {
             return;
         }
         report_ = withPluginClassLoader(() -> {
-            JasperDesign design = JRXmlLoader.load(file.toFile());
+            JasperDesign design = loadSafeJrxml(file);
             return JasperCompileManager.getInstance(buildCompilerContext()).compile(design);
         });
     }
@@ -174,6 +295,14 @@ public class Jasper extends PluginSupport {
      * @throws JRException on compile failure
      */
     public Boolean compile(String jrxmlPath, String jasperPath) throws JRException {
+        if (!isOriginAllowed()) {
+            logError(I18N.get(this, "jasper.origin.remoteDenied"));
+            return false;
+        }
+        if (!isCompileAllowed()) {
+            logError(I18N.get(this, "jasper.compile.disabled"));
+            return false;
+        }
         Path src = getPath(jrxmlPath);
         if (src == null) {
             return false;
@@ -183,11 +312,103 @@ public class Jasper extends PluginSupport {
             return false;
         }
         withPluginClassLoader(() -> {
+            JasperDesign design = loadSafeJrxml(src);
             JasperCompileManager.getInstance(buildCompilerContext())
-                    .compileToFile(src.toString(), dst.toString());
+                    .compileToFile(design, dst.toString());
             return null;
         });
         return true;
+    }
+
+    private boolean isOriginAllowed() {
+        return isLocalOrigin() || Boolean.getBoolean(PROPERTY_ALLOW_REMOTE_ORIGIN);
+    }
+
+    private static boolean isCompileAllowed() {
+        String prop = System.getProperty(PROPERTY_ALLOW_COMPILE);
+        return (prop == null) || Boolean.parseBoolean(prop.trim());
+    }
+
+    private void ensureOriginAllowedOrThrow() throws JRException {
+        if (!isOriginAllowed()) {
+            String msg = I18N.get(this, "jasper.origin.remoteDenied");
+            logError(msg);
+            throw new JRException(msg);
+        }
+    }
+
+    private void ensureCompileAllowedOrThrow() throws JRException {
+        if (!isCompileAllowed()) {
+            String msg = I18N.get(this, "jasper.compile.disabled");
+            logError(msg);
+            throw new JRException(msg);
+        }
+    }
+
+    private JasperDesign loadSafeJrxml(Path file) throws JRException {
+        if (!Files.isRegularFile(file)) {
+            String msg = I18N.get(this, "jasper.path.incorrect", file.getFileName());
+            logError(msg);
+            throw new JRException(msg);
+        }
+        byte[] xmlBytes;
+        try {
+            long size = Files.size(file);
+            if (size > MAX_JRXML_BYTES) {
+                String msg = I18N.get(this, "jasper.jrxml.unsafeXml");
+                logError(msg);
+                throw new JRException(msg);
+            }
+            xmlBytes = Files.readAllBytes(file);
+        } catch (IOException ex) {
+            throw new JRException(I18N.get(this, "jasper.path.incorrect", file.getFileName()), ex);
+        }
+        if (xmlBytes.length > MAX_JRXML_BYTES) {
+            String msg = I18N.get(this, "jasper.jrxml.unsafeXml");
+            logError(msg);
+            throw new JRException(msg);
+        }
+        validateJrxmlXml(xmlBytes);
+        return JRXmlLoader.load(new ByteArrayInputStream(xmlBytes));
+    }
+
+    private void validateJrxmlXml(byte[] xmlBytes) throws JRException {
+        XMLInputFactory factory = XMLInputFactory.newFactory();
+        factory.setProperty(XMLInputFactory.SUPPORT_DTD, Boolean.FALSE);
+        factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, Boolean.FALSE);
+        factory.setProperty(XMLInputFactory.IS_REPLACING_ENTITY_REFERENCES, Boolean.FALSE);
+        XMLStreamReader reader = null;
+        try {
+            reader = factory.createXMLStreamReader(new ByteArrayInputStream(xmlBytes));
+            while (reader.hasNext()) {
+                int eventType = reader.next();
+                if ((eventType == XMLStreamConstants.DTD)
+                        || (eventType == XMLStreamConstants.ENTITY_DECLARATION)
+                        || (eventType == XMLStreamConstants.NOTATION_DECLARATION)
+                        || ((eventType == XMLStreamConstants.ENTITY_REFERENCE)
+                                && !isPredefinedXmlEntity(reader.getLocalName()))) {
+                    String msg = I18N.get(this, "jasper.jrxml.unsafeXml");
+                    logError(msg);
+                    throw new JRException(msg);
+                }
+            }
+        } catch (XMLStreamException | IllegalArgumentException ex) {
+            String msg = I18N.get(this, "jasper.jrxml.unsafeXml");
+            logError(msg);
+            throw new JRException(msg, ex);
+        } finally {
+            if (reader != null) {
+                try {
+                    reader.close();
+                } catch (XMLStreamException ignored) {
+                }
+            }
+        }
+    }
+
+    private static boolean isPredefinedXmlEntity(String name) {
+        return "amp".equals(name) || "lt".equals(name) || "gt".equals(name)
+                || "quot".equals(name) || "apos".equals(name);
     }
 
     /**
@@ -296,9 +517,20 @@ public class Jasper extends PluginSupport {
             logError(I18N.get(this, "jasper.path.incorrectNull"));
             return null;
         }
-        Path file = SandboxPath.resolve(webPath(), null, path);
+        Path root = webPath();
+        Path file = SandboxPath.resolve(root, null, path);
         if (file == null) {
             logError(I18N.get(this, "jasper.path.incorrect", path));
+            return null;
+        }
+        if (root != null) {
+            Path normalizedRoot = root.toAbsolutePath().normalize();
+            Path pluginsDir = normalizedRoot.resolve("plugins").normalize();
+            Path normalizedFile = file.toAbsolutePath().normalize();
+            if (normalizedFile.equals(pluginsDir) || normalizedFile.startsWith(pluginsDir)) {
+                logError(I18N.get(this, "jasper.path.incorrect", path));
+                return null;
+            }
         }
         return file;
     }
@@ -828,6 +1060,11 @@ public class Jasper extends PluginSupport {
     }
 
     @Override
+    public PopupPolicy popupPolicy() {
+        return PopupPolicy.ISOLATED;
+    }
+
+    @Override
     public void initialize(WebViewerPlugin webViewer) {
         super.initialize(webViewer);
     }
@@ -839,6 +1076,11 @@ public class Jasper extends PluginSupport {
 
     @Override
     public void state(Worker.State state) {
+        if ((state == Worker.State.SCHEDULED) || (state == Worker.State.CANCELLED)) {
+            report_ = null;
+            clearParameters();
+            clearData();
+        }
     }
 
     @Override

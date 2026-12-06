@@ -30,10 +30,12 @@ import java.util.Base64;
 import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
+import javafx.concurrent.Worker;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import ken.mizoguch.webviewer.plugin.kit.PluginSupport;
 import ken.mizoguch.webviewer.plugin.kit.SandboxPath;
@@ -46,12 +48,14 @@ public class Db extends PluginSupport {
 
     private static final String FUNCTION_NAME = "db";
     private static final PluginI18n.Bundle I18N = PluginI18n.bundle(Db.class);
+    static final String PROPERTY_ALLOW_ANY_WEB_DRIVER_PATH = "decotofu.db.allowAnyWebDriverPath";
+    static final String PROPERTY_ALLOW_REMOTE_ORIGIN = "decotofu.db.allowRemoteOrigin";
 
     private final Object connLock_ = new Object();
     private volatile Connection conn_;
     private volatile URLClassLoader loader_;
-    private int queryTimeout_;
-    private int maxRows_;
+    private volatile int queryTimeout_;
+    private volatile int maxRows_;
     private volatile String lastError_;
     private final Gson gson_ = new GsonBuilder().serializeNulls().create();
     private final JsApi jsApi_ = new JsApi();
@@ -90,12 +94,13 @@ public class Db extends PluginSupport {
      */
     public String status() {
         JsonObject status = new JsonObject();
-        boolean connected = isConnected();
+        Connection conn = conn_;
+        boolean connected = isConnected(conn);
         status.addProperty("connected", connected);
         Boolean autoCommit = null;
         if (connected) {
             try {
-                autoCommit = conn_.getAutoCommit();
+                autoCommit = conn.getAutoCommit();
             } catch (SQLException ignored) {
             }
         }
@@ -119,8 +124,14 @@ public class Db extends PluginSupport {
      */
     public Boolean connect(String libraryPath, String url, String user, String pass)
             throws MalformedURLException, ClassNotFoundException, SQLException {
+        if (!checkCallerOriginAllowed()) {
+            return null;
+        }
         if ((libraryPath == null) || (url == null)) {
             logError(I18N.get(this, "db.arg.incorrect"));
+            return null;
+        }
+        if (!isValidJdbcUrl(url)) {
             return null;
         }
         Path path = resolveDriverLibrary(libraryPath);
@@ -144,8 +155,14 @@ public class Db extends PluginSupport {
      */
     public Boolean connectWithLibraries(String libraryPathsJson, String url, String user, String pass)
             throws MalformedURLException, ClassNotFoundException, SQLException {
+        if (!checkCallerOriginAllowed()) {
+            return null;
+        }
         if ((libraryPathsJson == null) || (url == null)) {
             logError(I18N.get(this, "db.arg.incorrect"));
+            return null;
+        }
+        if (!isValidJdbcUrl(url)) {
             return null;
         }
         JsonArray list;
@@ -191,14 +208,54 @@ public class Db extends PluginSupport {
         return wasConnected;
     }
 
+    private boolean checkCallerOriginAllowed() {
+        if (!isLocalOrigin() && !Boolean.getBoolean(PROPERTY_ALLOW_REMOTE_ORIGIN)) {
+            logError(I18N.get(this, "db.origin.remoteDenied"));
+            return false;
+        }
+        return true;
+    }
+
+    private boolean isValidJdbcUrl(String url) {
+        String trimmed = url.trim();
+        if (!trimmed.regionMatches(true, 0, "jdbc:", 0, 5) || (trimmed.length() <= 5)) {
+            logError(I18N.get(this, "db.url.invalid"));
+            return false;
+        }
+        for (int i = 0; i < url.length(); i++) {
+            char c = url.charAt(i);
+            if ((c == '\0') || (c == '\r') || (c == '\n')) {
+                logError(I18N.get(this, "db.url.invalid"));
+                return false;
+            }
+        }
+        return true;
+    }
+
     private Path resolveDriverLibrary(String libraryPath) {
-        // the library of the driver is taken from the directory of the page : a library
-        // given from an other directory is refused, because the WebViewer would run the
-        // code of any file of the computer
-        Path path = SandboxPath.resolve(webPath(), null, libraryPath);
+        // the library of the driver is taken from web/plugins/lib/ inside webPath() by default
+        // so user-writable web directories cannot stage executable driver JARs
+        Path root = webPath();
+        Path path = SandboxPath.resolve(root, null, libraryPath);
         if (path == null) {
             logError(I18N.get(this, "db.arg.incorrect"));
             return null;
+        }
+        Path fileName = path.getFileName();
+        if ((fileName == null) || !fileName.toString().toLowerCase(Locale.ROOT).endsWith(".jar")) {
+            logError(I18N.get(this, "db.arg.incorrect"));
+            return null;
+        }
+        boolean allowAnyWebPath = Boolean.getBoolean(PROPERTY_ALLOW_ANY_WEB_DRIVER_PATH);
+        Path libDir = allowAnyWebPath
+                ? null
+                : root.toAbsolutePath().normalize().resolve("plugins").resolve("lib").normalize();
+        if (!allowAnyWebPath) {
+            Path normalized = path.toAbsolutePath().normalize();
+            if (!normalized.startsWith(libDir) || normalized.equals(libDir)) {
+                logError(I18N.get(this, "db.driver.outsideLibDir"));
+                return null;
+            }
         }
         if (!Files.exists(path)) {
             logError(I18N.get(this, "db.file.notFound"));
@@ -207,6 +264,17 @@ public class Db extends PluginSupport {
         if (!Files.isRegularFile(path)) {
             logError(I18N.get(this, "db.file.notRegular"));
             return null;
+        }
+        if (!allowAnyWebPath) {
+            try {
+                if (!Files.isDirectory(libDir) || !path.toRealPath().startsWith(libDir.toRealPath())) {
+                    logError(I18N.get(this, "db.driver.outsideLibDir"));
+                    return null;
+                }
+            } catch (IOException ex) {
+                logError(I18N.get(this, "db.driver.outsideLibDir"));
+                return null;
+            }
         }
         return path;
     }
@@ -261,11 +329,15 @@ public class Db extends PluginSupport {
      * @return true when a database connection is open
      */
     public Boolean isConnected() {
-        if (conn_ == null) {
+        return isConnected(conn_);
+    }
+
+    private static boolean isConnected(Connection conn) {
+        if (conn == null) {
             return false;
         }
         try {
-            return !conn_.isClosed();
+            return !conn.isClosed();
         } catch (SQLException ex) {
             return false;
         }
@@ -277,13 +349,14 @@ public class Db extends PluginSupport {
      * @return {@code true} when connected and valid
      */
     public Boolean ping() {
-        if (conn_ == null) {
+        Connection conn = conn_;
+        if (conn == null) {
             logError(I18N.get(this, "db.notConnected"));
             return false;
         }
         try {
             int timeout = Math.max(1, (queryTimeout_ > 0) ? queryTimeout_ : 5);
-            return !conn_.isClosed() && conn_.isValid(timeout);
+            return !conn.isClosed() && conn.isValid(timeout);
         } catch (SQLException ex) {
             logException(ex);
             return false;
@@ -297,7 +370,8 @@ public class Db extends PluginSupport {
      * @throws java.sql.SQLException
      */
     public Boolean setAutoCommit(Boolean autoCommit) throws SQLException {
-        if (conn_ == null) {
+        Connection conn = conn_;
+        if (conn == null) {
             logError(I18N.get(this, "db.notConnected"));
             return false;
         }
@@ -305,7 +379,7 @@ public class Db extends PluginSupport {
             logError(I18N.get(this, "db.arg.incorrect"));
             return false;
         }
-        conn_.setAutoCommit(autoCommit);
+        conn.setAutoCommit(autoCommit);
         return true;
     }
 
@@ -315,11 +389,12 @@ public class Db extends PluginSupport {
      * @throws java.sql.SQLException
      */
     public Boolean getAutoCommit() throws SQLException {
-        if (conn_ == null) {
+        Connection conn = conn_;
+        if (conn == null) {
             logError(I18N.get(this, "db.notConnected"));
             return null;
         }
-        return conn_.getAutoCommit();
+        return conn.getAutoCommit();
     }
 
     /**
@@ -328,11 +403,12 @@ public class Db extends PluginSupport {
      * @throws java.sql.SQLException
      */
     public Boolean commit() throws SQLException {
-        if (conn_ == null) {
+        Connection conn = conn_;
+        if (conn == null) {
             logError(I18N.get(this, "db.notConnected"));
             return false;
         }
-        conn_.commit();
+        conn.commit();
         return true;
     }
 
@@ -342,11 +418,12 @@ public class Db extends PluginSupport {
      * @throws java.sql.SQLException
      */
     public Boolean rollback() throws SQLException {
-        if (conn_ == null) {
+        Connection conn = conn_;
+        if (conn == null) {
             logError(I18N.get(this, "db.notConnected"));
             return false;
         }
-        conn_.rollback();
+        conn.rollback();
         return true;
     }
 
@@ -463,7 +540,8 @@ public class Db extends PluginSupport {
     }
 
     private String executeQuery(String sql, boolean typed) throws SQLException {
-        if (conn_ == null) {
+        Connection conn = conn_;
+        if (conn == null) {
             logError(I18N.get(this, "db.notConnected"));
             return null;
         }
@@ -471,7 +549,7 @@ public class Db extends PluginSupport {
             logError(I18N.get(this, "db.arg.incorrect"));
             return null;
         }
-        try (Statement stmt = conn_.createStatement()) {
+        try (Statement stmt = conn.createStatement()) {
             configureStatement(stmt);
             try (ResultSet rs = stmt.executeQuery(sql)) {
                 return typed ? resultSetToTypedJson(rs) : resultSetToJson(rs);
@@ -503,7 +581,8 @@ public class Db extends PluginSupport {
     }
 
     private String executeQueryParams(String sql, String paramsJson, boolean typed) throws SQLException {
-        if (conn_ == null) {
+        Connection conn = conn_;
+        if (conn == null) {
             logError(I18N.get(this, "db.notConnected"));
             return null;
         }
@@ -515,7 +594,7 @@ public class Db extends PluginSupport {
         if (params == null) {
             return null;
         }
-        try (PreparedStatement stmt = conn_.prepareStatement(sql)) {
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             configureStatement(stmt);
             bindParameters(stmt, params);
             try (ResultSet rs = stmt.executeQuery()) {
@@ -531,9 +610,10 @@ public class Db extends PluginSupport {
      * @throws java.sql.SQLException
      */
     public Integer update(String sql) throws SQLException {
-        if (conn_ != null) {
+        Connection conn = conn_;
+        if (conn != null) {
             if (sql != null) {
-                try (Statement stmt = conn_.createStatement()) {
+                try (Statement stmt = conn.createStatement()) {
                     configureStatement(stmt);
                     return stmt.executeUpdate(sql);
                 }
@@ -554,7 +634,8 @@ public class Db extends PluginSupport {
      * @throws java.sql.SQLException
      */
     public Integer updateParams(String sql, String paramsJson) throws SQLException {
-        if (conn_ == null) {
+        Connection conn = conn_;
+        if (conn == null) {
             logError(I18N.get(this, "db.notConnected"));
             return null;
         }
@@ -566,7 +647,7 @@ public class Db extends PluginSupport {
         if (params == null) {
             return null;
         }
-        try (PreparedStatement stmt = conn_.prepareStatement(sql)) {
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             configureStatement(stmt);
             bindParameters(stmt, params);
             return stmt.executeUpdate();
@@ -581,13 +662,14 @@ public class Db extends PluginSupport {
      * @throws SQLException on metadata query failure
      */
     public String getTables() throws SQLException {
-        if (conn_ == null) {
+        Connection conn = conn_;
+        if (conn == null) {
             logError(I18N.get(this, "db.notConnected"));
             return null;
         }
-        DatabaseMetaData meta = conn_.getMetaData();
+        DatabaseMetaData meta = conn.getMetaData();
         JsonArray tables = new JsonArray();
-        try (ResultSet rs = meta.getTables(conn_.getCatalog(), null, "%", new String[]{"TABLE", "VIEW"})) {
+        try (ResultSet rs = meta.getTables(conn.getCatalog(), null, "%", new String[]{"TABLE", "VIEW"})) {
             while (rs.next()) {
                 JsonObject obj = new JsonObject();
                 obj.addProperty("catalog", rs.getString("TABLE_CAT"));
@@ -609,7 +691,8 @@ public class Db extends PluginSupport {
      * @throws SQLException on metadata query failure
      */
     public String getColumns(String table) throws SQLException {
-        if (conn_ == null) {
+        Connection conn = conn_;
+        if (conn == null) {
             logError(I18N.get(this, "db.notConnected"));
             return null;
         }
@@ -624,9 +707,9 @@ public class Db extends PluginSupport {
             schema = tbl.substring(0, dot);
             tbl = tbl.substring(dot + 1);
         }
-        DatabaseMetaData meta = conn_.getMetaData();
+        DatabaseMetaData meta = conn.getMetaData();
         JsonArray columns = new JsonArray();
-        try (ResultSet rs = meta.getColumns(conn_.getCatalog(), schema, tbl, "%")) {
+        try (ResultSet rs = meta.getColumns(conn.getCatalog(), schema, tbl, "%")) {
             while (rs.next()) {
                 JsonObject obj = new JsonObject();
                 obj.addProperty("name", rs.getString("COLUMN_NAME"));
@@ -790,8 +873,22 @@ public class Db extends PluginSupport {
     }
 
     @Override
+    public PopupPolicy popupPolicy() {
+        return PopupPolicy.ISOLATED;
+    }
+
+    @Override
     public String functionName() {
         return FUNCTION_NAME;
+    }
+
+    @Override
+    public void state(Worker.State state) {
+        if ((state == Worker.State.SCHEDULED) || (state == Worker.State.CANCELLED)) {
+            closeConnection();
+            queryTimeout_ = 0;
+            maxRows_ = 0;
+        }
     }
 
     @Override

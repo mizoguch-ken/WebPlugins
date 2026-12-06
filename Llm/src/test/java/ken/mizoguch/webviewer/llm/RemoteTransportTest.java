@@ -79,6 +79,12 @@ class RemoteTransportTest {
         assertThrows(LlmRemoteException.class,
                 () -> RemoteConfig.parseAndMerge(null,
                         "{\"baseUrl\":\"http://127.0.0.1:8080/v1\",\"headers\":{\"X-Test\":\"a\\nb\"}}"));
+
+        RemoteConfig crossOrigin = RemoteConfig.parseAndMerge(azure, "https://other.example.com/v1");
+        assertEquals(null, crossOrigin.apiKey());
+        assertTrue(crossOrigin.headers().isEmpty());
+        assertTrue(crossOrigin.queryParams().isEmpty());
+        assertFalse(crossOrigin.toPublicJson("idle").get("keySet").getAsBoolean());
     }
 
     @Test

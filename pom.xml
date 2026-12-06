@@ -44,7 +44,6 @@
         <openblas.version>0.3.34-1.5.14</openblas.version>
         <opencv.version>4.14.0-1.5.14</opencv.version>
         <videoinput.version>0.200-1.5.9</videoinput.version>
-        <ffmpeg.version>8.1.2-1.5.14</ffmpeg.version>
     </properties>
 
     <modules>
@@ -65,6 +64,7 @@
         <module>OnlineArt</module>
         <module>Printer</module>
         <module>Serial</module>
+        <module>WebAuto</module>
         <module>WebCam</module>
     </modules>
 
@@ -169,21 +169,6 @@
                 <groupId>org.bytedeco</groupId>
                 <artifactId>videoinput</artifactId>
                 <version>${videoinput.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>org.bytedeco</groupId>
-                <artifactId>javacv-platform</artifactId>
-                <version>${javacv.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>org.bytedeco</groupId>
-                <artifactId>opencv-platform</artifactId>
-                <version>${opencv.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>org.bytedeco</groupId>
-                <artifactId>ffmpeg-platform</artifactId>
-                <version>${ffmpeg.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.junit.jupiter</groupId>

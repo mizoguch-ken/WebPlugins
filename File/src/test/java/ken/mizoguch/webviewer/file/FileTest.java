@@ -386,6 +386,16 @@ class FileTest {
             plugin.state(Worker.State.RUNNING);
             assertNull(plugin.readerReadLine(), "reload must close active reader");
             assertFalse(plugin.exists(nested.toString()), "reload must revoke external approvals");
+
+            Files.createDirectories(tempDir.resolve("plugins"));
+            Files.writeString(tempDir.resolve("plugins").resolve("Secret.jar"), "x");
+            assertThrows(IOException.class, () -> plugin.writeAsText("plugins/Secret.jar", "bad", null));
+            assertThrows(IOException.class, () -> plugin.mv("plugins/Secret.jar", "moved.jar"));
+            Files.writeString(tempDir.resolve("plain.txt"), "ok");
+            assertThrows(IOException.class, () -> plugin.mv("plain.txt", "plugins/Here.jar"));
+            assertFalse(plugin.rm("plugins/Secret.jar"));
+            String oversizedBase64 = "A".repeat((16 * 1024 * 1024 * 2) + 8);
+            assertFalse(plugin.writeAsBase64("too-big.bin", oversizedBase64));
         } finally {
             try (var walk = Files.walk(externalDir)) {
                 walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {

@@ -86,5 +86,7 @@ public class SandboxPathTest {
         }
         assertNull(SandboxPath.resolve(directory, null, "outside-link/secret.txt"));
         assertNull(SandboxPath.resolve(directory, null, "outside-link/new.txt"));
+        assertNull(SandboxPath.resolve(directory.resolve("outside-link"), null, "~/"));
+        assertNull(SandboxPath.resolve(directory.resolve("outside-link").resolve("deep"), null, "file.txt"));
     }
 }

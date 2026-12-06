@@ -1,0 +1,7 @@
+*** Third Party Licenses ***
+
+WebAuto bundles webviewer-plugin-kit (written for the WebPlugins project) and relies exclusively
+on standard JDK 21 APIs (java.net.http, java.desktop) and JavaFX modules provided by the host JDK.
+
+webviewer-plugin-api and Gson (Apache-2.0) are supplied at runtime by the host WebViewer.
+No external third-party libraries are shaded into WebAuto.jar.

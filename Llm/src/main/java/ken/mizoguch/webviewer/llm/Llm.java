@@ -172,6 +172,11 @@ public final class Llm extends PluginSupport {
     }
 
     @Override
+    public PopupPolicy popupPolicy() {
+        return PopupPolicy.ISOLATED;
+    }
+
+    @Override
     public void initialize(WebViewerPlugin webViewer) {
         super.initialize(webViewer);
         webPath_ = webPath();

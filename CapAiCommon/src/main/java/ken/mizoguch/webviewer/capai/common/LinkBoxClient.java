@@ -27,6 +27,7 @@ public final class LinkBoxClient {
     private static final PluginI18n.Bundle I18N = PluginI18n.bundle(LinkBoxClient.class);
 
     private final EventListenerList eventListenerList_;
+    private final Object connectionLock_ = new Object();
 
     private volatile InetAddress serverAddress_;
     private InetSocketAddress inetSocketAddress_;
@@ -199,7 +200,7 @@ public final class LinkBoxClient {
                     request.append(Integer.toString(port));
                 }
 
-                result = checkErrorCode(sendRequest("PortClose", request.toString(), 5000 + clientTimeout_, 0, socket,
+                result = checkErrorCode(sendRequest("PortClose", request.toString(), 5000L + clientTimeout_, 0, socket,
                         bufferedReader, printWriter));
             }
         } catch (IOException ex) {
@@ -271,8 +272,7 @@ public final class LinkBoxClient {
      * @return
      */
     public boolean cmdDisconnect() {
-        return checkErrorCode(
-                sendRequest("Disconnect", "Disconnect", clientTimeout_, 0, socket_, bufferedReader_, printWriter_));
+        return checkErrorCode(sendOnConnection("Disconnect", "Disconnect", clientTimeout_, 0));
     }
 
     /**
@@ -281,8 +281,7 @@ public final class LinkBoxClient {
      * @return
      */
     public boolean cmdInitAK() {
-        return checkErrorCode(
-                sendRequest("InitAK", "InitAK", 100 + clientTimeout_, 100, socket_, bufferedReader_, printWriter_));
+        return checkErrorCode(sendOnConnection("InitAK", "InitAK", 100L + clientTimeout_, 100));
     }
 
     /**
@@ -299,8 +298,7 @@ public final class LinkBoxClient {
         if (ch > 0) {
             request.append(ch);
         }
-        return checkErrorCode(
-                sendRequest("Mnt", request.toString(), clientTimeout_, 0, socket_, bufferedReader_, printWriter_));
+        return checkErrorCode(sendOnConnection("Mnt", request.toString(), clientTimeout_, 0));
     }
 
     /**
@@ -322,8 +320,7 @@ public final class LinkBoxClient {
         StringBuilder request = new StringBuilder();
 
         request.append("AddrAK").append(String.format("%04d", unit));
-        return checkErrorCode(
-                sendRequest("AddrAK", request.toString(), clientTimeout_, 0, socket_, bufferedReader_, printWriter_));
+        return checkErrorCode(sendOnConnection("AddrAK", request.toString(), clientTimeout_, 0));
     }
 
     /**
@@ -333,8 +330,7 @@ public final class LinkBoxClient {
      * @return
      */
     public boolean cmdSetAutoATT() {
-        return checkErrorCode(
-                sendRequest("SetAutoATT", "SetAutoATT", clientTimeout_, 0, socket_, bufferedReader_, printWriter_));
+        return checkErrorCode(sendOnConnection("SetAutoATT", "SetAutoATT", clientTimeout_, 0));
     }
 
     /**
@@ -343,8 +339,7 @@ public final class LinkBoxClient {
      * @return
      */
     public boolean cmdClearAutoATT() {
-        return checkErrorCode(
-                sendRequest("ClearAutoATT", "ClearAutoATT", clientTimeout_, 0, socket_, bufferedReader_, printWriter_));
+        return checkErrorCode(sendOnConnection("ClearAutoATT", "ClearAutoATT", clientTimeout_, 0));
     }
 
     /**
@@ -380,7 +375,7 @@ public final class LinkBoxClient {
         if ((normalDirection == null) || (normalLedR == null) || (normalLedG == null) || (normalLedB == null)
                 || (normalSeg == null) || (normalBuz == null)
                 || (answerDirection == null) || (answerLedR == null) || (answerLedG == null) || (answerLedB == null)
-                || (answerSeg == null) || (answerBuz == null) || (view == null)) {
+                || (answerSeg == null) || (answerBuz == null) || !isValidView(view)) {
             return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
         }
         StringBuilder request = new StringBuilder();
@@ -401,8 +396,7 @@ public final class LinkBoxClient {
         request.append(answerBuz.getString());
         request.append(String.format("%04d", unit));
         request.append(String.format("%5s", view));
-        return checkErrorCode(
-                sendRequest("SetL1", request.toString(), clientTimeout_, 0, socket_, bufferedReader_, printWriter_));
+        return checkErrorCode(sendOnConnection("SetL1", request.toString(), clientTimeout_, 0));
     }
 
     /**
@@ -459,14 +453,13 @@ public final class LinkBoxClient {
         for (int i = 0; i < units.size(); i++) {
             Integer unit = units.get(i);
             String view = views.get(i);
-            if ((unit == null) || (view == null)) {
+            if ((unit == null) || !isValidView(view)) {
                 return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
             }
             request.append(String.format("%04d", unit));
             request.append(String.format("%5s", view));
         }
-        return checkErrorCode(
-                sendRequest("SetL1", request.toString(), clientTimeout_, 0, socket_, bufferedReader_, printWriter_));
+        return checkErrorCode(sendOnConnection("SetL1", request.toString(), clientTimeout_, 0));
     }
 
     /**
@@ -647,7 +640,7 @@ public final class LinkBoxClient {
      * @return
      */
     public boolean cmdGetAK() {
-        return checkErrorCode(sendRequest("GetAK", "GetAK", clientTimeout_, 0, socket_, bufferedReader_, printWriter_),
+        return checkErrorCode(sendOnConnection("GetAK", "GetAK", clientTimeout_, 0),
                 LinkBoxEnums.ERROR_AUTO_MODE_OPERATION.getNumber());
     }
 
@@ -661,7 +654,7 @@ public final class LinkBoxClient {
      */
     public boolean cmdStartDev(List<Integer> units) {
         StringBuilder request = new StringBuilder();
-        int count = 0;
+        long count = 0L;
 
         request.append("StartDev");
         if (units != null) {
@@ -671,10 +664,9 @@ public final class LinkBoxClient {
                 }
                 request.append(String.format("%04d", unit));
             }
-            count = 1000 * units.size();
+            count = 1000L * units.size();
         }
-        return checkErrorCode(sendRequest("StartDev", request.toString(), count + clientTimeout_, 0, socket_,
-                bufferedReader_, printWriter_));
+        return checkErrorCode(sendOnConnection("StartDev", request.toString(), count + clientTimeout_, 0));
     }
 
     /**
@@ -685,14 +677,13 @@ public final class LinkBoxClient {
      * @return
      */
     public boolean cmdDemoAK(int unit, String view) {
-        if (view == null) {
+        if (!isValidView(view)) {
             return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
         }
         StringBuilder request = new StringBuilder();
 
         request.append("DemoAK").append(String.format("%04d", unit)).append(String.format("%5s", view));
-        return checkErrorCode(
-                sendRequest("DemoAK", request.toString(), clientTimeout_, 0, socket_, bufferedReader_, printWriter_));
+        return checkErrorCode(sendOnConnection("DemoAK", request.toString(), clientTimeout_, 0));
     }
 
     /**
@@ -707,8 +698,7 @@ public final class LinkBoxClient {
         StringBuilder request = new StringBuilder();
 
         request.append("ClearAK").append(String.format("%04d", unit));
-        return checkErrorCode(
-                sendRequest("ClearAK", request.toString(), clientTimeout_, 0, socket_, bufferedReader_, printWriter_));
+        return checkErrorCode(sendOnConnection("ClearAK", request.toString(), clientTimeout_, 0));
     }
 
     /**
@@ -729,8 +719,7 @@ public final class LinkBoxClient {
             }
             request.append(String.format("%04d", unit));
         }
-        return checkErrorCode(
-                sendRequest("ClearAK", request.toString(), clientTimeout_, 0, socket_, bufferedReader_, printWriter_));
+        return checkErrorCode(sendOnConnection("ClearAK", request.toString(), clientTimeout_, 0));
     }
 
     /**
@@ -744,8 +733,7 @@ public final class LinkBoxClient {
         StringBuilder request = new StringBuilder();
 
         request.append("Lock").append(String.format("%04d", unit));
-        return checkErrorCode(
-                sendRequest("Lock", request.toString(), clientTimeout_, 0, socket_, bufferedReader_, printWriter_));
+        return checkErrorCode(sendOnConnection("Lock", request.toString(), clientTimeout_, 0));
     }
 
     /**
@@ -758,8 +746,7 @@ public final class LinkBoxClient {
         StringBuilder request = new StringBuilder();
 
         request.append("UnLock").append(String.format("%04d", unit));
-        return checkErrorCode(
-                sendRequest("UnLock", request.toString(), clientTimeout_, 0, socket_, bufferedReader_, printWriter_));
+        return checkErrorCode(sendOnConnection("UnLock", request.toString(), clientTimeout_, 0));
     }
 
     /**
@@ -772,8 +759,7 @@ public final class LinkBoxClient {
         StringBuilder request = new StringBuilder();
 
         request.append("GetLock").append(String.format("%04d", unit));
-        return checkErrorCode(
-                sendRequest("GetLock", request.toString(), clientTimeout_, 0, socket_, bufferedReader_, printWriter_));
+        return checkErrorCode(sendOnConnection("GetLock", request.toString(), clientTimeout_, 0));
     }
 
     /**
@@ -786,8 +772,7 @@ public final class LinkBoxClient {
         StringBuilder request = new StringBuilder();
 
         request.append("ClearLock").append(String.format("%04d", unit));
-        return checkErrorCode(sendRequest("ClearLock", request.toString(), clientTimeout_, 0, socket_, bufferedReader_,
-                printWriter_));
+        return checkErrorCode(sendOnConnection("ClearLock", request.toString(), clientTimeout_, 0));
     }
 
     /**
@@ -796,8 +781,7 @@ public final class LinkBoxClient {
      * @return
      */
     public boolean cmdGetErrCode() {
-        return checkErrorCode(
-                sendRequest("GetErrCode", "GetErrCode", clientTimeout_, 0, socket_, bufferedReader_, printWriter_));
+        return checkErrorCode(sendOnConnection("GetErrCode", "GetErrCode", clientTimeout_, 0));
     }
 
     /**
@@ -806,8 +790,7 @@ public final class LinkBoxClient {
      * @return
      */
     public boolean cmdClearErrCode() {
-        return checkErrorCode(
-                sendRequest("ClearErrCode", "ClearErrCode", clientTimeout_, 0, socket_, bufferedReader_, printWriter_));
+        return checkErrorCode(sendOnConnection("ClearErrCode", "ClearErrCode", clientTimeout_, 0));
     }
 
     /**
@@ -842,8 +825,7 @@ public final class LinkBoxClient {
             request.append("<").append(String.format("%03d%03d%03d%03d", Byte.toUnsignedInt(gwy[0]),
                     Byte.toUnsignedInt(gwy[1]), Byte.toUnsignedInt(gwy[2]), Byte.toUnsignedInt(gwy[3]))).append(">");
 
-            return checkErrorCode(sendRequest("SetIPAddr", request.toString(), clientTimeout_, 0, socket_,
-                    bufferedReader_, printWriter_));
+            return checkErrorCode(sendOnConnection("SetIPAddr", request.toString(), clientTimeout_, 0));
         } catch (UnknownHostException ex) {
             exceptionCaught(ex);
         }
@@ -882,8 +864,7 @@ public final class LinkBoxClient {
                                 Byte.toUnsignedInt(adr[1]), Byte.toUnsignedInt(adr[2]), Byte.toUnsignedInt(adr[3])))
                         .append(">");
             }
-            return checkErrorCode(sendRequest("SetHostAddr", request.toString(), clientTimeout_, 0, socket_,
-                    bufferedReader_, printWriter_));
+            return checkErrorCode(sendOnConnection("SetHostAddr", request.toString(), clientTimeout_, 0));
         } catch (UnknownHostException ex) {
             exceptionCaught(ex);
         }
@@ -896,10 +877,8 @@ public final class LinkBoxClient {
      * @return
      */
     public boolean cmdReboot() {
-        if (checkErrorCode(
-                sendRequest("Reboot", "Reboot", clientTimeout_, 0, socket_, bufferedReader_, printWriter_))) {
-            return checkErrorCode(sendRequest("Reboot", "RebootR5F70855", clientTimeout_, 5000, socket_,
-                    bufferedReader_, printWriter_));
+        if (checkErrorCode(sendOnConnection("Reboot", "Reboot", clientTimeout_, 0))) {
+            return checkErrorCode(sendOnConnection("Reboot", "RebootR5F70855", clientTimeout_, 5000));
         }
         return false;
     }
@@ -912,11 +891,11 @@ public final class LinkBoxClient {
         InetAddress address = serverAddress_;
         if (address != null) {
             if (cmdConnect()) {
+                Socket sock = null;
                 try {
-                    closeConnectionResources();
-                    inetSocketAddress_ = new InetSocketAddress(address, clientPort_);
-                    socket_ = new Socket();
-                    socket_.connect(inetSocketAddress_, 30000);
+                    InetSocketAddress endpoint = new InetSocketAddress(address, clientPort_);
+                    sock = new Socket();
+                    sock.connect(endpoint, 30000);
 
                     // Wait for eco mode
                     try {
@@ -924,23 +903,32 @@ public final class LinkBoxClient {
                     } catch (InterruptedException ex) {
                         Thread.currentThread().interrupt();
                         exceptionCaught(ex);
+                        closeQuietly(sock);
                         closeConnectionResources();
                         isRunning_ = false;
                         return false;
                     }
 
-                    bufferedReader_ = new BufferedReader(
-                            new InputStreamReader(socket_.getInputStream(), StandardCharsets.UTF_8));
-                    printWriter_ = new PrintWriter(
-                            new BufferedWriter(new OutputStreamWriter(socket_.getOutputStream(), StandardCharsets.UTF_8)));
+                    BufferedReader br = new BufferedReader(
+                            new InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8));
+                    PrintWriter pw = new PrintWriter(
+                            new BufferedWriter(new OutputStreamWriter(sock.getOutputStream(), StandardCharsets.UTF_8)));
 
-                    isRunning_ = true;
+                    synchronized (connectionLock_) {
+                        closeConnectionResources();
+                        inetSocketAddress_ = endpoint;
+                        socket_ = sock;
+                        bufferedReader_ = br;
+                        printWriter_ = pw;
+                        isRunning_ = true;
+                    }
                     for (LinkBoxClientListener listener : eventListenerList_
                             .getListeners(LinkBoxClientListener.class)) {
                         listener.startLinkBoxClient();
                     }
                     return true;
                 } catch (IOException ex) {
+                    closeQuietly(sock);
                     closeConnectionResources();
                     exceptionCaught(ex);
                 }
@@ -965,9 +953,9 @@ public final class LinkBoxClient {
             cmdDisconnect();
         }
 
+        isRunning_ = false;
         closeConnectionResources();
 
-        isRunning_ = false;
         for (LinkBoxClientListener listener : eventListenerList_.getListeners(LinkBoxClientListener.class)) {
             listener.stopLinkBoxClient();
         }
@@ -980,32 +968,44 @@ public final class LinkBoxClient {
         }
     }
 
+    private void closeQuietly(Socket sock) {
+        if (sock != null) {
+            try {
+                sock.close();
+            } catch (IOException ex) {
+                exceptionCaught(ex);
+            }
+        }
+    }
+
     private void closeConnectionResources() {
-        if (bufferedReader_ != null) {
-            try {
-                bufferedReader_.close();
-            } catch (IOException ex) {
-                exceptionCaught(ex);
-            } finally {
-                bufferedReader_ = null;
+        synchronized (connectionLock_) {
+            if (bufferedReader_ != null) {
+                try {
+                    bufferedReader_.close();
+                } catch (IOException ex) {
+                    exceptionCaught(ex);
+                } finally {
+                    bufferedReader_ = null;
+                }
             }
-        }
 
-        if (printWriter_ != null) {
-            try {
-                printWriter_.close();
-            } finally {
-                printWriter_ = null;
+            if (printWriter_ != null) {
+                try {
+                    printWriter_.close();
+                } finally {
+                    printWriter_ = null;
+                }
             }
-        }
 
-        if (socket_ != null) {
-            try {
-                socket_.close();
-            } catch (IOException ex) {
-                exceptionCaught(ex);
-            } finally {
-                socket_ = null;
+            if (socket_ != null) {
+                try {
+                    socket_.close();
+                } catch (IOException ex) {
+                    exceptionCaught(ex);
+                } finally {
+                    socket_ = null;
+                }
             }
         }
     }
@@ -1021,10 +1021,35 @@ public final class LinkBoxClient {
         }
     }
 
-    synchronized private int sendRequest(String command, String request, int timeout, int wait, Socket sock,
+    private static boolean isValidView(String view) {
+        if ((view == null) || (view.length() > 5)) {
+            return false;
+        }
+        for (int i = 0; i < view.length(); i++) {
+            char c = view.charAt(i);
+            if ((c < 0x20) || (c == 0x7f)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private int sendOnConnection(String command, String request, long timeout, int wait) {
+        Socket sock;
+        BufferedReader br;
+        PrintWriter pw;
+        synchronized (connectionLock_) {
+            sock = socket_;
+            br = bufferedReader_;
+            pw = printWriter_;
+        }
+        return sendRequest(command, request, timeout, wait, sock, br, pw);
+    }
+
+    synchronized private int sendRequest(String command, String request, long timeout, int wait, Socket sock,
             BufferedReader br, PrintWriter pw) {
         StringBuilder buffer = new StringBuilder();
-        int effectiveTimeout = Math.max(0, timeout);
+        int effectiveTimeout = (int) Math.min(Integer.MAX_VALUE, Math.max(0L, timeout));
         int result = LinkBoxEnums.ERROR_REQUEST.getNumber();
 
         for (LinkBoxClientListener listener : eventListenerList_.getListeners(LinkBoxClientListener.class)) {

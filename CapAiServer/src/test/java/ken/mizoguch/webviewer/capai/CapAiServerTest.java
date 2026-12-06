@@ -159,6 +159,7 @@ public class CapAiServerTest {
             com.google.gson.JsonObject status = com.google.gson.JsonParser.parseString(server.status())
                     .getAsJsonObject();
             assertFalse(status.get("running").getAsBoolean());
+            assertEquals(server.isLinkBoxServerRunning(), status.get("running").getAsBoolean());
             assertTrue(status.has("listenPort"));
             assertTrue(status.has("localAddress"));
             assertEquals("server boom", status.get("lastError").getAsString());

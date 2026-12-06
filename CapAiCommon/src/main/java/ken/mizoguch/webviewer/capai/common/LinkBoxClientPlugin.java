@@ -814,6 +814,11 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         writeStackTrace(functionName(), ex);
     }
 
+    @Override
+    public PopupPolicy popupPolicy() {
+        return PopupPolicy.SHARED;
+    }
+
     protected Object buildJsApi(Runnable licensesAction) {
         synchronized (jsApiLock_) {
             if (jsApi_ == null) {

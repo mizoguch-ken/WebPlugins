@@ -40,6 +40,7 @@ public class Ftp extends PluginSupport {
     private static final PluginI18n.Bundle I18N = PluginI18n.bundle(Ftp.class);
     private static final int FTP_TIMEOUT_MILLIS = 30000;
     private static final int TEXT_MAX_LENGTH = 16 * 1024 * 1024;
+    private static final long BINARY_MAX_BYTES = 128L * 1024L * 1024L;
 
     private Path webPath_;
     private final Object ftpLock_ = new Object();
@@ -85,16 +86,18 @@ public class Ftp extends PluginSupport {
      * @return JSON status object
      */
     public String status() {
-        JsonObject status = new JsonObject();
-        status.addProperty("connected", ftpClient_.isConnected());
-        status.addProperty("replyCode", ftpClient_.getReplyCode());
-        status.addProperty("passiveMode",
-                ftpClient_.getDataConnectionMode() == FTPClient.PASSIVE_LOCAL_DATA_CONNECTION_MODE);
-        status.addProperty("timeoutMillis", timeoutMillis_);
-        status.addProperty("controlEncoding", controlEncoding_);
-        status.addProperty("tls", ftpClient_ instanceof FTPSClient);
-        status.addProperty("lastError", lastError_);
-        return gson_.toJson(status);
+        synchronized (ftpLock_) {
+            JsonObject status = new JsonObject();
+            status.addProperty("connected", ftpClient_.isConnected());
+            status.addProperty("replyCode", ftpClient_.getReplyCode());
+            status.addProperty("passiveMode",
+                    ftpClient_.getDataConnectionMode() == FTPClient.PASSIVE_LOCAL_DATA_CONNECTION_MODE);
+            status.addProperty("timeoutMillis", timeoutMillis_);
+            status.addProperty("controlEncoding", controlEncoding_);
+            status.addProperty("tls", ftpClient_ instanceof FTPSClient);
+            status.addProperty("lastError", lastError_);
+            return gson_.toJson(status);
+        }
     }
 
     /**
@@ -112,15 +115,17 @@ public class Ftp extends PluginSupport {
             logError(I18N.get(this, "ftp.arg.incorrect"));
             return;
         }
-        if (ftpClient_.isConnected()) {
-            // the encoding of the control connection is used when the client connects : it can
-            // not be changed while the client is connected, the connection has to be opened
-            // again
-            logError(I18N.get(this, "ftp.charset.failed"));
-            return;
+        synchronized (ftpLock_) {
+            if (ftpClient_.isConnected()) {
+                // the encoding of the control connection is used when the client connects : it can
+                // not be changed while the client is connected, the connection has to be opened
+                // again
+                logError(I18N.get(this, "ftp.charset.failed"));
+                return;
+            }
+            controlEncoding_ = charset;
+            ftpClient_.setControlEncoding(charset);
         }
-        controlEncoding_ = charset;
-        ftpClient_.setControlEncoding(charset);
     }
 
     /**
@@ -129,12 +134,14 @@ public class Ftp extends PluginSupport {
      * @return true when valid
      */
     public Boolean setTimeout(int millis) {
-        if (millis < 0) {
+        if (millis <= 0) {
             logError(I18N.get(this, "ftp.arg.incorrect"));
             return false;
         }
-        timeoutMillis_ = millis;
-        applyTimeout();
+        synchronized (ftpLock_) {
+            timeoutMillis_ = millis;
+            applyTimeout();
+        }
         return true;
     }
 
@@ -143,7 +150,9 @@ public class Ftp extends PluginSupport {
      * @return configured timeout in milliseconds
      */
     public Integer getTimeout() {
-        return timeoutMillis_;
+        synchronized (ftpLock_) {
+            return timeoutMillis_;
+        }
     }
 
     private void applyTimeout() {
@@ -157,15 +166,17 @@ public class Ftp extends PluginSupport {
      * @return @throws java.io.IOException
      */
     public Boolean binary() throws IOException {
-        if (!ftpClient_.isConnected()) {
-            logError(I18N.get(this, "ftp.notConnected"));
+        synchronized (ftpLock_) {
+            if (!ftpClient_.isConnected()) {
+                logError(I18N.get(this, "ftp.notConnected"));
+                return false;
+            }
+            if (ftpClient_.setFileType(FTP.BINARY_FILE_TYPE)) {
+                return true;
+            }
+            logError(I18N.get(this, "ftp.fileType.failed"));
             return false;
         }
-        if (ftpClient_.setFileType(FTP.BINARY_FILE_TYPE)) {
-            return true;
-        }
-        logError(I18N.get(this, "ftp.fileType.failed"));
-        return false;
     }
 
     /**
@@ -173,15 +184,17 @@ public class Ftp extends PluginSupport {
      * @return @throws java.io.IOException
      */
     public Boolean ascii() throws IOException {
-        if (!ftpClient_.isConnected()) {
-            logError(I18N.get(this, "ftp.notConnected"));
+        synchronized (ftpLock_) {
+            if (!ftpClient_.isConnected()) {
+                logError(I18N.get(this, "ftp.notConnected"));
+                return false;
+            }
+            if (ftpClient_.setFileType(FTP.ASCII_FILE_TYPE)) {
+                return true;
+            }
+            logError(I18N.get(this, "ftp.fileType.failed"));
             return false;
         }
-        if (ftpClient_.setFileType(FTP.ASCII_FILE_TYPE)) {
-            return true;
-        }
-        logError(I18N.get(this, "ftp.fileType.failed"));
-        return false;
     }
 
     /**
@@ -318,7 +331,9 @@ public class Ftp extends PluginSupport {
      * @return true when connected to the FTP server
      */
     public Boolean isConnected() {
-        return ftpClient_.isConnected();
+        synchronized (ftpLock_) {
+            return ftpClient_.isConnected();
+        }
     }
 
     /**
@@ -326,7 +341,9 @@ public class Ftp extends PluginSupport {
      * @return last numeric FTP reply code
      */
     public Integer replyCode() {
-        return ftpClient_.getReplyCode();
+        synchronized (ftpLock_) {
+            return ftpClient_.getReplyCode();
+        }
     }
 
     /**
@@ -334,7 +351,9 @@ public class Ftp extends PluginSupport {
      * @return last FTP reply string
      */
     public String replyString() {
-        return ftpClient_.getReplyString();
+        synchronized (ftpLock_) {
+            return ftpClient_.getReplyString();
+        }
     }
 
     /**
@@ -358,9 +377,11 @@ public class Ftp extends PluginSupport {
      * @return
      */
     public Boolean passive() {
-        if (ftpClient_.isConnected()) {
-            ftpClient_.enterLocalPassiveMode();
-            return true;
+        synchronized (ftpLock_) {
+            if (ftpClient_.isConnected()) {
+                ftpClient_.enterLocalPassiveMode();
+                return true;
+            }
         }
         logError(I18N.get(this, "ftp.notConnected"));
         return false;
@@ -371,9 +392,11 @@ public class Ftp extends PluginSupport {
      * @return true when switched to local active mode
      */
     public Boolean active() {
-        if (ftpClient_.isConnected()) {
-            ftpClient_.enterLocalActiveMode();
-            return true;
+        synchronized (ftpLock_) {
+            if (ftpClient_.isConnected()) {
+                ftpClient_.enterLocalActiveMode();
+                return true;
+            }
         }
         logError(I18N.get(this, "ftp.notConnected"));
         return false;
@@ -385,11 +408,13 @@ public class Ftp extends PluginSupport {
      * @throws java.io.IOException
      */
     public Boolean noop() throws IOException {
-        if (!ftpClient_.isConnected()) {
-            logError(I18N.get(this, "ftp.notConnected"));
-            return false;
+        synchronized (ftpLock_) {
+            if (!ftpClient_.isConnected()) {
+                logError(I18N.get(this, "ftp.notConnected"));
+                return false;
+            }
+            return ftpClient_.sendNoOp();
         }
-        return ftpClient_.sendNoOp();
     }
 
     /**
@@ -397,12 +422,13 @@ public class Ftp extends PluginSupport {
      * @return @throws java.io.IOException
      */
     public String ls() throws IOException {
-        if (ftpClient_.isConnected()) {
-            FTPFile[] files = ftpClient_.listFiles();
-            return gson_.toJson(files);
-        } else {
-            logError(I18N.get(this, "ftp.notConnected"));
+        synchronized (ftpLock_) {
+            if (ftpClient_.isConnected()) {
+                FTPFile[] files = ftpClient_.listFiles();
+                return gson_.toJson(files);
+            }
         }
+        logError(I18N.get(this, "ftp.notConnected"));
         return null;
     }
 
@@ -413,16 +439,18 @@ public class Ftp extends PluginSupport {
      * @throws java.io.IOException
      */
     public String lsDir(String path) throws IOException {
-        if (!ftpClient_.isConnected()) {
-            logError(I18N.get(this, "ftp.notConnected"));
-            return null;
+        synchronized (ftpLock_) {
+            if (!ftpClient_.isConnected()) {
+                logError(I18N.get(this, "ftp.notConnected"));
+                return null;
+            }
+            if ((path == null) || path.isEmpty()) {
+                logError(I18N.get(this, "ftp.arg.incorrect"));
+                return null;
+            }
+            FTPFile[] files = ftpClient_.listFiles(path);
+            return gson_.toJson(files);
         }
-        if ((path == null) || path.isEmpty()) {
-            logError(I18N.get(this, "ftp.arg.incorrect"));
-            return null;
-        }
-        FTPFile[] files = ftpClient_.listFiles(path);
-        return gson_.toJson(files);
     }
 
     /**
@@ -434,13 +462,16 @@ public class Ftp extends PluginSupport {
      * @throws IOException on transfer/protocol failure
      */
     public String listEntries(String path) throws IOException {
-        if (!ftpClient_.isConnected()) {
-            logError(I18N.get(this, "ftp.notConnected"));
-            return null;
+        FTPFile[] files;
+        synchronized (ftpLock_) {
+            if (!ftpClient_.isConnected()) {
+                logError(I18N.get(this, "ftp.notConnected"));
+                return null;
+            }
+            files = ((path == null) || path.isEmpty())
+                    ? ftpClient_.listFiles()
+                    : ftpClient_.listFiles(path);
         }
-        FTPFile[] files = ((path == null) || path.isEmpty())
-                ? ftpClient_.listFiles()
-                : ftpClient_.listFiles(path);
         JsonArray entries = new JsonArray();
         if (files != null) {
             for (FTPFile file : files) {
@@ -469,12 +500,12 @@ public class Ftp extends PluginSupport {
      * @return @throws java.io.IOException
      */
     public String pwd() throws IOException {
-        if (ftpClient_.isConnected()) {
-            String dir = ftpClient_.printWorkingDirectory();
-            return dir;
-        } else {
-            logError(I18N.get(this, "ftp.notConnected"));
+        synchronized (ftpLock_) {
+            if (ftpClient_.isConnected()) {
+                return ftpClient_.printWorkingDirectory();
+            }
         }
+        logError(I18N.get(this, "ftp.notConnected"));
         return null;
     }
 
@@ -485,19 +516,20 @@ public class Ftp extends PluginSupport {
      * @throws java.io.IOException
      */
     public Boolean cd(String path) throws IOException {
-        if (ftpClient_.isConnected()) {
-            if ((path == null) || path.isEmpty()) {
-                logError(I18N.get(this, "ftp.arg.incorrect"));
+        synchronized (ftpLock_) {
+            if (ftpClient_.isConnected()) {
+                if ((path == null) || path.isEmpty()) {
+                    logError(I18N.get(this, "ftp.arg.incorrect"));
+                    return false;
+                }
+                if (ftpClient_.changeWorkingDirectory(path)) {
+                    return true;
+                }
+                logError(I18N.get(this, "ftp.cd.failed"));
                 return false;
             }
-            if (ftpClient_.changeWorkingDirectory(path)) {
-                return true;
-            } else {
-                logError(I18N.get(this, "ftp.cd.failed"));
-            }
-        } else {
-            logError(I18N.get(this, "ftp.notConnected"));
         }
+        logError(I18N.get(this, "ftp.notConnected"));
         return false;
     }
 
@@ -508,19 +540,20 @@ public class Ftp extends PluginSupport {
      * @throws java.io.IOException
      */
     public Boolean mkdir(String path) throws IOException {
-        if (ftpClient_.isConnected()) {
-            if ((path == null) || path.isEmpty()) {
-                logError(I18N.get(this, "ftp.arg.incorrect"));
+        synchronized (ftpLock_) {
+            if (ftpClient_.isConnected()) {
+                if ((path == null) || path.isEmpty()) {
+                    logError(I18N.get(this, "ftp.arg.incorrect"));
+                    return false;
+                }
+                if (ftpClient_.makeDirectory(path)) {
+                    return true;
+                }
+                logError(I18N.get(this, "ftp.mkdir.failed"));
                 return false;
             }
-            if (ftpClient_.makeDirectory(path)) {
-                return true;
-            } else {
-                logError(I18N.get(this, "ftp.mkdir.failed"));
-            }
-        } else {
-            logError(I18N.get(this, "ftp.notConnected"));
         }
+        logError(I18N.get(this, "ftp.notConnected"));
         return false;
     }
 
@@ -531,19 +564,20 @@ public class Ftp extends PluginSupport {
      * @throws java.io.IOException
      */
     public Boolean rmdir(String path) throws IOException {
-        if (ftpClient_.isConnected()) {
-            if ((path == null) || path.isEmpty()) {
-                logError(I18N.get(this, "ftp.arg.incorrect"));
+        synchronized (ftpLock_) {
+            if (ftpClient_.isConnected()) {
+                if ((path == null) || path.isEmpty()) {
+                    logError(I18N.get(this, "ftp.arg.incorrect"));
+                    return false;
+                }
+                if (ftpClient_.removeDirectory(path)) {
+                    return true;
+                }
+                logError(I18N.get(this, "ftp.rmdir.failed"));
                 return false;
             }
-            if (ftpClient_.removeDirectory(path)) {
-                return true;
-            } else {
-                logError(I18N.get(this, "ftp.rmdir.failed"));
-            }
-        } else {
-            logError(I18N.get(this, "ftp.notConnected"));
         }
+        logError(I18N.get(this, "ftp.notConnected"));
         return false;
     }
 
@@ -554,19 +588,20 @@ public class Ftp extends PluginSupport {
      * @throws java.io.IOException
      */
     public Boolean delete(String path) throws IOException {
-        if (ftpClient_.isConnected()) {
-            if ((path == null) || path.isEmpty()) {
-                logError(I18N.get(this, "ftp.arg.incorrect"));
+        synchronized (ftpLock_) {
+            if (ftpClient_.isConnected()) {
+                if ((path == null) || path.isEmpty()) {
+                    logError(I18N.get(this, "ftp.arg.incorrect"));
+                    return false;
+                }
+                if (ftpClient_.deleteFile(path)) {
+                    return true;
+                }
+                logError(I18N.get(this, "ftp.delete.failed"));
                 return false;
             }
-            if (ftpClient_.deleteFile(path)) {
-                return true;
-            } else {
-                logError(I18N.get(this, "ftp.delete.failed"));
-            }
-        } else {
-            logError(I18N.get(this, "ftp.notConnected"));
         }
+        logError(I18N.get(this, "ftp.notConnected"));
         return false;
     }
 
@@ -578,19 +613,20 @@ public class Ftp extends PluginSupport {
      * @throws java.io.IOException
      */
     public Boolean rename(String from, String to) throws IOException {
-        if (ftpClient_.isConnected()) {
-            if ((from == null) || from.isEmpty() || (to == null) || to.isEmpty()) {
-                logError(I18N.get(this, "ftp.arg.incorrect"));
+        synchronized (ftpLock_) {
+            if (ftpClient_.isConnected()) {
+                if ((from == null) || from.isEmpty() || (to == null) || to.isEmpty()) {
+                    logError(I18N.get(this, "ftp.arg.incorrect"));
+                    return false;
+                }
+                if (ftpClient_.rename(from, to)) {
+                    return true;
+                }
+                logError(I18N.get(this, "ftp.rename.failed"));
                 return false;
             }
-            if (ftpClient_.rename(from, to)) {
-                return true;
-            } else {
-                logError(I18N.get(this, "ftp.rename.failed"));
-            }
-        } else {
-            logError(I18N.get(this, "ftp.notConnected"));
         }
+        logError(I18N.get(this, "ftp.notConnected"));
         return false;
     }
 
@@ -602,7 +638,11 @@ public class Ftp extends PluginSupport {
      * @throws java.io.IOException
      */
     public Boolean get(String from, String to) throws IOException {
-        if (ftpClient_.isConnected()) {
+        synchronized (ftpLock_) {
+            if (!ftpClient_.isConnected()) {
+                logError(I18N.get(this, "ftp.notConnected"));
+                return null;
+            }
             if ((from == null) || from.isEmpty()) {
                 logError(I18N.get(this, "ftp.arg.incorrect"));
                 return null;
@@ -616,6 +656,10 @@ public class Ftp extends PluginSupport {
                 return null;
             }
             Path normalizedTarget = file.toAbsolutePath().normalize();
+            if (isProtectedPluginsPath(normalizedTarget)) {
+                logError(I18N.get(this, "ftp.path.incorrect", to));
+                return null;
+            }
             Path parent = normalizedTarget.getParent();
             if ((parent != null) && !Files.isDirectory(parent)) {
                 Files.createDirectories(parent);
@@ -623,26 +667,51 @@ public class Ftp extends PluginSupport {
             Path tmp = (parent != null)
                     ? Files.createTempFile(parent, ".ftpget-", ".tmp")
                     : Files.createTempFile(".ftpget-", ".tmp");
-            boolean downloaded = false;
             try {
-                try (OutputStream outputStream = Files.newOutputStream(tmp)) {
-                    if (ftpClient_.retrieveFile(from, outputStream)) {
-                        downloaded = true;
-                    } else {
-                        logError(I18N.get(this, "ftp.get.failed"));
-                    }
+                InputStream stream = ftpClient_.retrieveFileStream(from);
+                if (stream == null) {
+                    logError(I18N.get(this, "ftp.get.failed"));
+                    return null;
                 }
-                if (downloaded) {
+                boolean aborted = false;
+                try (InputStream input = stream;
+                        OutputStream outputStream = Files.newOutputStream(tmp)) {
+                    byte[] buffer = new byte[8192];
+                    long total = 0L;
+                    int n;
+                    while ((n = input.read(buffer)) != -1) {
+                        total += n;
+                        if (total > BINARY_MAX_BYTES) {
+                            logError(I18N.get(this, "ftp.file.tooLarge", to));
+                            aborted = true;
+                            break;
+                        }
+                        outputStream.write(buffer, 0, n);
+                    }
+                } catch (IOException ex) {
+                    try {
+                        ftpClient_.abort();
+                    } catch (IOException suppressed) {
+                        ex.addSuppressed(suppressed);
+                    }
+                    throw ex;
+                }
+                if (aborted) {
+                    if (!ftpClient_.abort()) {
+                        ftpClient_.completePendingCommand();
+                    }
+                    return null;
+                }
+                if (ftpClient_.completePendingCommand()) {
                     Files.move(tmp, normalizedTarget, StandardCopyOption.REPLACE_EXISTING);
                     return true;
                 }
+                logError(I18N.get(this, "ftp.get.failed"));
+                return null;
             } finally {
                 Files.deleteIfExists(tmp);
             }
-        } else {
-            logError(I18N.get(this, "ftp.notConnected"));
         }
-        return null;
     }
 
     /**
@@ -653,7 +722,11 @@ public class Ftp extends PluginSupport {
      * @throws java.io.IOException
      */
     public Boolean put(String from, String to) throws IOException {
-        if (ftpClient_.isConnected()) {
+        synchronized (ftpLock_) {
+            if (!ftpClient_.isConnected()) {
+                logError(I18N.get(this, "ftp.notConnected"));
+                return null;
+            }
             if ((to == null) || to.isEmpty()) {
                 logError(I18N.get(this, "ftp.arg.incorrect"));
                 return null;
@@ -669,14 +742,11 @@ public class Ftp extends PluginSupport {
             try (InputStream inputStream = Files.newInputStream(file)) {
                 if (ftpClient_.storeFile(to, inputStream)) {
                     return true;
-                } else {
-                    logError(I18N.get(this, "ftp.put.failed"));
                 }
+                logError(I18N.get(this, "ftp.put.failed"));
             }
-        } else {
-            logError(I18N.get(this, "ftp.notConnected"));
+            return null;
         }
-        return null;
     }
 
     /**
@@ -687,7 +757,11 @@ public class Ftp extends PluginSupport {
      * @throws java.io.UnsupportedEncodingException
      */
     public String readAsText(String path, String charset) throws UnsupportedEncodingException, IOException {
-        if (ftpClient_.isConnected()) {
+        synchronized (ftpLock_) {
+            if (!ftpClient_.isConnected()) {
+                logError(I18N.get(this, "ftp.notConnected"));
+                return null;
+            }
             if ((path == null) || path.isEmpty()) {
                 logError(I18N.get(this, "ftp.arg.incorrect"));
                 return null;
@@ -723,6 +797,13 @@ public class Ftp extends PluginSupport {
                 if (!aborted) {
                     result = stringBuilder.toString();
                 }
+            } catch (IOException ex) {
+                try {
+                    ftpClient_.abort();
+                } catch (IOException suppressed) {
+                    ex.addSuppressed(suppressed);
+                }
+                throw ex;
             }
             if (aborted) {
                 if (!ftpClient_.abort()) {
@@ -734,10 +815,8 @@ public class Ftp extends PluginSupport {
                 return result;
             }
             logError(I18N.get(this, "ftp.get.failed"));
-        } else {
-            logError(I18N.get(this, "ftp.notConnected"));
+            return null;
         }
-        return null;
     }
 
     /**
@@ -749,12 +828,17 @@ public class Ftp extends PluginSupport {
      * @throws java.io.IOException
      */
     public Boolean writeAsText(String path, String text, String charset) throws IOException {
-        if (ftpClient_.isConnected()) {
+        synchronized (ftpLock_) {
+            if (!ftpClient_.isConnected()) {
+                logError(I18N.get(this, "ftp.notConnected"));
+                return false;
+            }
             if ((path == null) || path.isEmpty() || (text == null)) {
                 logError(I18N.get(this, "ftp.arg.incorrect"));
                 return false;
             }
-            if (text.length() > TEXT_MAX_LENGTH) {
+            if ((text.length() > TEXT_MAX_LENGTH)
+                    || (computeExpandedTextLength(text, newLineCharacter_, TEXT_MAX_LENGTH) < 0)) {
                 logError(I18N.get(this, "ftp.file.tooLarge", path));
                 return false;
             }
@@ -772,13 +856,7 @@ public class Ftp extends PluginSupport {
                         BufferedReader bufferedReader = new BufferedReader(new StringReader(text))) {
                     String line;
                     boolean first = true;
-                    int writtenLength = 0;
                     while ((line = bufferedReader.readLine()) != null) {
-                        int added = (first ? 0 : newLineCharacter_.length()) + line.length();
-                        if ((writtenLength + added) > TEXT_MAX_LENGTH) {
-                            logError(I18N.get(this, "ftp.file.tooLarge", path));
-                            return false;
-                        }
                         if (!first) {
                             // the lines are separated by the character of the page : the reader is
                             // not asked if it is ready, which does not tell where a line ends
@@ -786,7 +864,6 @@ public class Ftp extends PluginSupport {
                         }
                         first = false;
                         outputStreamWriter.write(line);
-                        writtenLength += added;
                     }
                 }
             } catch (IOException ex) {
@@ -807,10 +884,33 @@ public class Ftp extends PluginSupport {
                 return true;
             }
             logError(I18N.get(this, "ftp.put.failed"));
-        } else {
-            logError(I18N.get(this, "ftp.notConnected"));
+            return false;
         }
-        return false;
+    }
+
+    private boolean isProtectedPluginsPath(Path normalizedTarget) {
+        if (webPath_ == null) {
+            return false;
+        }
+        Path pluginsDir = webPath_.toAbsolutePath().normalize().resolve("plugins").normalize();
+        return normalizedTarget.equals(pluginsDir) || normalizedTarget.startsWith(pluginsDir);
+    }
+
+    private static int computeExpandedTextLength(String text, String newLine, int maxLength) throws IOException {
+        try (BufferedReader reader = new BufferedReader(new StringReader(text))) {
+            int total = 0;
+            String line;
+            boolean first = true;
+            while ((line = reader.readLine()) != null) {
+                int added = (first ? 0 : newLine.length()) + line.length();
+                if (added > (maxLength - total)) {
+                    return -1;
+                }
+                total += added;
+                first = false;
+            }
+            return total;
+        }
     }
 
     private static Charset resolveCharset(String charset) throws UnsupportedEncodingException {
@@ -841,6 +941,11 @@ public class Ftp extends PluginSupport {
     @Override
     public Object jsApi() {
         return jsApi_;
+    }
+
+    @Override
+    public PopupPolicy popupPolicy() {
+        return PopupPolicy.ISOLATED;
     }
 
     @Override

@@ -109,6 +109,15 @@ db.connectWithLibraries(
 
 ---
 
+## Security & Constraints / セキュリティと制約
+
+* **Driver Library Isolation (`web/plugins/lib/`)**: By default, `db.connect(...)` and `db.connectWithLibraries(...)` only load `.jar` files residing inside `<appDir>/web/plugins/lib/` (a write-protected directory inaccessible to `File`/`Ftp`/`Jasper`/`Printer`/`WebAuto`). Set `-Ddecotofu.db.allowAnyWebDriverPath=true` only if legacy deployments place JDBC JARs elsewhere under `web/`.
+  既定では `<appDir>/web/plugins/lib/` 配下の `.jar` のみ読み込み可能です（他プラグインから書き込み可能な `web/` 配下への配置→ロード連鎖を防止）。従来配置を許可する場合のみ `-Ddecotofu.db.allowAnyWebDriverPath=true` を指定してください。
+* **Local Origin Default & Navigation Cleanup**: Remote HTTP(S) origins are blocked from calling `db.connect*` by default unless `-Ddecotofu.db.allowRemoteOrigin=true` is passed. Navigating away or cancelling a load automatically closes active connections and resets query limits. Popup windows receive isolated `Db` instances (`PopupPolicy.ISOLATED`).
+  リモートオリジンからの接続は既定で拒否されます（許可する場合は `-Ddecotofu.db.allowRemoteOrigin=true`）。ページ遷移や中止時には接続を自動切断し、ポップアップウィンドウには独立した `Db` インスタンスが割り当てられます。
+
+---
+
 ## Requirements & Build / 要件とビルド
 
 * **Requirements**: JDK 21 or later (with JavaFX), Apache Maven 3.8 or later, and JDBC 4+ driver JAR inside `<appDir>/web/`.

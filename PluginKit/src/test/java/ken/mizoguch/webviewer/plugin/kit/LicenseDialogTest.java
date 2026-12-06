@@ -140,5 +140,115 @@ public class LicenseDialogTest {
         assertNotNull(PluginTheme.stylesheetUrl(PluginTheme.THEME_DARK));
         assertDoesNotThrow(() -> LicenseDialog.closeOpenDialogs(null));
         assertDoesNotThrow(() -> LicenseDialog.closeOpenDialogs(lightHost));
+
+        WebViewerPlugin secondHost = new WebViewerPlugin() {
+            @Override
+            public void initialize(WebViewerPlugin webViewer) {
+            }
+
+            @Override
+            public String functionName() {
+                return "stub";
+            }
+
+            @Override
+            public void state(Worker.State state) {
+            }
+
+            @Override
+            public void close() {
+            }
+
+            @Override
+            public Stage stage() {
+                return null;
+            }
+
+            @Override
+            public List<Image> icons() {
+                return List.of();
+            }
+
+            @Override
+            public WebEngine webEngine() {
+                return null;
+            }
+
+            @Override
+            public Path webPath() {
+                return null;
+            }
+
+            @Override
+            public void writeStackTrace(String name, Throwable throwable) {
+            }
+
+            @Override
+            public void write(String name, String msg, boolean err) {
+            }
+        };
+        Object k1 = LicenseDialog.dialogKeyForHost("same-dialog", lightHost);
+        Object k2 = LicenseDialog.dialogKeyForHost("same-dialog", secondHost);
+        assertEquals(LicenseDialog.dialogKeyForHost("same-dialog", lightHost), k1);
+        assertNotEquals(k1, k2, "Popup host dialog key must not collide with parent host dialog key");
+
+        HostRef ref = new HostRef();
+        assertTrue(ref.isLocalOrigin(), "Detached HostRef defaults to local origin");
+        ref.setWebViewer(secondHost);
+        assertTrue(ref.isLocalOrigin());
+
+        WebViewerPlugin remoteHost = new WebViewerPlugin() {
+            @Override
+            public void initialize(WebViewerPlugin webViewer) {
+            }
+
+            @Override
+            public String functionName() {
+                return "remote";
+            }
+
+            @Override
+            public void state(Worker.State state) {
+            }
+
+            @Override
+            public void close() {
+            }
+
+            @Override
+            public Stage stage() {
+                return null;
+            }
+
+            @Override
+            public List<Image> icons() {
+                return List.of();
+            }
+
+            @Override
+            public WebEngine webEngine() {
+                return null;
+            }
+
+            @Override
+            public Path webPath() {
+                return null;
+            }
+
+            @Override
+            public boolean isLocalOrigin() {
+                return false;
+            }
+
+            @Override
+            public void writeStackTrace(String name, Throwable throwable) {
+            }
+
+            @Override
+            public void write(String name, String msg, boolean err) {
+            }
+        };
+        ref.setWebViewer(remoteHost);
+        assertFalse(ref.isLocalOrigin(), "HostRef must forward host remote origin state");
     }
 }

@@ -563,6 +563,15 @@ public class Dbg extends PluginSupport {
         if (to == null) {
             return "{" + Json.field("error", I18N.get(this, "dbg.save.pathIncorrect", name)) + "}";
         }
+        Path normLocal = local.toAbsolutePath().normalize();
+        Path normTo = to.toAbsolutePath().normalize();
+        Path dbgDir = normLocal.resolve(DBG_TREE).normalize();
+        Path firebugDir = normLocal.resolve(FIREBUG_TREE).normalize();
+        if (normTo.equals(normLocal)
+                || normTo.equals(dbgDir) || normTo.startsWith(dbgDir)
+                || normTo.equals(firebugDir) || normTo.startsWith(firebugDir)) {
+            return "{" + Json.field("error", I18N.get(this, "dbg.save.pathIncorrect", name)) + "}";
+        }
         boolean net = Journal.NETWORK.equals(kind);
         Journal journal = bridge_.journal();
         String text = name.toLowerCase(Locale.ROOT).endsWith(".txt")
@@ -808,6 +817,11 @@ public class Dbg extends PluginSupport {
         return FUNCTION_NAME;
     }
 
+    @Override
+    public PopupPolicy popupPolicy() {
+        return PopupPolicy.ISOLATED;
+    }
+
     /**
      * the messages of the page which are read by the plug-in
      *
@@ -832,6 +846,11 @@ public class Dbg extends PluginSupport {
     synchronized Path files() throws IOException {
         if (filesDir_ == null) {
             filesDir_ = Files.createTempDirectory(FUNCTION_NAME + "_");
+            try {
+                Files.setPosixFilePermissions(filesDir_,
+                        java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+            } catch (UnsupportedOperationException | IOException ignored) {
+            }
         }
         if (!isFilesWritten_) {
             Archive.write(Dbg.class, filesDir_,

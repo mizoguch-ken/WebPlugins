@@ -10,6 +10,8 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * path given by the javascript of the page : the page uses a path from the directory of the
@@ -62,38 +64,53 @@ public final class SandboxPath {
             name = path;
         }
         base = base.toAbsolutePath().normalize();
-        if (name.isEmpty()) {
-            return base;
-        }
-
         Path file;
-        try {
-            file = base.resolve(name).normalize();
-        } catch (InvalidPathException ex) {
-            // the name holds a character which the file system does not accept
-            return null;
-        }
-        // the file has to stay in the directory it is taken from : a path which reaches an
-        // other directory is refused
-        if (!file.startsWith(base)) {
-            return null;
-        }
-        // also refuse a symbolic link inside the sandbox pointing outside of it
-        if (Files.exists(base, LinkOption.NOFOLLOW_LINKS)) {
+        if (name.isEmpty()) {
+            file = base;
+        } else {
             try {
-                Path realBase = base.toRealPath();
-                Path current = file;
-                while ((current != null) && !Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
-                    current = current.getParent();
-                }
-                if ((current == null) || !current.toRealPath().startsWith(realBase)) {
-                    return null;
-                }
-            } catch (IOException ex) {
+                file = base.resolve(name).normalize();
+            } catch (InvalidPathException ex) {
+                // the name holds a character which the file system does not accept
+                return null;
+            }
+            // the file has to stay in the directory it is taken from : a path which reaches an
+            // other directory is refused
+            if (!file.startsWith(base)) {
                 return null;
             }
         }
+        // also refuse a symbolic link inside the sandbox pointing outside of it
+        try {
+            Path realBase = resolveRealAgainstExistingAncestor(base);
+            Path realFile = resolveRealAgainstExistingAncestor(file);
+            if ((realBase == null) || (realFile == null) || !realFile.startsWith(realBase)) {
+                return null;
+            }
+        } catch (IOException ex) {
+            return null;
+        }
         return file;
+    }
+
+    private static Path resolveRealAgainstExistingAncestor(Path target) throws IOException {
+        Path current = target;
+        List<Path> tail = new ArrayList<>();
+        while ((current != null) && !Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
+            Path fileName = current.getFileName();
+            if (fileName != null) {
+                tail.add(fileName);
+            }
+            current = current.getParent();
+        }
+        if (current == null) {
+            return null;
+        }
+        Path resolved = current.toRealPath();
+        for (int i = tail.size() - 1; i >= 0; i--) {
+            resolved = resolved.resolve(tail.get(i));
+        }
+        return resolved.normalize();
     }
 
     /**

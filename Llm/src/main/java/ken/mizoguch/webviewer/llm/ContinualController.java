@@ -78,6 +78,7 @@ final class ContinualController {
         service_.core().requestLearningPreemption();
         if (stopConsolidation) {
             service_.core().stop();
+            awaitConsolidationIdle(1000L);
         }
         scheduler_.shutdownNow();
         try {
@@ -90,8 +91,32 @@ final class ContinualController {
     void preemptForUser() {
         int count = userHolds_.incrementAndGet();
         service_.core().requestLearningPreemption();
-        if ((count == 1) && consolidationActive_) {
+        boolean active;
+        synchronized (stateLock_) {
+            active = consolidationActive_;
+        }
+        if ((count == 1) && active) {
             service_.core().stop();
+        }
+    }
+
+    boolean awaitConsolidationIdle(long timeoutMillis) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, timeoutMillis));
+        synchronized (stateLock_) {
+            while (consolidationActive_) {
+                long remainingNanos = deadline - System.nanoTime();
+                if (remainingNanos <= 0L) {
+                    return false;
+                }
+                long waitMs = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos));
+                try {
+                    stateLock_.wait(waitMs);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    return !consolidationActive_;
+                }
+            }
+            return true;
         }
     }
 
@@ -831,6 +856,7 @@ final class ContinualController {
         } finally {
             synchronized (stateLock_) {
                 consolidationActive_ = false;
+                stateLock_.notifyAll();
             }
         }
 

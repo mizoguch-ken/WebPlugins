@@ -70,7 +70,7 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
      */
     public String status() {
         JsonObject info = new JsonObject();
-        info.addProperty("running", linkBoxServer_.isRunning());
+        info.addProperty("running", linkBoxServer_.isServerRunning());
         info.addProperty("listenPort", linkBoxServer_.getListenPort());
         String local = getLocalAddress();
         info.add("localAddress", (local != null) ? gson_.fromJson(local, JsonArray.class) : null);
@@ -277,6 +277,11 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
     @Override
     public Object jsApi() {
         return jsApi_;
+    }
+
+    @Override
+    public PopupPolicy popupPolicy() {
+        return PopupPolicy.SHARED;
     }
 
     @Override

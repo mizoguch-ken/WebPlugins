@@ -102,8 +102,9 @@ public final class ScriptNotifier {
      * @param function name of the function, null when the page does not want the notification
      */
     public void setFunction(String function) {
+        String validated = ((function != null) && !ScriptFunction.isValid(function)) ? null : function;
         synchronized (stateLock_) {
-            function_ = function;
+            function_ = validated;
         }
         scheduleDrainIfReady();
     }
@@ -139,11 +140,12 @@ public final class ScriptNotifier {
             } else if (resetOnNavigation_ && pageWasReady_
                     && ((state == Worker.State.SCHEDULED) || (state == Worker.State.RUNNING))) {
                 function_ = null;
-                clear();
+                pendingNoArg_.set(false);
+                queue_.clear();
                 pageWasReady_ = false;
             }
+            state_ = state;
         }
-        state_ = state;
         scheduleDrainIfReady();
     }
 

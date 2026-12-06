@@ -63,9 +63,11 @@ class DbTest {
 
     Recorder recorder;
     Db db;
+    Path libDir;
 
     @BeforeEach
     void setUp() throws Exception {
+        libDir = Files.createDirectories(tempDir.resolve("plugins").resolve("lib"));
         recorder = new Recorder(tempDir);
         db = new Db();
         db.initialize(recorder);
@@ -74,6 +76,8 @@ class DbTest {
     @AfterEach
     void restoreLocaleState() {
         System.clearProperty(PluginI18n.PROPERTY_LANGUAGE);
+        System.clearProperty(Db.PROPERTY_ALLOW_ANY_WEB_DRIVER_PATH);
+        System.clearProperty(Db.PROPERTY_ALLOW_REMOTE_ORIGIN);
         Locale.setDefault(Locale.Category.DISPLAY, Locale.US);
     }
 
@@ -103,7 +107,7 @@ class DbTest {
 
     @Test
     void anUnknownDriverLibraryIsRefused() throws Exception {
-        assertNull(db.connect("no-such-driver.jar", "jdbc:no-such-db:x", null, null));
+        assertNull(db.connect("plugins/lib/no-such-driver.jar", "jdbc:no-such-db:x", null, null));
         assertEquals(List.of("File not found"), recorder.messages);
     }
 
@@ -116,7 +120,7 @@ class DbTest {
 
     @Test
     void aLibraryWithoutADriverIsRefused() throws Exception {
-        Path library = tempDir.resolve("no-driver.jar");
+        Path library = libDir.resolve("no-driver.jar");
 
         // a valid archive without the services of a driver
         try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(library))) {
@@ -124,16 +128,16 @@ class DbTest {
             zip.closeEntry();
         }
         // no driver of the library answers the url of the database
-        assertFalse(db.connect(library.toString(), "jdbc:no-such-db:x", null, null));
+        assertFalse(db.connect("plugins/lib/no-driver.jar", "jdbc:no-such-db:x", null, null));
         assertTrue(recorder.messages.isEmpty());
     }
 
     @Test
     void aDirectoryInsteadOfALibraryIsRefused() throws Exception {
-        Path directory = tempDir.resolve("not-a-library.jar");
+        Path directory = libDir.resolve("not-a-library.jar");
 
         Files.createDirectory(directory);
-        assertNull(db.connect(directory.toString(), "jdbc:no-such-db:x", null, null));
+        assertNull(db.connect("plugins/lib/not-a-library.jar", "jdbc:no-such-db:x", null, null));
         assertEquals(List.of("File is not a regular file"), recorder.messages);
     }
 
@@ -175,7 +179,7 @@ class DbTest {
 
     @Test
     void failedDriverConnectClosesClassLoaderAndQueryUsesColumnLabelsInOrder() throws Exception {
-        Path driverJar = tempDir.resolve("fake-driver.jar");
+        Path driverJar = libDir.resolve("fake-driver.jar");
         try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(driverJar))) {
             zip.putNextEntry(new ZipEntry("META-INF/services/java.sql.Driver"));
             zip.write((FakeDriver.class.getName() + "\n").getBytes(StandardCharsets.UTF_8));
@@ -183,11 +187,12 @@ class DbTest {
         }
 
         FakeDriver.throwOnConnect = true;
-        assertThrows(SQLException.class, () -> db.connect("fake-driver.jar", "jdbc:fake:fail", "u", "p"));
+        assertThrows(SQLException.class,
+                () -> db.connect("plugins/lib/fake-driver.jar", "jdbc:fake:fail", "u", "p"));
 
         FakeDriver.throwOnConnect = false;
         FakeDriver.includeNullColumn = false;
-        assertTrue(db.connect("fake-driver.jar", "jdbc:fake:ok", "u", "p"));
+        assertTrue(db.connect("plugins/lib/fake-driver.jar", "jdbc:fake:ok", "u", "p"));
         String json = db.query("SELECT a AS aliased_a, second FROM t");
         assertEquals("[{\"aliased_a\":\"v1\",\"second\":\"v2\"}]", json);
 
@@ -197,8 +202,8 @@ class DbTest {
 
     @Test
     void parameterizedQueriesTransactionsLimitsAndMultiLibrariesWork() throws Exception {
-        Path jar1 = tempDir.resolve("driver1.jar");
-        Path jar2 = tempDir.resolve("companion.jar");
+        Path jar1 = libDir.resolve("driver1.jar");
+        Path jar2 = libDir.resolve("companion.jar");
         try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar1))) {
             zip.putNextEntry(new ZipEntry("META-INF/services/java.sql.Driver"));
             zip.write((FakeDriver.class.getName() + "\n").getBytes(StandardCharsets.UTF_8));
@@ -220,7 +225,8 @@ class DbTest {
         assertNull(db.getAutoCommit());
         assertNull(db.connectWithLibraries("[\"../escape.jar\"]", "jdbc:fake:ok", "u", "p"));
 
-        assertTrue(db.connectWithLibraries("[\"driver1.jar\",\"companion.jar\"]", "jdbc:fake:ok", "u", "p"));
+        assertTrue(db.connectWithLibraries(
+                "[\"plugins/lib/driver1.jar\",\"plugins/lib/companion.jar\"]", "jdbc:fake:ok", "u", "p"));
         assertTrue(db.isConnected());
 
         assertTrue(db.setQueryTimeout(15));
@@ -301,7 +307,7 @@ class DbTest {
         assertTrue(exposed.contains("lastError"));
         assertTrue(exposed.contains("close"));
         for (String hidden : List.of("initialize", "functionName", "state", "onLanguageChanged",
-                "onThemeChanged", "jsApi")) {
+                "onThemeChanged", "jsApi", "popupPolicy", "createPopupInstance", "isLocalOrigin")) {
             assertFalse(exposed.contains(hidden), "Hidden method exposed: " + hidden);
         }
 
@@ -309,6 +315,66 @@ class DbTest {
         assertFalse(db.isConnected());
         Files.deleteIfExists(jar1);
         Files.deleteIfExists(jar2);
+    }
+
+    @Test
+    void driverLibDirectoryRemoteOriginUrlValidationAndStateResetEnforced() throws Exception {
+        assertEquals(WebViewerPlugin.PopupPolicy.ISOLATED, db.popupPolicy());
+
+        Path outsideLibJar = tempDir.resolve("top-driver.jar");
+        Path nestedPluginJar = tempDir.resolve("plugins").resolve("nested.jar");
+        Path nonJarInLib = libDir.resolve("driver.zip");
+        Path validLibJar = libDir.resolve("valid.jar");
+        for (Path p : List.of(outsideLibJar, nestedPluginJar, nonJarInLib, validLibJar)) {
+            try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(p))) {
+                zip.putNextEntry(new ZipEntry("META-INF/services/java.sql.Driver"));
+                zip.write((FakeDriver.class.getName() + "\n").getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        }
+        FakeDriver.throwOnConnect = false;
+
+        // Default restricts driver JARs strictly to web/plugins/lib/*.jar
+        assertNull(db.connect("top-driver.jar", "jdbc:fake:ok", "u", "p"));
+        assertNotNull(db.lastError());
+        assertNull(db.connect("plugins/nested.jar", "jdbc:fake:ok", "u", "p"));
+        assertNull(db.connect("plugins/lib/driver.zip", "jdbc:fake:ok", "u", "p"));
+
+        System.setProperty(Db.PROPERTY_ALLOW_ANY_WEB_DRIVER_PATH, "true");
+        assertTrue(db.connect("top-driver.jar", "jdbc:fake:ok", "u", "p"));
+        assertTrue(db.disconnect());
+        assertNull(db.connect("../escape.jar", "jdbc:fake:ok", "u", "p"));
+        System.clearProperty(Db.PROPERTY_ALLOW_ANY_WEB_DRIVER_PATH);
+
+        // Remote origins are denied by default
+        recorder.localOrigin = false;
+        assertNull(db.connect("plugins/lib/valid.jar", "jdbc:fake:ok", "u", "p"));
+        assertNull(db.connectWithLibraries("[\"plugins/lib/valid.jar\"]", "jdbc:fake:ok", "u", "p"));
+
+        System.setProperty(Db.PROPERTY_ALLOW_REMOTE_ORIGIN, "true");
+        assertTrue(db.connect("plugins/lib/valid.jar", "jdbc:fake:ok", "u", "p"));
+        assertTrue(db.disconnect());
+        System.clearProperty(Db.PROPERTY_ALLOW_REMOTE_ORIGIN);
+        recorder.localOrigin = true;
+
+        // Invalid JDBC URLs are rejected
+        assertNull(db.connect("plugins/lib/valid.jar", "http://example.com", "u", "p"));
+        assertNull(db.connect("plugins/lib/valid.jar", "jdbc:", "u", "p"));
+        assertNull(db.connect("plugins/lib/valid.jar", "jdbc:fake:bad\nline", "u", "p"));
+        assertNull(db.connect("plugins/lib/valid.jar", "jdbc:fake:bad\u0000nul", "u", "p"));
+
+        // Page navigation or cancellation closes active connections and resets query settings
+        assertTrue(db.connect("plugins/lib/valid.jar", "jdbc:fake:ok", "u", "p"));
+        db.setQueryTimeout(20);
+        db.setMaxRows(50);
+        db.state(Worker.State.SCHEDULED);
+        assertFalse(db.isConnected());
+        assertEquals(0, db.getQueryTimeout());
+        assertEquals(0, db.getMaxRows());
+
+        assertTrue(db.connect("plugins/lib/valid.jar", "jdbc:fake:ok", "u", "p"));
+        db.state(Worker.State.CANCELLED);
+        assertFalse(db.isConnected());
     }
 
     public static final class FakeDriver implements Driver {
@@ -590,9 +656,15 @@ class DbTest {
 
         final Path webPath;
         final List<String> messages = new ArrayList<>();
+        boolean localOrigin = true;
 
         Recorder(Path webPath) {
             this.webPath = webPath;
+        }
+
+        @Override
+        public boolean isLocalOrigin() {
+            return localOrigin;
         }
 
         @Override

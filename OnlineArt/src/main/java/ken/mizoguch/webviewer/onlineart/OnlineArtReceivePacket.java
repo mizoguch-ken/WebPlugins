@@ -9,6 +9,7 @@ public class OnlineArtReceivePacket extends OnlineArtPacket {
     private int[] buffer_;
     private int index_;
     private int[] data_;
+    private int dataLength_;
 
     /**
      *
@@ -17,6 +18,7 @@ public class OnlineArtReceivePacket extends OnlineArtPacket {
         buffer_ = new int[MAX_BUFFER_LENGTH];
         index_ = 0;
         data_ = new int[MAX_DATA_LENGTH];
+        dataLength_ = 0;
     }
 
     /**
@@ -27,6 +29,7 @@ public class OnlineArtReceivePacket extends OnlineArtPacket {
         super.close();
         buffer_ = null;
         data_ = null;
+        dataLength_ = 0;
     }
 
     /**
@@ -47,6 +50,14 @@ public class OnlineArtReceivePacket extends OnlineArtPacket {
 
     /**
      *
+     * @return number of valid 16-bit data words parsed by the latest packet
+     */
+    public int getDataLength() {
+        return dataLength_;
+    }
+
+    /**
+     *
      * @return
      */
     public int[] getData() {
@@ -59,7 +70,7 @@ public class OnlineArtReceivePacket extends OnlineArtPacket {
      * @return
      */
     public int getData(int position) {
-        if ((data_ != null) && (0 <= position) && (position < data_.length)) {
+        if ((data_ != null) && (0 <= position) && (position < dataLength_) && (position < data_.length)) {
             return data_[position];
         }
         return -1;
@@ -74,8 +85,11 @@ public class OnlineArtReceivePacket extends OnlineArtPacket {
         boolean isEscape;
         int dataCrc, calculationCrc, count, i;
 
-        if ((data < 0) || (buffer_ == null) || (data_ == null)) {
+        if ((data < 0) || (data > 0xff) || (buffer_ == null) || (data_ == null)) {
             return false;
+        }
+        if (index_ >= buffer_.length) {
+            index_ = 0;
         }
         buffer_[index_++] = data;
         if (index_ >= 2) {
@@ -152,6 +166,7 @@ public class OnlineArtReceivePacket extends OnlineArtPacket {
                     }
 
                     if ((count >= 2) && !isEscape && (dataCrc == calculationCrc)) {
+                        dataLength_ = count - 2;
                         index_ = 0;
                         return true;
                     }

@@ -321,7 +321,7 @@ public class WebCam extends ServiceSupport<Void> {
                 if ((size.has("width")) && size.has("height")) {
                     int width = size.getAsJsonPrimitive("width").getAsInt();
                     int height = size.getAsJsonPrimitive("height").getAsInt();
-                    if ((width < 0) || (height < 0)) {
+                    if ((width < 0) || (height < 0) || (width > 4096) || (height > 4096)) {
                         throw new IllegalArgumentException(
                                 I18N.get(this, "webcam.blobSize.incorrect", width, height));
                     }
@@ -702,6 +702,10 @@ public class WebCam extends ServiceSupport<Void> {
      */
     public Boolean play() {
         if (webcam_ != null) {
+            if (!this.isRunning() && (runningTasks_.get() > 0) && !awaitTermination(500)) {
+                writeError(I18N.get(this, "webcam.stillRunning"));
+                return false;
+            }
             isPlay_ = true;
             isUpdateWebcamView_ = false;
             isUpdateFuncResultImage_ = false;
@@ -1450,6 +1454,10 @@ public class WebCam extends ServiceSupport<Void> {
     }
 
     private <T> T callFxSync(Supplier<T> supplier, T fallback) {
+        return callFxSyncWithTimeout(supplier, fallback, TimeUnit.SECONDS.toMillis(FX_SYNC_TIMEOUT_SECONDS));
+    }
+
+    private <T> T callFxSyncWithTimeout(Supplier<T> supplier, T fallback, long timeoutMillis) {
         if (Platform.isFxApplicationThread()) {
             return supplier.get();
         }
@@ -1462,7 +1470,7 @@ public class WebCam extends ServiceSupport<Void> {
                     future.completeExceptionally(ex);
                 }
             });
-            return future.get(FX_SYNC_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            return future.get(timeoutMillis, TimeUnit.MILLISECONDS);
         } catch (IllegalStateException | ExecutionException | TimeoutException ex) {
             return fallback;
         } catch (InterruptedException ex) {
@@ -1625,7 +1633,8 @@ public class WebCam extends ServiceSupport<Void> {
                                                                 if (needResultBase64
                                                                         && (base64.length() <= MAX_NOTIFY_FRAME_LENGTH)) {
                                                                     notifyResultBase64_.send(
-                                                                            ScriptValue.literal(base64)
+                                                                            ScriptValue.literal(base64,
+                                                                                    MAX_NOTIFY_FRAME_LENGTH)
                                                                                     + ", "
                                                                                     + ScriptValue.literal(imageType));
                                                                 }
@@ -1634,9 +1643,11 @@ public class WebCam extends ServiceSupport<Void> {
                                                                     String dataUrl = toDataUrl(imageType, base64);
                                                                     if (dataUrl.length() <= MAX_NOTIFY_FRAME_LENGTH) {
                                                                         notifyResultDataUrl_.send(
-                                                                                ScriptValue.literal(dataUrl)
+                                                                                ScriptValue.literal(dataUrl,
+                                                                                        MAX_NOTIFY_FRAME_LENGTH)
                                                                                         + ", "
-                                                                                        + ScriptValue.literal(imageType));
+                                                                                        + ScriptValue.literal(
+                                                                                                imageType));
                                                                     }
                                                                 }
 
@@ -1684,32 +1695,41 @@ public class WebCam extends ServiceSupport<Void> {
                                                         blobInfo.size, blobInfo.mean, blobInfo.swapRB,
                                                         blobInfo.crop, blobInfo.ddepth);
                                                 if (matBlob != null) {
+                                                    boolean blobReady = false;
                                                     try {
-                                                        bytesBlob = new byte[(int) (matBlob.total()
-                                                                * matBlob.elemSize())];
-                                                        matBlob.data().get(bytesBlob);
+                                                        long totalBytes = matBlob.total() * matBlob.elemSize();
+                                                        if ((totalBytes > 0L)
+                                                                && (totalBytes <= MAX_NOTIFY_FRAME_LENGTH)) {
+                                                            bytesBlob = new byte[(int) totalBytes];
+                                                            matBlob.data().get(bytesBlob);
+                                                            blobReady = true;
+                                                        } else {
+                                                            bytesBlob = null;
+                                                        }
                                                     } finally {
                                                         matBlob.release();
                                                     }
-                                                    resultBlob_ = gson_.toJson(bytesBlob);
-                                                    isUpdateFuncResultBlob_ = true;
+                                                    if (blobReady) {
+                                                        resultBlob_ = gson_.toJson(bytesBlob);
+                                                        isUpdateFuncResultBlob_ = true;
 
-                                                    runFx(() -> {
-                                                        String func = funcResultBlob_;
-                                                        WebEngine engine = webEngine_;
-                                                        String blob = resultBlob_;
-                                                        if ((func != null) && (engine != null) && (blob != null)) {
-                                                            if (state_ == Worker.State.SUCCEEDED) {
-                                                                try {
-                                                                    engine.executeScript(
-                                                                            func + "('" + blob + "');");
-                                                                } catch (JSException ex) {
-                                                                    writeException(ex);
+                                                        runFx(() -> {
+                                                            String func = funcResultBlob_;
+                                                            WebEngine engine = webEngine_;
+                                                            String blob = resultBlob_;
+                                                            if ((func != null) && (engine != null) && (blob != null)) {
+                                                                if (state_ == Worker.State.SUCCEEDED) {
+                                                                    try {
+                                                                        engine.executeScript(
+                                                                                func + "('" + blob + "');");
+                                                                    } catch (JSException ex) {
+                                                                        writeException(ex);
+                                                                    }
                                                                 }
                                                             }
-                                                        }
-                                                        isUpdateFuncResultBlob_ = false;
-                                                    });
+                                                            isUpdateFuncResultBlob_ = false;
+                                                        });
+                                                    }
                                                 }
                                             }
 
@@ -1746,6 +1766,11 @@ public class WebCam extends ServiceSupport<Void> {
     @Override
     public Object jsApi() {
         return jsApi_;
+    }
+
+    @Override
+    public PopupPolicy popupPolicy() {
+        return PopupPolicy.SHARED;
     }
 
     /**
@@ -1849,7 +1874,7 @@ public class WebCam extends ServiceSupport<Void> {
             cancelSnapshotRequest();
             notifyResultBase64_.clear();
             notifyResultDataUrl_.clear();
-            callFxSync(this::cancel, Boolean.FALSE);
+            callFxSyncWithTimeout(this::cancel, Boolean.FALSE, 500L);
 
             // the camera is freed only when no capture task reads it anymore : a task which never
             // ends keeps the device open, so the task does not read a freed grabber

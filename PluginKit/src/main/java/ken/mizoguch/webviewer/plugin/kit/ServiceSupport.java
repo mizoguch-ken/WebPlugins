@@ -119,6 +119,11 @@ public abstract class ServiceSupport<V> extends Service<V> implements WebViewerP
         return host_.webPath();
     }
 
+    @Override
+    public boolean isLocalOrigin() {
+        return host_.isLocalOrigin();
+    }
+
     /**
      * write the trace of an exception in the console of the WebViewer
      *

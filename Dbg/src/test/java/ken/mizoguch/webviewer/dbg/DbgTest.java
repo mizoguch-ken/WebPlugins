@@ -338,6 +338,11 @@ public class DbgTest {
             String status = plugin.status();
             assertTrue(status.contains("\"lastError\":\"something went wrong\""));
             assertTrue(status.contains("\"theme\":\"light\"") || status.contains("\"theme\":\"dark\""));
+
+            assertTrue(plugin.save("console", "dbg/overwrite.html").contains("Incorrect file path"));
+            String beforeMalformed = plugin.journal("console", "10");
+            plugin.up(Bridge.LOG, "{\"broken\":");
+            assertEquals(beforeMalformed, plugin.journal("console", "10"));
         } finally {
             plugin.close();
         }

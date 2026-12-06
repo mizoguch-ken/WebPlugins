@@ -4,7 +4,9 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.IllegalCharsetNameException;
 import java.nio.charset.StandardCharsets;
@@ -82,6 +84,7 @@ public class Printer extends PluginSupport {
     private static final String WEB_PAGE_DIALOG = "webpageDialog";
     private static final String PAGE_SETUP = "pageSetup";
     private static final int TEXT_FILE_MAX_BYTES = 4 * 1024 * 1024;
+    private static final long IMAGE_FILE_MAX_BYTES = 32L * 1024L * 1024L;
 
     /**
      * the copies the plug-in reads when the printer of the page answers no maximum
@@ -862,8 +865,24 @@ public class Printer extends PluginSupport {
      * from the directory of the page of the WebViewer
      * @return false when the plug-in holds no window, no printer, no image or an other print
      */
-    public Boolean printImage(String path) {
+    private Path resolveSafePath(String path) {
         Path file = SandboxPath.resolve(webPath_, webPath_, path);
+        if (file == null) {
+            return null;
+        }
+        if (webPath_ != null) {
+            Path normalizedRoot = webPath_.toAbsolutePath().normalize();
+            Path pluginsDir = normalizedRoot.resolve("plugins").normalize();
+            Path normalizedFile = file.toAbsolutePath().normalize();
+            if (normalizedFile.equals(pluginsDir) || normalizedFile.startsWith(pluginsDir)) {
+                return null;
+            }
+        }
+        return file;
+    }
+
+    public Boolean printImage(String path) {
+        Path file = resolveSafePath(path);
 
         if (file == null) {
             logError(I18N.get(this, "printer.path.incorrect", path));
@@ -871,6 +890,15 @@ public class Printer extends PluginSupport {
         }
         if (!Files.isRegularFile(file) || !Files.isReadable(file)) {
             logError(I18N.get(this, "printer.file.notFound", path));
+            return false;
+        }
+        try {
+            if (Files.size(file) > IMAGE_FILE_MAX_BYTES) {
+                logError(I18N.get(this, "printer.image.unreadable", path));
+                return false;
+            }
+        } catch (IOException ex) {
+            logException(ex);
             return false;
         }
         return start(IMAGE, null, file);
@@ -967,7 +995,7 @@ public class Printer extends PluginSupport {
      * @return false when invalid path, unreadable, oversized, bad charset, or print start fails
      */
     public Boolean printTextFile(String path, String charset) {
-        Path file = SandboxPath.resolve(webPath_, webPath_, path);
+        Path file = resolveSafePath(path);
         if (file == null) {
             logError(I18N.get(this, "printer.path.incorrect", path));
             return false;
@@ -987,12 +1015,20 @@ public class Printer extends PluginSupport {
                 return false;
             }
         }
-        try {
-            if (Files.size(file) > TEXT_FILE_MAX_BYTES) {
-                logError(I18N.get(this, "printer.text.tooLong", path));
-                return false;
+        try (InputStream in = Files.newInputStream(file);
+                ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            long total = 0L;
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                total += n;
+                if (total > TEXT_FILE_MAX_BYTES) {
+                    logError(I18N.get(this, "printer.text.tooLong", path));
+                    return false;
+                }
+                out.write(buf, 0, n);
             }
-            return printText(Files.readString(file, resolvedCharset));
+            return printText(out.toString(resolvedCharset));
         } catch (IOException ex) {
             logException(ex);
             return false;
@@ -1786,6 +1822,11 @@ public class Printer extends PluginSupport {
     @Override
     public Object jsApi() {
         return jsApi_;
+    }
+
+    @Override
+    public PopupPolicy popupPolicy() {
+        return PopupPolicy.ISOLATED;
     }
 
     @Override

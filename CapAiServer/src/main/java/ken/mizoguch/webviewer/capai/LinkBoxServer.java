@@ -177,10 +177,10 @@ public final class LinkBoxServer extends Service<Void> {
         workerGroup_ = null;
         bossGroup_ = null;
         if (workerGroup != null) {
-            workerGroup.shutdownGracefully().awaitUninterruptibly(2, TimeUnit.SECONDS);
+            workerGroup.shutdownGracefully(0, 2, TimeUnit.SECONDS).awaitUninterruptibly(2, TimeUnit.SECONDS);
         }
         if (bossGroup != null) {
-            bossGroup.shutdownGracefully().awaitUninterruptibly(2, TimeUnit.SECONDS);
+            bossGroup.shutdownGracefully(0, 2, TimeUnit.SECONDS).awaitUninterruptibly(2, TimeUnit.SECONDS);
         }
     }
 

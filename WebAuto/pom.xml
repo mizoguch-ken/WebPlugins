@@ -1,0 +1,54 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>ken.mizoguch</groupId>
+        <artifactId>webviewer-plugins</artifactId>
+        <version>2026.10.11</version>
+    </parent>
+
+    <artifactId>WebAuto</artifactId>
+
+    <name>WebAuto</name>
+    <description>Unified browser automation plug-in for WebViewer supporting both isolated JavaFX WebView
+    and Chrome/Edge CDP engines, deterministic workflow execution, and LLM tool-calling agent automation.</description>
+
+    <properties>
+        <mainClass>ken.mizoguch.webviewer.webauto.WebAuto</mainClass>
+        <shade.skip>false</shade.skip>
+        <javafx.modules>javafx.base,javafx.controls,javafx.graphics,javafx.web,javafx.swing</javafx.modules>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>ken.mizoguch</groupId>
+            <artifactId>webviewer-plugin-api</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>ken.mizoguch</groupId>
+            <artifactId>webviewer-plugin-kit</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.google.code.gson</groupId>
+            <artifactId>gson</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-shade-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>

@@ -524,6 +524,7 @@ public class FtpTest {
         assertNull(ftp_.lsDir("/sub"));
 
         assertFalse(ftp_.setTimeout(-1));
+        assertFalse(ftp_.setTimeout(0));
         assertTrue(ftp_.setTimeout(5000));
         assertEquals(5000, ftp_.getTimeout());
 
@@ -591,5 +592,13 @@ public class FtpTest {
         recorder_.writes().clear();
         assertNull(ftp_.pwd());
         assertEquals(NOT_CONNECTED, ftp_.lastError());
+
+        // newline expansion overflow is rejected before issuing STOR
+        assertTrue(ftp_.openWithPort("127.0.0.1", server_.port(), "user", "pass"));
+        ftp_.setNewLineCharacter("\r\n".repeat(16));
+        String manyLines = "x\n".repeat(700_000);
+        assertFalse(ftp_.writeAsText("expanded-too-large.txt", manyLines, null));
+        assertFalse(server_.commands().stream().anyMatch(c -> c.startsWith("STOR expanded-too-large.txt")));
+        ftp_.close();
     }
 }

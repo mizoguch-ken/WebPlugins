@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Consumer;
 import javafx.application.Platform;
 import javafx.geometry.Pos;
@@ -186,6 +187,33 @@ public class LicenseDialog {
         });
     }
 
+    private static final class DialogKey {
+
+        private final Object baseKey;
+        private final WebViewerPlugin host;
+
+        private DialogKey(Object baseKey, WebViewerPlugin host) {
+            this.baseKey = baseKey;
+            this.host = host;
+        }
+
+        @Override
+        public int hashCode() {
+            return (31 * Objects.hashCode(baseKey)) + System.identityHashCode(host);
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) {
+                return true;
+            }
+            if (!(obj instanceof DialogKey other)) {
+                return false;
+            }
+            return Objects.equals(baseKey, other.baseKey) && (host == other.host);
+        }
+    }
+
     private Object dialogKey() {
         if (getClass() == LicenseDialog.class) {
             return "text:" + licenses_.length() + ":" + licenses_.hashCode() + ":" + licenses_;
@@ -193,8 +221,12 @@ public class LicenseDialog {
         return getClass();
     }
 
+    static Object dialogKeyForHost(Object baseKey, WebViewerPlugin host) {
+        return new DialogKey(baseKey, host);
+    }
+
     private void showStage(WebViewerPlugin host) {
-        Object key = dialogKey();
+        Object key = dialogKeyForHost(dialogKey(), host);
         DialogEntry existing = OPEN_DIALOGS.get(key);
         if ((existing != null) && existing.stage.isShowing()) {
             if (host != null) {

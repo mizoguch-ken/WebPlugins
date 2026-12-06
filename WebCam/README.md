@@ -2,9 +2,9 @@
 
 ## Overview / 概要
 
-* **WebCam** is the camera capture and OpenCV DNN blob preprocessing plug-in for `WebViewer` built on **JavaCV**, **OpenCV**, **FFmpeg**, and **videoInput**, exposing `window.webcam` to JavaScript (`WebCam.jar` placed in `web/plugins/`).
-* **WebCam** は、**JavaCV** / **OpenCV** / **FFmpeg** を用いたカメラ撮影・画像前処理・DNN 入力用 Blob 生成プラグインです。`web/plugins/WebCam.jar` に配置すると、`window.webcam` からデバイス列挙、非同期フレーム撮影、ファイル保存、Base64 / Data URL 取得、画像・Blob コールバック通知、および独立プレビューウィンドウ制御が行えます。
-* **Packaging & Module Requirements**: Built `WebCam/target/WebCam.jar` is approximately **729 MB** because it bundles native OpenCV/FFmpeg presets across platforms (`windows-*`, `linux-*`, `macosx-*`, `ios-*`), and requires the JDK **`javafx.swing`** module at runtime. Place `WebCam.jar` in `web/plugins/` only on deployments that use camera functionality.
+* **WebCam** is the camera capture and OpenCV DNN blob preprocessing plug-in for `WebViewer` built on **JavaCV**, **OpenCV**, and **videoInput**, exposing `window.webcam` to JavaScript (`WebCam.jar` placed in `web/plugins/`).
+* **WebCam** は、**JavaCV** / **OpenCV** を用いたカメラ撮影・画像前処理・DNN 入力用 Blob 生成プラグインです。`web/plugins/WebCam.jar` に配置すると、`window.webcam` からデバイス列挙、非同期フレーム撮影、ファイル保存、Base64 / Data URL 取得、画像・Blob コールバック通知、および独立プレビューウィンドウ制御が行えます。
+* **Packaging & Module Requirements**: Built `WebCam/target/WebCam.jar` bundles OpenCV and videoInput native libraries for the target `${javacpp.platform}` (FFmpeg presets are excluded), and requires the JDK **`javafx.swing`** module at runtime. Place `WebCam.jar` in `web/plugins/` only on deployments that use camera functionality.
 
 ---
 

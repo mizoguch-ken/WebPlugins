@@ -343,6 +343,14 @@ class PrinterTest {
         assertFalse(plugin.printWebPage());
         assertFalse(plugin.printWebPageDialog());
         assertFalse(plugin.pageSetupDialog());
+
+        Files.createDirectories(tempDir.resolve("plugins"));
+        Files.writeString(tempDir.resolve("plugins").resolve("secret.txt"), "secret");
+        Files.write(tempDir.resolve("plugins").resolve("secret.png"), new byte[]{(byte) 0x89, 'P', 'N', 'G'});
+        assertFalse(plugin.printTextFile("plugins/secret.txt", null));
+        assertFalse(plugin.printImage("plugins/secret.png"));
+        Files.write(tempDir.resolve("too-large.txt"), new byte[(4 * 1024 * 1024) + 1]);
+        assertFalse(plugin.printTextFile("too-large.txt", null));
     }
 
     @Test

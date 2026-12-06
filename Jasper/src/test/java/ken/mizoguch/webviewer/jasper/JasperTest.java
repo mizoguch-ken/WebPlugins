@@ -22,6 +22,7 @@ import javafx.stage.Stage;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import net.sf.jasperreports.engine.JRException;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -52,6 +53,12 @@ public class JasperTest {
         recorder_ = new Recorder(tempDir);
         jasper_ = new Jasper();
         jasper_.initialize(recorder_);
+    }
+
+    @AfterEach
+    void clearPolicies() {
+        System.clearProperty(Jasper.PROPERTY_ALLOW_REMOTE_ORIGIN);
+        System.clearProperty(Jasper.PROPERTY_ALLOW_COMPILE);
     }
 
     @Test
@@ -276,18 +283,103 @@ public class JasperTest {
         assertTrue(exposed.contains("lastError"));
         assertTrue(exposed.contains("close"));
         for (String hidden : List.of("initialize", "functionName", "state", "onLanguageChanged",
-                "onThemeChanged", "jsApi")) {
+                "onThemeChanged", "jsApi", "popupPolicy", "createPopupInstance", "isLocalOrigin")) {
             assertFalse(exposed.contains(hidden), "Hidden method exposed: " + hidden);
         }
+
+        // plugins/ path isolation
+        Files.createDirectories(tempDir.resolve("plugins"));
+        Files.writeString(tempDir.resolve("plugins").resolve("secret.jrxml"), jrxml);
+        assertFalse(jasper_.compile("plugins/secret.jrxml", "out.jasper"));
+        jasper_.jasper("plugins/secret.jasper");
+        assertTrue(recorder_.messages_.stream().anyMatch(m -> m.startsWith("Incorrect file path")));
+
+        // ObjectInputFilter rejects unsafe gadget class
+        Path badGadget = tempDir.resolve("gadget.jasper");
+        try (ObjectOutputStream out = new ObjectOutputStream(Files.newOutputStream(badGadget))) {
+            out.writeObject(new java.io.File("secret.txt"));
+        }
+        assertThrows(JRException.class, () -> jasper_.jasper("gadget.jasper"));
+
+        // Navigation reset clears report, parameters, and data
+        assertTrue(jasper_.hasReport());
+        jasper_.state(Worker.State.SCHEDULED);
+        assertFalse(jasper_.hasReport());
+        JsonObject cleared = JsonParser.parseString(jasper_.status()).getAsJsonObject();
+        assertFalse(cleared.get("reportLoaded").getAsBoolean());
+        assertEquals(0, cleared.get("parameterCount").getAsInt());
+        assertFalse(cleared.get("hasData").getAsBoolean());
+    }
+
+    @Test
+    public void originCompilePolicyXxeRejectionStateResetAndPopupPolicyWork() throws Exception {
+        assertEquals(WebViewerPlugin.PopupPolicy.ISOLATED, jasper_.popupPolicy());
+
+        String validJrxml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                + "<jasperReport name=\"policycheck\" pageWidth=\"300\" pageHeight=\"200\" "
+                + "columnWidth=\"260\" leftMargin=\"20\" rightMargin=\"20\" topMargin=\"20\" bottomMargin=\"20\">\n"
+                + "  <property name=\"com.example.label\" value=\"A &amp; B\"/>\n"
+                + "  <detail><band height=\"20\"><element kind=\"textField\" x=\"0\" y=\"0\" width=\"240\" height=\"20\">"
+                + "<expression><![CDATA[\"OK\"]]></expression></element></band></detail>\n"
+                + "</jasperReport>\n";
+        Files.writeString(tempDir.resolve("valid.jrxml"), validJrxml);
+        assertTrue(jasper_.compile("valid.jrxml", "valid.jasper"));
+        jasper_.jrxml("valid.jrxml");
+        assertTrue(jasper_.hasReport());
+
+        // Remote origin is blocked by default for jasper, jrxml, and compile
+        recorder_.localOrigin_ = false;
+        assertThrows(JRException.class, () -> jasper_.jrxml("valid.jrxml"));
+        assertNotNull(jasper_.lastError());
+        assertThrows(JRException.class, () -> jasper_.jasper("valid.jasper"));
+        assertFalse(jasper_.compile("valid.jrxml", "blocked-remote.jasper"));
+
+        System.setProperty(Jasper.PROPERTY_ALLOW_REMOTE_ORIGIN, "true");
+        jasper_.jasper("valid.jasper");
+        assertTrue(jasper_.hasReport());
+        System.clearProperty(Jasper.PROPERTY_ALLOW_REMOTE_ORIGIN);
+        recorder_.localOrigin_ = true;
+
+        // Disabling compile blocks .jrxml/.compile while precompiled .jasper still works
+        System.setProperty(Jasper.PROPERTY_ALLOW_COMPILE, "false");
+        assertThrows(JRException.class, () -> jasper_.jrxml("valid.jrxml"));
+        assertFalse(jasper_.compile("valid.jrxml", "blocked-compile.jasper"));
+        jasper_.jasper("valid.jasper");
+        assertTrue(jasper_.hasReport());
+        System.clearProperty(Jasper.PROPERTY_ALLOW_COMPILE);
+
+        // DTD / XXE payload in JRXML is rejected by StAX pre-validation before JRXmlLoader
+        String xxeJrxml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                + "<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]>\n"
+                + "<jasperReport name=\"xxe\" pageWidth=\"300\" pageHeight=\"200\" "
+                + "columnWidth=\"260\" leftMargin=\"20\" rightMargin=\"20\" topMargin=\"20\" bottomMargin=\"20\">\n"
+                + "  <detail><band height=\"20\"><element kind=\"textField\" x=\"0\" y=\"0\" width=\"240\" height=\"20\">"
+                + "<expression><![CDATA[\"&xxe;\"]]></expression></element></band></detail>\n"
+                + "</jasperReport>\n";
+        Files.writeString(tempDir.resolve("xxe.jrxml"), xxeJrxml);
+        assertThrows(JRException.class, () -> jasper_.jrxml("xxe.jrxml"));
+        assertThrows(JRException.class, () -> jasper_.compile("xxe.jrxml", "xxe.jasper"));
+
+        // CANCELLED worker state clears report, parameters, and data
+        jasper_.setParameters("{\"p\":\"v\"}");
+        jasper_.state(Worker.State.CANCELLED);
+        assertFalse(jasper_.hasReport());
+        assertEquals(0, JsonParser.parseString(jasper_.status()).getAsJsonObject().get("parameterCount").getAsInt());
     }
 
     private static final class Recorder implements WebViewerPlugin {
 
         private final Path webPath_;
         private final List<String> messages_ = new ArrayList<>();
+        private boolean localOrigin_ = true;
 
         private Recorder(Path webPath) {
             webPath_ = webPath;
+        }
+
+        @Override
+        public boolean isLocalOrigin() {
+            return localOrigin_;
         }
 
         @Override
