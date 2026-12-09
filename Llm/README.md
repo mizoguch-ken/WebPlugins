@@ -1,277 +1,303 @@
-# WebPlugins Llm
+# Llm Plugin (`window.llm`) / Llm プラグイン
 
-## Overview / 概要
+Bilingual local & remote LLM orchestration plugin for DecoTofu WebViewer (`WebPlugins/Llm`, version `2.0.0`), exposing `window.llm` for in-process Java CPU Transformer inference/continual learning, OpenAI-compatible remote endpoints, conversation sessions, RAG indexing, persistent instinct/cognition memory, and multi-lane async task control.
 
-* **Llm** (`llm`) adds a dual-lane local pure-Java Transformer + continual learning + biological memory engine (`LlmCore`) and a multi-provider remote LLM HTTP client (OpenAI-compatible & Anthropic Messages API) with stateful sessions, hybrid BM25+vector RAG, and task scheduling to `WebViewer` under `window.llm`.
-* **Llm**（`llm`）は、`WebViewer` の JavaScript 環境（`window.llm`）へ、純粋 Java 製ローカル Transformer 学習・推論・継続学習・二層生物学的記憶（`LlmCore`）と、マルチプロバイダ外部 LLM クライアント（OpenAI 互換・Anthropic API）、セッション管理、ハイブリッド RAG（BM25＋ベクトル）、非同期タスク制御を提供するプラグインです。
-
-### Installation & Host Lifecycle / 導入とライフサイクル
-
-1. Copy the shaded plug-in JAR `Llm/target/Llm.jar` into `<appDir>/web/plugins/Llm.jar`.
-   * ビルド成果物 `Llm/target/Llm.jar` を `web/plugins/Llm.jar` として配置してください。
-2. When the page reaches `Worker.State.SUCCEEDED`, `WebViewer` binds `window.llm` (if undefined) and invokes global `setup()` automatically if defined.
-   * ページ読み込み完了時（`Worker.State.SUCCEEDED`）に `window.llm` が登録され、`setup()` が自動実行されます。
-3. On shutdown, `WebViewer` calls Java `llm.close()` to stop active tasks and clear queued events (host does **not** auto-call a JS `close()` function).
-   * 終了時はホストが Java の `close()` を呼び出し、進行中のローカル・リモートタスクを停止します。
+DecoTofu WebViewer 向けのローカル／リモート統合 LLM プラグイン（`WebPlugins/Llm`、バージョン `2.0.0`）です。インプロセス Java CPU Transformer（[LlmCore](../LlmCore/README.md)）による学習・生成・継続学習、リモート API 呼び出し、セッション管理、RAG 検索、永続メモリ、非同期タスク制御を `window.llm` として提供します。
 
 ---
 
-## Top-Level API (`window.llm`) / トップレベル API
+## Table of Contents / 目次
 
-| Method / メソッド | Return / 戻り値・仕様 |
-| :--- | :--- |
-| `String llm.version()` | Returns `"2.0.0"`. / バージョン `"2.0.0"` を返します。 |
-| `String llm.lastError()` | Returns most recent logged error message, or `null`. / 直近の同期・検証エラー文字列を返します。 |
-| `void llm.onEvent(String func)` | Registers JS callback `func(eventJson)` (`ScriptFunction` regex validated; `null` detaches). Automatically detached & queue cleared on page reload.<br>非同期イベント通知コールバック `func(eventJson)` を登録します（`null` で解除、ページ再読込時に自動クリア）。 |
-| `void llm.licenses()` | Opens non-modal `LicenseDialog` (`ken/mizoguch/webviewer/llm/licenses.txt`). / ライセンス情報ダイアログを開きます。 |
-| `String llm.status()` | Returns consolidated JSON status (`version`, `idle`, `localIdle`, `hasRemoteTasks`, `activeTaskCount`, `local`, `remote`, `sessions`, `rag`, `memory`, `activeTasks`).<br>ローカル・リモート・セッション・RAG・メモリ・稼働中タスクの統合状態 JSON を返します。 |
-| `LocalApi llm.local()` | Accessor for local model training/inference/continual learning.<br>ローカル Transformer 学習・推論 API を返します。 |
-| `MemoryApi llm.memory()` | Accessor for model-agnostic biological two-origin memory (`INSTINCT` / `COGNITION`).<br>二層生物学的記憶 API を返します。 |
-| `RemoteApi llm.remote()` | Accessor for remote OpenAI-compatible & Anthropic APIs.<br>リモート LLM API クライアントを返します。 |
-| `SessionApi llm.sessions()` | Accessor for stateful multi-turn sessions with RAG & memory grounding.<br>セッション会話 API を返します。 |
-| `RagApi llm.rag()` | Accessor for chunking, BM25+vector RAG index, search & retrieval.<br>RAG インデックス・検索 API を返します。 |
-| `TaskApi llm.tasks()` | Accessor for inspecting/cancelling async `"local"` & `"remote"` tasks.<br>非同期タスク監視・キャンセル API を返します。 |
-
----
-
-## Event Stream (`llm.onEvent(func)`) / イベント通知仕様
-
-* **Callback signature**: `function onLlmEvent(eventJson) { var ev = JSON.parse(eventJson); ... }`
-* **Payload limits**: `REPORT_MAX_LENGTH = 65536` (64 KiB), `EVENT_TEXT_PREVIEW_MAX = 16384` (16 KiB). Oversized `done` / `cancelled` / `error` payloads replace `"result"`/`"error"` with `null` and add `"truncated": true` (use `llm.tasks().result(taskId)` to retrieve the full payload).
-* **Backpressure watermark**: Queue cap is `1024`; transient events (`progress`, `token`, `reasoning`, `log`, `continual`) are dropped when pending count `>= 896`, whereas critical events (`started`, `tool_call`, `done`, `cancelled`, `error`) are preserved unless the queue is completely full.
-* **Page reload behavior**: Transitioning from `SUCCEEDED` to `SCHEDULED`/`RUNNING` clears the callback and pending events automatically.
-
-| `ev.event` | Delivery / 分類 | JSON Envelope Shape / JSON 形式 |
-| :--- | :--- | :--- |
-| `"started"` | Critical | `{"event":"started","taskId":"task-1","lane":"local\|remote","kind":"train\|evaluate\|generate\|chat\|completions\|responses\|embeddings\|models\|session_chat\|rag_index\|rag_retrieve"}` |
-| `"progress"` | Transient | `{"event":"progress","taskId":"...","lane":"local","kind":"train","epoch":1,"epochs":40,"steps":10,"loss":2.34,"seconds":0.123}` (`loss`/`seconds` `null` if non-finite) |
-| `"token"` | Transient | `{"event":"token","taskId":"...","lane":"local\|remote","kind":"...","text":"..."}` (`"truncated":true` if shortened) |
-| `"reasoning"` | Transient | `{"event":"reasoning","taskId":"...","lane":"remote","kind":"...","text":"..."}` (OpenAI `reasoning_content`/`reasoning`, Responses `reasoning*_text`, Anthropic `thinking`) |
-| `"tool_call"` | Critical | `{"event":"tool_call","taskId":"...","lane":"remote","kind":"...","index":0,"id":"...","name":"...","argumentsDelta":"..."}` |
-| `"log"` | Transient | `{"event":"log","taskId":"...","lane":"local\|remote","message":"..."}` (also logged to console) |
-| `"continual"` | Transient | `{"event":"continual","lane":"local","kind":"continual","result":{ /* StepResult JSON */ }}` (no `taskId`) |
-| `"done"` | Critical | `{"event":"done","taskId":"...","lane":"local\|remote","kind":"...","result":<object>}` |
-| `"cancelled"` | Critical | `{"event":"cancelled","taskId":"...","lane":"local\|remote","kind":"...","result":<partial object or null>}` |
-| `"error"` | Critical | `{"event":"error","taskId":"...","lane":"local\|remote","kind":"...","error":{"kind":"...","taskId":"...","error":"<msg>","cancelled":true?,"statusCode":<int>?,"errorType":"..."?,"errorCode":"..."?}}` |
+- [Overview & Architecture / 概要とアーキテクチャ](#overview--architecture--概要とアーキテクチャ)
+- [Popup & Security Model / ポップアップとセキュリティモデル](#popup--security-model--ポップアップとセキュリティモデル)
+- [Top-Level API (`Llm.JsApi` — 11 Methods) / トップレベル API](#top-level-api-llmjsapi--11-methods--トップレベル-api)
+- [Status JSON Schema (`llm.status()`) / ステータス JSON スキーマ](#status-json-schema-llmstatus--ステータス-json-スキーマ)
+- [Sub-Facades / サブファサード API 一覧](#sub-facades--サブファサード-api-一覧)
+  - [`llm.local()` (`LocalApi` — 15 JS Methods)](#llmlocal-localapi--15-js-methods)
+  - [`llm.local().continual()` (`ContinualApi` — 16 Methods)](#llmlocalcontinual-continualapi--16-methods)
+  - [`llm.remote()` (`RemoteApi` — 10 JS Methods)](#llmremote-remoteapi--10-js-methods)
+  - [`llm.sessions()` (`SessionApi` — 12 Methods)](#llmsessions-sessionapi--12-methods)
+  - [`llm.rag()` (`RagApi` — 13 Methods)](#llmrag-ragapi--13-methods)
+  - [`llm.memory()` (`MemoryApi` — 20 Methods)](#llmmemory-memoryapi--20-methods)
+  - [`llm.tasks()` (`TaskApi` — 11 Methods)](#llmtasks-taskapi--11-methods)
+- [Usage Examples / 使用例](#usage-examples--使用例)
+- [Dependencies & Licenses / 依存ライブラリとライセンス](#dependencies--licenses--依存ライブラリとライセンス)
 
 ---
 
-## Sub-API Function References & JSON Schemas / サブ API 詳細
+## Overview & Architecture / 概要とアーキテクチャ
 
-### 1. `llm.local()` (`LocalApi`)
-Runs on a single `"local"` daemon worker (`1` local job at a time). All file paths are sandboxed under `webPath`. `.lmc` saves write `LMC2`; `.lmc` loads support `LMC1`–`LMC4` while preserving `MemoryBank`.
+- **Global JavaScript Object / グローバルオブジェクト**: `window.llm`
+- **Architecture Version / バージョン (`llm.version()`)**: `"2.0.0"`
+- **Popup Policy / ポップアップポリシー**: `PopupPolicy.ISOLATED`
+- **Local Engine / ローカルエンジン**: `llm-core`（純粋 Java によるインプロセス CPU Transformer・JNI／ネイティブ依存なし）
+- **Remote Transport / リモート通信**: 標準 JDK HTTP Client（`java.net.http`）による非同期・ストリーミング通信
 
-| Method / メソッド | Parameters & Return / 引数と戻り値 |
-| :--- | :--- |
-| `ContinualApi continual()` | Returns local continual learning controller (`llm.local().continual()`). |
-| `String create(String configJson)` | Creates new model (`info()` JSON or `null`). Optional JSON: `{"vocab":"byte"\|"char","vocabSize":int(char only, 0..20000),"dModel":16..512(128),"heads":1..16(4, divides dModel),"layers":1..16(4),"context":16..512(256),"seed":long(20261017)}`. Max `24,000,000` parameters. |
-| `String load(String path)` | Loads `LMC1`–`LMC4` file (`info()` JSON or `null`), preserving `MemoryBank`. |
-| `Boolean save(String path)` | Atomically saves `LMC2` to `path` (or bound path if `path == null`). |
-| `Boolean unload()` | Unloads weights while keeping `MemoryBank`. |
-| `String info()` | JSON: `{"state":"idle\|training\|answering\|evaluating\|continual","hasModel":bool,"steps":long,"loss":num\|null,"texts":int,"tokens":long,"parameters":long,"path":str\|null,"continual":{...}}` (adds `vocab`, `vocabSize`, `dModel`, `heads`, `layers`, `context`, `seed`, `learningRate`, `weightDecay`, `largestGradient` when `hasModel` is `true`). |
-| `Boolean setOptimizer(String optionsJson)` | JSON: `{"learningRate":(0,0.1],"weightDecay":[0,0.5],"largestGradient":>=0}`. |
-| `String tokenize(String text)` / `String detokenize(String tokensJson)` / `Integer tokenCount(String text)` | Encodes string → JSON int array `"[72,101]"`, decodes JSON int array → string, or counts tokens. |
-| `String train(String texts, String optionsJson)` | Async (`taskId` or `null`). `texts`: plain string OR JSON string array. `optionsJson` (optional): `{"epochs":1..100000(40),"learningRate":(0,0.1],"minLearningRate":[0,0.1]<=lr,"warmupSteps":>=0(0),"gradientAccumulation":>=1(1)}`. Result: `{"kind":"train","loss":num\|null,"steps":long,"epochs":int,"seconds":num,"stopped":bool}`. |
-| `String trainFile(String path, String optionsJson)` | Async (`taskId` or `null`). Reads UTF-8 file (`<= 16 MiB`); `.json` starting with `[` is parsed as JSON string array, else treated as single corpus text. |
-| `String evaluate(String texts)` / `String evaluateFile(String path)` | Async (`taskId` or `null`). Result: `{"kind":"evaluate","loss":num\|null,"perplexity":num\|null,"tokens":long,"windows":int,"seconds":num,"stopped":true?}`. |
-| `String generate(String prompt, String optionsJson)` | Async (`taskId` or `null`). `optionsJson`: `{"maxTokens":1..4096(128),"temperature":>=0(0.0),"topK":>=0(0),"topP":[0,1](1.0),"minP":[0,1](0.0),"repetitionPenalty":>=1.0(1.0),"seed":long}`. Result: `{"kind":"generate","text":str,"tokens":int,"seconds":num,"stopped":bool,"ended":bool,"confidence":num,"meanLogProb":num\|null,"meanMargin":num\|null,"memoryHits":int,"suppressedForbidden":bool,"inferenceId":"inf-N"?}`. |
+`Llm` separates JavaScript access into a small 11-method top-level facade (`Llm.JsApi`) and seven task-oriented sub-facades (`local`, `remote`, `sessions`, `rag`, `memory`, `tasks`, plus `local().continual()`).
 
-### 2. `llm.local().continual()` (`ContinualApi`)
-Idle-time holdout-verified batch consolidation of confirmed `SEMANTIC` cognition + `INSTINCT` replay.
+`window.llm`（`Llm.JsApi`）は 11 個のトップレベルメソッドと用途別の 7 つのサブファサードを通じて機能を提供します。
 
-| Method / メソッド | Parameters & Return / 引数と戻り値 |
-| :--- | :--- |
-| `String configure(String optionsJson)` | Merges any of the 18 [`ContinualConfig`](../LlmCore/README.md) keys PLUS controller keys (`idleDelayMs` `100..60000` [1500], `consolidationIntervalMs` `1000..3600000` [60000], `observeInference` [true], `minInferenceConfidence` `[0,1]` [0.35], `autoSavePath` sandbox path or `null`/`""`, `autoMemorySavePath` sandbox path or `null`/`""`, `enabled` [false]). Returns `status()` JSON or `null`. |
-| `Boolean enable()` / `Boolean disable()` | Starts/stops idle consolidation timer (`true`). |
-| `String status()` | JSON: `{"enabled":bool,"running":bool,"userPreempting":bool,"idleDelayMs":long,"consolidationIntervalMs":long,"observeInference":bool,"minInferenceConfidence":num,"lastConsolidationAtMs":long,"autoSavePath":str\|null,"autoMemorySavePath":str\|null,"stats":{...},"config":{...}}`. |
-| `String addSample(String prompt, String response, String optionsJson)` | Adds memory entry (`optionsJson`: `{"layer":"WORKING\|EPISODIC\|SEMANTIC"` (`"SEMANTIC"` default, `INSTINCT` rejected), `"kind":"FACT\|RULE\|PROCEDURE\|CORRECTION\|AVOIDANCE\|EXPERIENCE"`, `"scope":"local_chat"`, `"alternative":str`, `"importance":0.85`, `"source":"sample"`}`). Returns Entry JSON or `null`. |
-| `String correct(String inferenceId, String prompt, String correction, String optionsJson)` | Records `CORRECTION` (looks up missing `prompt`/`alternative` from recent 128-item inference ring via `inferenceId`). `optionsJson`: `{"scope","alternative","importance":0.95,"source":"correction"}`. Returns Entry JSON or `null`. |
-| `String feedback(String feedbackJson)` | Input: `{"verdict":"accept\|reject\|correct"(req),"inferenceId":str,"prompt":str,"scope":"local_chat","importance":0.85,"content":str,"confirm":bool,"correction":str}`. `"reject"` writes `SEMANTIC AVOIDANCE` (`importance >= 0.9`). Returns Entry JSON or `null`. |
-| `Boolean observe(String text, String optionsJson)` | Records raw observation (`optionsJson`: `{"layer":"WORKING","scope":"observation","subject":"","importance":0.55,"source":"observation"}`). |
-| `Integer observeLadder(String sourceKind, String payloadJson, String optionsJson)` | Ingests DecoTofu `ladders` build/trace/observation arrays/objects/strings; extracts `summary` > `text` > `line` > `command` (+ `passed`). `optionsJson`: `{"scope":"ladder:<sourceKind>","importance":0.6,"confirm":false}` (`confirm:true` → `SEMANTIC FACT`). Returns ingested count. |
-| `String consolidateNow()` / `String stepNow()` | Runs holdout-verified batch consolidation synchronously (returns `StepResult` JSON: `outcome` [`CONSOLIDATED\|NO_PENDING\|ROLLED_BACK\|PREEMPTED\|SKIPPED`], losses before/after, `vocabularyExpanded`, `autoSavedModel`, `autoSavedMemory`, `message`, `stats`). Emits `"continual"` event unless `NO_PENDING`. |
-| `String searchMemory(String query, String optionsJson)` | Same retrieval as `llm.memory().recall` (`optionsJson`: `{"scope","maxLayer","limit":1..200(8),"includeAvoidances":true}`). Returns `SearchHit` JSON array. |
-| `String listMemory(String optionsJson)` | Lists memories (`optionsJson`: `{"origin","layer","scope","includeSuperseded":false,"limit":0..10000(100)}`). |
-| `String pinMemory(long id, boolean pinned)` / `Boolean forgetMemory(long id)` / `Integer clearMemory()` | Pins/unpins entry, forgets non-`INSTINCT` entry, or clears `COGNITION` + recent inference ring while keeping `INSTINCT`. |
+---
 
-### 3. `llm.memory()` (`MemoryApi`)
-Model-agnostic biological memory store (`Origin.INSTINCT` vs `Origin.COGNITION` layers `WORKING`/`EPISODIC`/`SEMANTIC`), shared across local and remote models.
+## Popup & Security Model / ポップアップとセキュリティモデル
 
-* **Entry JSON**: `{"id":long,"origin":"INSTINCT|COGNITION","layer":"INSTINCT|WORKING|EPISODIC|SEMANTIC","kind":"FACT|RULE|PROCEDURE|CORRECTION|AVOIDANCE|EXPERIENCE","scope":str,"subject":str,"content":str,"alternative":str,"source":str,"importance":num,"strength":num,"confidence":num,"evidenceCount":int,"accessCount":int,"pinned":bool,"confirmed":bool,"consolidated":bool,"createdAtMs":long,"lastAccessedAtMs":long,"expiresAtMs":long,"supersededById":long,"effectiveStrength":num}` (`SearchHit` adds `"score": num`).
+- **Popup Isolation (`PopupPolicy.ISOLATED`) / ポップアップ分離**:
+  - Every popup window or isolated frame receives a distinct `Llm` instance with independent local model state, remote profiles, sessions, RAG store, persistent memory, and task queue.
+  - Note that `close()` is a host-side lifecycle hook on `Llm`, **not** exposed on `Llm.JsApi`.
+  - ポップアップごとに独立した `Llm` インスタンスが生成され、モデル・プロファイル・セッション・タスクが分離されます。`close()` はホスト側ライフサイクルメソッドであり `JsApi` 上には公開されません。
+- **Credential Redaction / 認証情報のマスク**:
+  - `llm.status()` redacts secrets in remote profile summaries before returning JSON to page scripts.
+  - `llm.status()` が返す JSON では、リモートプロファイルの秘密鍵・認証情報がマスクされます。
 
-| Method / メソッド | Parameters & Return / 引数と戻り値 |
-| :--- | :--- |
-| `String status()` / `String configure(String optionsJson)` | Returns stats + 18 `ContinualConfig` fields JSON; `configure` updates any of the 18 fields (`null` on invalid JSON/range). |
-| `String addInstinct(String entryJson)` | Required `"content"`; optional `"kind":"RULE"`, `"scope":"global"`, `"subject":""`, `"importance":1.0`, `"source":"parent"`. Returns Entry JSON or `null`. |
-| `String observe(String entryJson)` | Required `"content"`; `"layer":"WORKING\|EPISODIC\|SEMANTIC"` (default `"WORKING"`, `INSTINCT` rejected); optional `kind`, `scope`, `subject`, `alternative`, `importance`, `confidence`, `source`. |
-| `String learn(String entryJson)` | Writes confirmed `SEMANTIC` (`kind` default `"FACT"`). |
-| `String correct(String entryJson)` | Writes `SEMANTIC CORRECTION` (`importance` `0.95`). |
-| `String avoid(String entryJson)` | Writes `SEMANTIC AVOIDANCE` (`importance` `0.95`). |
-| `String promote(long id)` / `String setPinned(long id, boolean pinned)` / `Boolean forget(long id)` | Promotes layer, sets pinned protection, or forgets non-`INSTINCT` entry (`false` for `INSTINCT`/missing). |
-| `String curate()` | Applies wall-clock TTL expiry, episodic decay & pruning, and corroborated promotions. Returns `{"expiredWorking":int,"forgottenEpisodic":int,"promotedToEpisodic":int,"promotedToSemantic":int,"evictedCapacity":int}`. |
-| `String recall(String query, String optionsJson)` | `optionsJson`: `{"scope":str,"scopes":[str],"maxLayer":"INSTINCT\|WORKING\|EPISODIC\|SEMANTIC","limit":1..200(8),"includeAvoidances":true}`. Returns `SearchHit` JSON array. |
-| `String list(String optionsJson)` / `String get(long id)` | Lists entries (`origin`, `layer`, `scope`, `includeSuperseded`, `limit`) or gets one entry by ID (`null` if missing). |
-| `Boolean save(String path)` / `Boolean load(String path)` | Atomic UTF-8 JSON (`<= 16 MiB`), schema `{"format":"llm-biological-memory-v1","version":1,"nextId":long,"entries":[...],"instinctCorpus":[...]}`. |
-| `Boolean exportInstinct(String path)` / `Integer inheritInstinct(String path, Boolean replaceExisting)` | Exports/imports parent `INSTINCT` entries + corpus (`"llm-instinct-pack-v1"`) without overwriting child cognition. |
-| `Integer clearCognition()` / `Boolean resetAll()` | `clearCognition` clears all `COGNITION` (returns count, keeps `INSTINCT`); `resetAll` clears both `INSTINCT` and `COGNITION`. |
+---
 
-### 4. `llm.remote()` (`RemoteApi`)
-Named remote HTTP profiles (max `32`, name regex `^[A-Za-z0-9_.-]{1,64}$`, default active `"default"`). Runs async network requests on Java 21 virtual threads (`"remote"` lane). Note: `saveProfile` and `deleteProfile` do **not** exist; use `setProfile` and `removeProfile`.
+## Top-Level API (`Llm.JsApi` — 11 Methods) / トップレベル API
 
-| Method / メソッド | Parameters & Return / 引数と戻り値 |
-| :--- | :--- |
-| `String setProfile(String name, String configJson)` | Creates or merges profile `name` (or active if `null`/blank). Accepts a raw `http(s)://...` URL OR JSON: `{"provider":"openai\|anthropic","baseUrl":"https://...","apiKey":str,"apiKeyEnv":str,"authHeader":str,"authPrefix":str,"model":str,"timeout":1..3600(120),"connectTimeout":1..120(20),"streamIdleTimeout":1..3600,"retries":0..5(2),"http2":bool(false),"headers":{k:v},"queryParams":{k:v}}`. Returns redacted profile JSON (`keySet` instead of `apiKey`) or `null`. |
-| `String useProfile(String name)` / `Boolean removeProfile(String name)` | Switches active profile or deletes profile (resets active to `"default"` if active deleted). |
-| `String profileInfo(String name)` / `String listProfiles()` | Returns redacted profile JSON or `{"active":"...","profiles":{...}}`. |
-| `String chat(String request, String profile)` | Async `POST /chat/completions` (OpenAI) or `POST /messages` (Anthropic). `request` may be a plain string or OpenAI chat JSON (profile `"model"` auto-filled; `"stream":true` emits `"token"`/`"reasoning"`/`"tool_call"` events). |
-| `String completions(String request, String profile)` | Async `POST /completions` (plain string → `{"prompt":request}`; OpenAI-compatible only, unsupported on Anthropic). |
-| `String responses(String request, String profile)` | Async `POST /responses` (plain string → `{"input":request}`; SSE reassembles `output_text`, `reasoning`, `function_call`; OpenAI-compatible only). |
-| `String embeddings(String request, String profile)` | Async `POST /embeddings` (plain string → `{"input":request}`; non-streaming; OpenAI-compatible only). |
-| `String models(String profile)` | Async `GET /models`. |
+All 11 public methods exposed directly on `window.llm` (`Llm.JsApi`):
 
-**Anthropic Compatibility & Transport Bounds**: When `"provider": "anthropic"`, `chat` automatically translates OpenAI `system`/`developer` → `system`, `tool` → `tool_result`, `image_url` → `image`, `tools`/`tool_choice`, defaults `max_tokens` to `4096`, adds `anthropic-version: 2023-06-01` if absent, uses `x-api-key` auth header, and normalizes responses & SSE chunks back to OpenAI `chat.completion` JSON. Limits: HTTP response `32 MiB`, error body `64 KiB`, SSE line `4M chars`, SSE event `8M chars`, `128` streamed tool calls, `1 MiB` tool arguments, redirects `NEVER`.
+`window.llm`（`Llm.JsApi`）に直接公開されている全 11 メソッドです（`close()` は含みません）。
 
-### 5. `llm.sessions()` (`SessionApi`)
-Up to `64` concurrent sessions (`id` regex `^[A-Za-z0-9_.-]{1,64}$`, `maxMessages` `1..512` [default `100`], atomic commit on success, per-session in-flight lock).
+| Method / メソッド | Return / 戻り値 | Description (EN) | 説明 (JA) |
+|---|---|---|---|
+| `licenses()` | `String` | Returns bundled third-party license details. | 同梱サードパーティライセンス文字列を返します。 |
+| `version()` | `String` | Returns plug-in architecture version (`"2.0.0"`). | プラグインアーキテクチャバージョン（`"2.0.0"`）を返します。 |
+| `lastError()` | `String` | Returns the last recorded error message. | 直近のエラーメッセージを返します。 |
+| `onEvent(func)` | `Boolean` / `void` | Registers global JavaScript event listener function name for streaming tokens, progress, and logs. | トークン・進捗・ログ等を受け取るグローバルイベント関数名を設定します。 |
+| `status()` | `String` | Returns redacted JSON snapshot of local model, remote profiles, sessions, RAG, memory, and tasks. | ローカルモデル・リモート・セッション・RAG・メモリ・タスクの JSON スナップショットを返します。 |
+| `local()` | `LocalApi` | Returns the local CPU Transformer sub-API. | ローカル CPU Transformer サブ API を返します。 |
+| `remote()` | `RemoteApi` | Returns the remote HTTP profile/inference sub-API. | リモート HTTP プロファイル／推論サブ API を返します。 |
+| `sessions()` | `SessionApi` | Returns the conversation session management sub-API. | 会話セッション管理サブ API を返します。 |
+| `rag()` | `RagApi` | Returns the chunking, indexing, and vector retrieval sub-API. | チャンク分割・索引化・検索用 RAG サブ API を返します。 |
+| `memory()` | `MemoryApi` | Returns the instinct & cognition memory sub-API. | インスティンクト／認知メモリ管理サブ API を返します。 |
+| `tasks()` | `TaskApi` | Returns the multi-lane async task inspection and cancellation sub-API. | レーン別非同期タスク監視・キャンセル用サブ API を返します。 |
 
-| Method / メソッド | Parameters & Return / 引数と戻り値 |
-| :--- | :--- |
-| `String create(String configJson)` / `String update(String sessionId, String configJson)` | Creates (`{"id","systemPrompt","model","profile","maxMessages"}`) or updates idle session; returns Session Info JSON (`id`, `systemPrompt`, `model`, `profile`, `maxMessages`, `messageCount`, `inFlight`, `createdAt`, `updatedAt`) or `null`. |
-| `String fork(String sourceId, String newId)` / `String info(String id)` / `String list()` | Forks history to `newId`, returns Session Info JSON, or returns JSON array of sessions. |
-| `String messages(String id)` / `Boolean appendMessage(String id, String msgJson)` | Gets message array JSON or appends `{"role":"user\|assistant\|system\|tool", ...}`. |
-| `Boolean clear(String id)` / `Boolean delete(String id)` | Clears messages (`clear`) or removes session (`delete`). Must be idle. |
-| `Boolean save(String id, String path)` / `String load(String path)` | Persists/loads sandboxed UTF-8 JSON session file (`<= 8 MiB`, `version: 1`, `load` returns Session Info JSON or `null`). |
-| `String send(String sessionId, String userText, String optionsJson)` | Async `taskId` (`kind: "session_chat"`). `optionsJson` supports `"profile"`, `"rag"` (`true` \| `{mode,topK,minScore,rrfK,maxContextChars:256..64000(4000),filter,profile,model}`), `"memory"` (`true` \| `{scope,scopes,maxLayer,limit\|topK:1..50(6),includeAvoidances:true,recordTurn:false,maxChars:128..32000(3000)}`), plus extra OpenAI chat params (`stream`, `temperature`, `tools`, `max_tokens`, etc.). RAG/Memory contexts inject ephemerally into the system prompt without polluting saved history; result attaches `"ragHits"` / `"memoryHits"`. |
+---
 
-### 6. `llm.rag()` (`RagApi`)
-In-memory hybrid BM25 (`k1=1.5, b=0.75`, Latin + CJK bigrams) + L2-normalized dense cosine vector store (`MAX_ENTRIES = 50000`, `MAX_DIMENSIONS = 8192`).
+## Status JSON Schema (`llm.status()`) / ステータス JSON スキーマ
 
-| Method / メソッド | Parameters & Return / 引数と戻り値 |
-| :--- | :--- |
-| `String chunk(String text, Integer chunkSize, Integer overlap)` | Splits text into overlapping chunks (`chunkSize` `32..32768` [500], `overlap` `0..chunkSize/2` [80]); returns JSON string array. |
-| `Integer upsert(String entriesJson)` / `Boolean delete(String id)` / `Integer deleteByPrefix(String prefix)` / `Boolean clear()` | Inserts/updates single `{id, vector?, text?, metadata?}` or array, deletes by ID/prefix, or clears store. |
-| `String info()` | JSON: `{"count":int,"vectorCount":int,"dimensions":int,"maxEntries":50000}`. |
-| `String search(String queryJson)` | Synchronous hybrid/vector/lexical search. `queryJson`: `{"text"?, "vector"?, "mode":"auto\|vector\|lexical\|hybrid", "topK":>=1(5), "minScore"?, "rrfK":>=1(60), "filter":{exact}?}`. Returns array of `{"id","score","vectorScore","lexicalScore","text","metadata"}`. |
-| `Double cosineSimilarity(String vecAJson, String vecBJson)` | Computes cosine similarity (`[-1, 1]`, or `null` on dimension/parse mismatch). |
-| `Boolean save(String path)` / `String load(String path)` | Sandboxed JSON persistence (`<= 32 MiB`; `load` returns `info()` JSON or `null`). |
-| `String indexText(String docId, String text, String optionsJson)` / `String indexFile(String docId, String path, String optionsJson)` | Async `taskId` (`kind: "rag_index"`, `indexFile` `<= 16 MiB`). `optionsJson`: `{"chunkSize":500,"overlap":80,"embed":true,"replace":true,"batchSize":1..128(32),"metadata":{},"profile","model"}`. Stores `<docId>#<idx>`. |
-| `String retrieve(String queryText, String optionsJson)` | Async `taskId` (`kind: "rag_retrieve"`). Optionally embeds query when `"mode"` is `"auto"`/`"hybrid"`/`"vector"` and returns `{kind, mode, query, hits}`. |
+`window.llm.status()` builds a JSON object containing the following top-level fields (with remote secrets redacted):
 
-### 7. `llm.tasks()` (`TaskApi`)
-Manages async `"local"` (max 1 active) and `"remote"` (virtual threads) tasks (max `16` concurrent active tasks; history ring of `64` entries).
+`window.llm.status()` は以下のキーを持つ JSON オブジェクト（秘密情報はマスク済み）を返します。
 
-| Method / メソッド | Return / 戻り値・仕様 |
-| :--- | :--- |
-| `Boolean isIdle()` / `isLocalIdle()` / `hasRemoteTasks()` | Query overall/local/remote execution state. |
-| `String active()` / `String list()` | `active()`: JSON array of running tasks; `list()`: up to 64 active + recent records (`taskId`, `lane`, `kind`, `profile`, `status`, `startedAt`, `finishedAt`). |
-| `String status(String taskId)` / `String result(String taskId)` / `String latestResult()` | Returns task record JSON, stored result/error JSON (even if event was truncated > 64 KiB), or most recently completed task JSON (`null` if missing). |
-| `Boolean cancel(String taskId)` / `Integer cancelLane(String lane)` / `Integer cancelAll()` | Cancels specific task, `"local"`/`"remote"` lane, or all running tasks. |
+| Key / キー | Type / 型 | Description (EN / JA) |
+|---|---|---|
+| `version` | `string` | `"2.0.0"` (`Llm.VERSION`) |
+| `idle` | `boolean` | `taskApi.isIdle()`（全タスク待機中か） |
+| `localIdle` | `boolean` | `taskApi.isLocalIdle()`（ローカルレーン待機中か） |
+| `hasRemoteTasks` | `boolean` | `taskApi.hasRemoteTasks()`（リモートタスク実行中か） |
+| `activeTaskCount` | `number` | Number of currently active tasks / 実行中タスク数 |
+| `local` | `object \| null` | Local model metadata from `localService.modelInfo()` |
+| `remote` | `object` | All remote profiles (`state`: `"asking"` or `"idle"`, secrets redacted) |
+| `sessions` | `array` | Active session list summary / セッション一覧 |
+| `rag` | `object \| null` | RAG index state summary / RAG インデックス状態 |
+| `memory` | `object` | Memory status summary (`memoryApi.statusJsonObject()`) |
+| `activeTasks` | `array` | List of active background task descriptors / 実行中タスク配列 |
+
+---
+
+## Sub-Facades / サブファサード API 一覧
+
+### `llm.local()` (`LocalApi` — 15 JS Methods)
+
+In-process local CPU Transformer lifecycle, tokenization, training, evaluation, generation, and continual learning access.
+
+> **Note / 補足**: `LocalApi` also implements internal `LlmCoreListener` callbacks (`onProgress(int epoch, int epochs, long steps, double loss, double seconds)`, `onToken(String piece)`, `onLog(String message)`), which bridge progress and streamed tokens to `llm.onEvent(func)` rather than serving as JS-callable commands.
+
+| Signature / シグネチャ | Description (EN) | 説明 (JA) |
+|---|---|---|
+| `continual()` | Returns the `ContinualApi` sub-facade for continual learning & episodic feedback. | 継続学習・フィードバック用の `ContinualApi` を返します。 |
+| `create(String configJson)` | Creates a new local Transformer model from `configJson`. | `configJson` から新規ローカル Transformer モデルを構築します。 |
+| `load(String path)` | Loads a saved local model checkpoint from `path`. | `path` から保存済みローカルモデルを読み込みます。 |
+| `save(String path)` | Saves the active local model checkpoint to `path`. | 現在のローカルモデルを `path` へ保存します。 |
+| `unload()` | Unloads the active local model and releases memory. | アクティブなローカルモデルを解放します。 |
+| `info()` | Returns JSON metadata for the active local model. | 現在のローカルモデルのメタデータ JSON を返します。 |
+| `setOptimizer(String optionsJson)` | Updates optimizer hyperparameters (`optionsJson`). | オプティマイザ設定（`optionsJson`）を更新します。 |
+| `tokenize(String text)` | Tokenizes `text` into a JSON array of token IDs. | `text` をトークン ID 配列 JSON へ変換します。 |
+| `detokenize(String tokensJson)` | Decodes a JSON array of token IDs back into text. | トークン ID 配列 JSON を文字列へ復元します。 |
+| `tokenCount(String text)` | Returns token count (`Integer`) for `text`. | `text` のトークン数を返します。 |
+| `train(String texts, String optionsJson)` | Starts asynchronous training on inline `texts`. | インラインテキストで非同期学習を開始します。 |
+| `trainFile(String path, String optionsJson)` | Starts asynchronous training on corpus file `path`. | コーパスファイル `path` から非同期学習を開始します。 |
+| `evaluate(String texts)` | Evaluates perplexity/loss on inline `texts`. | インラインテキストで損失・パープレキシティを評価します。 |
+| `evaluateFile(String path)` | Evaluates model metrics against corpus file `path`. | ファイル `path` に対して評価を実行します。 |
+| `generate(String prompt, String optionsJson)` | Starts/runs local text generation from `prompt`. | `prompt` からローカル推論生成を実行します。 |
+
+### `llm.local().continual()` (`ContinualApi` — 16 Methods)
+
+Online adaptation, explicit user corrections, ladder/text observation, memory consolidation, and replay controls:
+
+| Signature / シグネチャ | Description (EN) | 説明 (JA) |
+|---|---|---|
+| `configure(String optionsJson)` | Applies continual-learning configuration JSON. | 継続学習設定（`optionsJson`）を反映します。 |
+| `enable()` | Enables continual learning updates. | 継続学習を有効化します。 |
+| `disable()` | Disables continual learning updates. | 継続学習を無効化します。 |
+| `status()` | Returns continual-learning state JSON. | 継続学習の現在状態 JSON を返します。 |
+| `addSample(String prompt, String response, String optionsJson)` | Adds a prompt/response adaptation sample. | 学習用プロンプト／応答サンプルを追加します。 |
+| `correct(String inferenceId, String prompt, String correction, String optionsJson)` | Records an explicit correction paired with an inference ID. | 推論 ID に対する修正教師データを登録します。 |
+| `feedback(String feedbackJson)` | Submits structured feedback payload. | 構造化フィードバック JSON を送信します。 |
+| `observe(String text, String optionsJson)` | Observes raw text into continual-learning buffers. | テキストを継続学習バッファへ観測登録します。 |
+| `observeLadder(String sourceKind, String payloadJson, String optionsJson)` | Ingests structured PLC ladder artifacts (`sourceKind`, `payloadJson`) into continual memory; returns ingested count. | PLC ラダー情報（`sourceKind`, `payloadJson`）を観測取り込みし件数を返します。 |
+| `consolidateNow()` | Triggers immediate consolidation step and returns summary JSON. | 記憶の統合処理（consolidation）を即時実行します。 |
+| `stepNow()` | Runs an immediate continual adaptation step. | 継続学習ステップを即時 1 回実行します。 |
+| `searchMemory(String query, String optionsJson)` | Searches continual-learning memory entries matching `query`. | 継続学習メモリ内を `query` で検索します。 |
+| `listMemory(String optionsJson)` | Lists stored continual-learning entries. | 継続学習メモリの一覧を取得します。 |
+| `pinMemory(long id, boolean pinned)` | Pins or unpins entry `id` against eviction. | 指定 ID のピン留め状態を切り替えます。 |
+| `forgetMemory(long id)` | Removes entry `id` from continual memory. | 指定 ID を継続学習メモリから削除します。 |
+| `clearMemory()` | Clears non-pinned or all continual entries and returns count removed. | 継続学習メモリを消去し削除件数を返します。 |
+
+### `llm.remote()` (`RemoteApi` — 10 JS Methods)
+
+Remote OpenAI-compatible HTTP endpoint profiles and stateless requests (`chat`, `completions`, `responses`, `embeddings`, `models`).
+
+> **Note / 補足**: `RemoteApi` also implements internal streaming callbacks (`onToken(String piece)`, `onReasoning(String piece)`, `onToolCallDelta(int index, String id, String name, String argumentsDelta)`, `onLog(String message)`) that emit events to `llm.onEvent(func)`.
+
+| Signature / シグネチャ | Description (EN) | 説明 (JA) |
+|---|---|---|
+| `setProfile(String name, String configJson)` | Creates or updates named remote endpoint profile `name`. | 名前付きリモートプロファイル `name` を登録・更新します。 |
+| `useProfile(String name)` | Sets default active remote profile to `name`. | 既定のリモートプロファイルを `name` へ切り替えます。 |
+| `removeProfile(String name)` | Deletes profile `name`. | プロファイル `name` を削除します。 |
+| `profileInfo(String name)` | Returns redacted JSON details for `name`. | `name` の設定情報（秘密情報マスク済み JSON）を返します。 |
+| `listProfiles()` | Lists registered profile names and summary metadata. | 登録済みプロファイル一覧を返します。 |
+| `chat(String request, String profile)` | Runs a chat completions request against `profile`. | `profile` を用いて Chat Completions API を実行します。 |
+| `completions(String request, String profile)` | Runs a legacy/text completions request. | Completions API リクエストを実行します。 |
+| `responses(String request, String profile)` | Runs an OpenAI Responses API request. | Responses API リクエストを実行します。 |
+| `embeddings(String request, String profile)` | Computes embeddings via `profile`. | Embeddings API で埋め込みベクトルを取得します。 |
+| `models(String profile)` | Queries available models from `profile`. | 利用可能なモデル一覧をリモートから取得します。 |
+
+### `llm.sessions()` (`SessionApi` — 12 Methods)
+
+Stateful multi-turn conversation management:
+
+| Signature / シグネチャ | Description (EN) | 説明 (JA) |
+|---|---|---|
+| `create(String configJson)` | Creates a new session with optional system prompt, model target, and history limits. | システムプロンプトや履歴設定を指定して新規セッションを作成します。 |
+| `update(String sessionId, String configJson)` | Updates configuration of existing session `sessionId`. | 既存セッションの設定を更新します。 |
+| `fork(String sourceSessionId, String newSessionId)` | Clones `sourceSessionId` conversation history into `newSessionId`. | `sourceSessionId` の会話履歴を `newSessionId` へ分岐複製します。 |
+| `info(String sessionId)` | Returns metadata JSON for `sessionId`. | セッションのメタデータ JSON を返します。 |
+| `messages(String sessionId)` | Returns message history array JSON for `sessionId`. | セッションのメッセージ履歴 JSON を返します。 |
+| `appendMessage(String sessionId, String messageJson)` | Appends a custom message object to `sessionId`. | セッション履歴へ手動でメッセージを追加します。 |
+| `clear(String sessionId)` | Clears message history inside `sessionId`. | セッション内の履歴メッセージを消去します。 |
+| `delete(String sessionId)` | Deletes `sessionId`. | セッションを削除します。 |
+| `list()` | Lists all sessions as JSON. | 全セッション一覧の JSON を返します。 |
+| `save(String sessionId, String path)` | Persists `sessionId` to `path`. | セッションを `path` へ保存します。 |
+| `load(String path)` | Restores a session from `path`. | `path` からセッションを読み込みます。 |
+| `send(String sessionId, String userText, String optionsJson)` | Appends `userText` and sends turn to the configured local/remote model. | `userText` を追加して対象モデルへ送信・応答生成します。 |
+
+### `llm.rag()` (`RagApi` — 13 Methods)
+
+Document chunking, vector upsert, indexing, similarity computation, and retrieval:
+
+| Signature / シグネチャ | Description (EN) | 説明 (JA) |
+|---|---|---|
+| `chunk(String text, Integer chunkSize, Integer overlap)` | Splits `text` into overlapping chunks and returns JSON array. | `text` を指定サイズ・オーバーラップでチャンク分割します。 |
+| `upsert(String entriesJson)` | Inserts or updates pre-embedded entries (`entriesJson`). | ベクトル付きエントリ群を登録・更新します。 |
+| `delete(String id)` | Deletes single entry `id`. | 指定 ID のエントリを削除します。 |
+| `deleteByPrefix(String prefix)` | Deletes all entries whose IDs start with `prefix`. | 指定接頭辞で始まるエントリを一括削除します。 |
+| `clear()` | Clears the entire RAG index. | RAG インデックスを全消去します。 |
+| `info()` | Returns RAG index metadata JSON (counts, dimensions). | インデックス統計情報の JSON を返します。 |
+| `search(String queryJson)` | Searches index with structured query JSON. | 構造化クエリ JSON で検索します。 |
+| `cosineSimilarity(String vectorAJson, String vectorBJson)` | Computes cosine similarity between two JSON float arrays. | 2 つのベクトル JSON のコサイン類似度を算出します。 |
+| `save(String path)` | Persists RAG index to `path`. | RAG インデックスを `path` へ保存します。 |
+| `load(String path)` | Loads persisted RAG index from `path`. | `path` から RAG インデックスを読み込みます。 |
+| `indexText(String docId, String text, String optionsJson)` | Chunks, embeds/indexes inline `text` under `docId`. | インラインテキストを `docId` として分割・索引化します。 |
+| `indexFile(String docId, String path, String optionsJson)` | Reads, chunks, and indexes file `path` under `docId`. | ファイル `path` を読み込んで `docId` として索引化します。 |
+| `retrieve(String queryText, String optionsJson)` | High-level query helper returning top matching chunks for `queryText`. | 自然文クエリ `queryText` に関連するチャンクを取得します。 |
+
+### `llm.memory()` (`MemoryApi` — 20 Methods)
+
+Persistent instinct & cognition memory management (observations, corrections, anti-patterns, curation, recall, and instinct import/export):
+
+| Signature / シグネチャ | Description (EN) | 説明 (JA) |
+|---|---|---|
+| `status()` | Returns memory module status summary JSON. | メモリ状態のサマリ JSON を返します。 |
+| `configure(String optionsJson)` | Configures memory retention, decay, and thresholds. | 保持上限や減衰・閾値設定を更新します。 |
+| `addInstinct(String entryJson)` | Directly adds an instinct rule entry. | インスティンクトエントリを直接登録します。 |
+| `observe(String entryJson)` | Records a neutral observation entry. | 観測エントリを登録します。 |
+| `learn(String entryJson)` | Records a reinforced positive pattern. | 成功パターン・学習事項を登録します。 |
+| `correct(String entryJson)` | Records a corrective rule overriding a prior error. | 修正ルールを登録します。 |
+| `avoid(String entryJson)` | Records a negative / anti-pattern constraint to avoid. | 回避すべきアンチパターンを登録します。 |
+| `promote(long id)` | Promotes entry `id` in priority/confidence. | 指定 ID の優先度・確信度を昇格させます。 |
+| `setPinned(long id, boolean pinned)` | Pins or unpins entry `id`. | 指定 ID のピン留めを切り替えます。 |
+| `forget(long id)` | Removes entry `id`. | 指定 ID のメモリを削除します。 |
+| `curate()` | Runs pruning/deduplication/curation pass and returns summary JSON. | メモリの整理・統合（curation）を実行します。 |
+| `recall(String query, String optionsJson)` | Retrieves memory entries relevant to `query`. | `query` に関連する記憶を検索・想起します。 |
+| `list(String optionsJson)` | Lists stored memory entries with optional filtering. | メモリ一覧を取得します。 |
+| `get(long id)` | Returns full JSON entry for `id`. | 指定 ID のエントリ詳細を取得します。 |
+| `save(String path)` | Saves full memory state to `path`. | メモリ状態を `path` へ保存します。 |
+| `load(String path)` | Loads memory state from `path`. | `path` からメモリ状態を読み込みます。 |
+| `exportInstinct(String path)` | Exports shareable instinct rules to `path`. | 共有可能なインスティンクトを `path` へ書き出します。 |
+| `inheritInstinct(String path, Boolean replaceExisting)` | Imports shared instincts from `path`; returns imported count. | `path` からインスティンクトを取り込み件数を返します。 |
+| `clearCognition()` | Clears transient cognition entries while preserving instincts; returns cleared count. | 一時的な認知メモリを消去し件数を返します。 |
+| `resetAll()` | Resets all memory entries (both cognition and instincts). | すべてのメモリ（認知・インスティンクト）を初期化します。 |
+
+### `llm.tasks()` (`TaskApi` — 11 Methods)
+
+Multi-lane asynchronous background task monitoring and cancellation:
+
+| Signature / シグネチャ | Description (EN) | 説明 (JA) |
+|---|---|---|
+| `isIdle()` | Returns `true` when all lanes are idle. | 全レーンが待機中の場合 `true` を返します。 |
+| `isLocalIdle()` | Returns `true` when the local compute lane is idle. | ローカル計算レーンが待機中の場合 `true` を返します。 |
+| `hasRemoteTasks()` | Returns `true` when remote HTTP tasks are running. | リモート HTTP タスクが実行中の場合 `true` を返します。 |
+| `active()` | Returns JSON array of active task summaries. | 実行中タスク配列 JSON を返します。 |
+| `list()` | Returns JSON list of active and recently finished tasks. | 実行中および直近タスク一覧 JSON を返します。 |
+| `status(String taskId)` | Returns JSON status for `taskId`. | 指定 `taskId` の状態 JSON を返します。 |
+| `result(String taskId)` | Returns completion result JSON for `taskId`. | 指定 `taskId` の結果 JSON を返します。 |
+| `latestResult()` | Returns the result JSON of the most recently finished task. | 直近完了タスクの結果 JSON を返します。 |
+| `cancel(String taskId)` | Requests cancellation of `taskId`. | 指定 `taskId` をキャンセルします。 |
+| `cancelLane(String lane)` | Cancels all active tasks in `lane` and returns count cancelled. | 指定レーンの全タスクをキャンセルし件数を返します。 |
+| `cancelAll()` | Cancels all active tasks across every lane and returns count cancelled. | 全レーンのタスクを一括キャンセルし件数を返します。 |
 
 ---
 
 ## Usage Examples / 使用例
 
-### Example 1: Event Listener + Local Transformer + Continual Memory Consolidation
 ```javascript
-var pendingTasks = {};
-
 window.onLlmEvent = function (eventJson) {
-    var ev = JSON.parse(eventJson);
-    if (ev.event === "token") {
-        console.log(ev.text);
-    } else if (ev.event === "continual") {
-        console.log("Consolidated:", ev.result.outcome, ev.result.message);
-    } else if (ev.event === "done" || ev.event === "error") {
-        console.log("Task", ev.taskId, ev.event, ev.result || ev.error);
+    const ev = JSON.parse(eventJson);
+    if (ev.type === "token") {
+        process.stdout?.write?.(ev.piece);
+    } else if (ev.type === "error") {
+        console.error("LLM event error:", ev);
     }
 };
 
-function setup() {
-    llm.onEvent("onLlmEvent");
+window.llm.onEvent("onLlmEvent");
 
-    // 1. Create a small local CPU Transformer and train
-    llm.local().create(JSON.stringify({ vocab: "byte", dModel: 64, heads: 4, layers: 2, context: 128 }));
-    var trainTask = llm.local().train(JSON.stringify([
-        "User: Safe pressure?\nAssistant: 4.5 bar.\n"
-    ]), JSON.stringify({ epochs: 30, learningRate: 0.005 }));
+// Remote OpenAI-compatible profile example
+window.llm.remote().setProfile("local-vllm", JSON.stringify({
+    baseUrl: "http://127.0.0.1:8000/v1",
+    apiKey: "optional-key",
+    model: "qwen2.5-7b-instruct"
+}));
+window.llm.remote().useProfile("local-vllm");
 
-    // 2. Teach immutable Instinct + mutable Semantic Cognition + Avoidance
-    llm.memory().addInstinct(JSON.stringify({ kind: "RULE", scope: "plc", content: "Never exceed 12 Nm." }));
-    llm.memory().learn(JSON.stringify({ scope: "plc", subject: "clamp", content: "Standard clamp is 4.5 bar." }));
-    llm.memory().avoid(JSON.stringify({ scope: "plc", subject: "reset", content: "reset without interlock" }));
+const sessionId = window.llm.sessions().create(JSON.stringify({
+    target: "remote",
+    profile: "local-vllm",
+    systemPrompt: "Be concise and technical."
+}));
 
-    // 3. Configure idle continual consolidation & auto-save (both paths inside web/)
-    llm.local().continual().configure(JSON.stringify({
-        autoSavePath: "~/models/plc.lmc",
-        autoMemorySavePath: "~/models/plc-memory.json",
-        idleDelayMs: 1500
-    }));
-    llm.local().continual().enable();
-}
-```
-
-### Example 2: Remote Profile (OpenAI / Anthropic) + Grounded Session + RAG
-```javascript
-function setupRemoteSession() {
-    llm.onEvent("onLlmEvent");
-
-    // Configure an OpenAI-compatible or local Ollama endpoint
-    llm.remote().setProfile("local-ollama", JSON.stringify({
-        provider: "openai",
-        baseUrl: "http://127.0.0.1:11434/v1",
-        model: "qwen2.5:7b"
-    }));
-
-    // Or Anthropic Messages API
-    llm.remote().setProfile("claude", JSON.stringify({
-        provider: "anthropic",
-        baseUrl: "https://api.anthropic.com/v1",
-        apiKeyEnv: "ANTHROPIC_API_KEY",
-        model: "claude-sonnet-4-20250514"
-    }));
-
-    // Index local text into RAG (lexical / hybrid)
-    llm.rag().upsert(JSON.stringify([
-        { id: "manual#1", text: "Emergency stop latches Y0 LOW within 10 ms.", metadata: { doc: "safety" } }
-    ]));
-
-    // Create a session and chat with BOTH RAG + biological memory grounding
-    llm.sessions().create(JSON.stringify({ id: "ops", profile: "local-ollama", systemPrompt: "Be concise." }));
-    var taskId = llm.sessions().send("ops", "What does E-Stop do and what torque is safe?", JSON.stringify({
-        stream: true,
-        rag: { mode: "lexical", topK: 3 },
-        memory: { scope: "plc", recordTurn: true }
-    }));
-    console.log("Started task:", taskId);
-}
+console.log("LLM status:", JSON.parse(window.llm.status()));
+const taskId = window.llm.sessions().send(sessionId, "Explain EtherCAT DC Sync0 in 2 lines.", "{}");
+console.log("Started task:", taskId);
 ```
 
 ---
 
-## Notes, Sandboxing & Limits / 注意点・サンドボックス制限
+## Dependencies & Licenses / 依存ライブラリとライセンス
 
-* **Path Sandboxing (`SandboxPath`)**: All `save` / `load` / `trainFile` / `evaluateFile` / `indexFile` / `exportInstinct` / `inheritInstinct` / `autoSavePath` / `autoMemorySavePath` paths must resolve inside `webPath` (`~/` aliases to `webPath`). Path traversal (`..`) and symlinks escaping `webPath` return `null`/`false` and set `llm.lastError()`.
-* **File Size Limits**: Local corpus (`trainFile`), `MemoryApi.save`/`load`, `RagApi.indexFile`: **16 MiB**; `SessionApi.save`/`load`: **8 MiB**; `RagApi.save`/`load` & remote HTTP responses: **32 MiB**.
-* **Gson Dependency**: `Gson` has `<scope>provided</scope>` in `pom.xml` (supplied by host `WebViewer`, not shaded into `Llm.jar`).
-* **Internationalization (`en` / `ja`)**: Console error logs (`llm.lastError()`), dropped-event warnings, validation/sandbox/RAG/session exceptions, and HTTP/SSE/stream diagnostics support English (`en`, fallback) and Japanese (`ja`) resolved from `-Ddecotofu.language`, host `WebViewerPlugin.locale()`, and `Locale.getDefault(Locale.Category.DISPLAY)`. JSON schema field names, `errorType`/`errorCode` values, and RAG/memory prompt markers remain protocol-fixed.
-  * **多言語対応 (`en` / `ja`)**: コンソールエラー（`llm.lastError()`）、イベント破棄通知、各APIの検証/例外メッセージ、および HTTP/SSE 診断出力が、システムプロパティ `"decotofu.language"`、ホストの `WebViewerPlugin.locale()`、および `Locale.Category.DISPLAY` に応じて日英で切り替わります（JSON スキーマ名やエラーコード・プロンプトマーカーは不変）。
+According to `Llm/pom.xml` and `Llm/licenses.txt`:
 
----
+`Llm/pom.xml` および `Llm/licenses.txt` の構成は以下のとおりです。
 
-## Requirements & Build / 動作要件とビルド・テスト
+| Library / ライブラリ | Version / バージョン | License / ライセンス | Scope / スコープ |
+|---|---|---|---|
+| Project `llm-core` (`LlmCore`) | `2026.10.11` | Project Internal | Shaded |
+| DecoTofu `PluginKit` (`webviewer-plugin-kit`) | `2026.10.11` | Project License | Shaded |
+| DecoTofu `PluginApi` (`webviewer-plugin-api`) | `2026.10.11` | Project License | `provided` |
+| Gson (`gson`) | `2.14.0` | Apache License 2.0 | `provided` |
+| JDK HTTP Client (`java.net.http`) | Host JDK | GPLv2 w/ Classpath Exception | Host runtime |
 
-* **Requirements**: JDK 21 or later (with `java.net.http` and JavaFX modules `javafx.base`, `javafx.graphics`, `javafx.web`) and Apache Maven 3.8 or later.
+No external third-party JARs or native libraries are shaded into `Llm.jar`.
 
-```bash
-mvn -B -pl Llm -am test
-mvn -B -pl Llm -am package
-```
-
-* Output artifact: `Llm/target/Llm.jar` (shaded JAR including `LlmCore` and `PluginKit`).
-
----
-
-## Licenses / ライセンス
-
-* `Llm.jar` shades `llm-core` and `webviewer-plugin-kit` (both part of the `WebPlugins` project) and uses JDK's `java.net.http.HttpClient`.
-* `webviewer-plugin-api` and `Gson` (Apache-2.0) are provided at runtime by the host `WebViewer` (see `licenses.txt` via `llm.licenses()`).
+外部サードパーティライブラリやネイティブライブラリは `Llm.jar` へシェード同梱されていません。

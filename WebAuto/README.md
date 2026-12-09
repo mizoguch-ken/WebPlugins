@@ -1,174 +1,246 @@
-# WebPlugins WebAuto
+# WebAuto Plugin (`window.webauto`) / WebAuto プラグイン
 
-## Overview / 概要
+Bilingual browser automation & AI agent orchestration plugin for DecoTofu WebViewer (`WebPlugins/WebAuto`, version `1.0.0`), exposing `window.webauto` for managed browser sessions, DOM/visual page control, JSON workflow execution, LLM-driven browser agents, policy enforcement, and interactive confirmation tasks.
 
-* **WebAuto** (`webauto`) is an external `WebViewer` plug-in providing unified browser automation across **isolated JavaFX `WebView` windows** (`engine: "webview"`) and **Chrome / Edge via Chrome DevTools Protocol** (`engine: "cdp"`).
-* **WebAuto**（`webauto`）は、隔離された専用 **JavaFX `WebView` ウィンドウ**（`engine: "webview"`）と、**Chrome / Edge（CDP / Chrome DevTools Protocol）**（`engine: "cdp"`）の双方を同一 API で切替操作できる `WebViewer` 用外部プラグインです。
-* Automation runs asynchronously on Java 21 virtual threads without blocking the JavaFX UI thread or leaking DecoTofu/WebPlugins bridges into target pages. It supports:
-  1. **Deterministic business workflows** (`webauto.workflow()`): templating (`{{var}}`), retries, conditionals (`if`), loops (`forEach`), data extraction, assertions, and human-in-the-loop confirmations.
-  2. **Hybrid `llmDecide` steps** and **turnkey LLM agent automation** (`webauto.agent()`): OpenAI-compatible (OpenAI, Ollama, llama.cpp, vLLM, Azure) and Anthropic Messages APIs with optional vision screenshots.
-  3. **Custom JS + `window.llm` orchestration** (`webauto.tools()`): canonical OpenAI tool schemas and direct async tool execution alongside `Llm.jar`.
+DecoTofu WebViewer 向けのブラウザ自動操作・自律エージェント統合プラグイン（`WebPlugins/WebAuto`、バージョン `1.0.0`）です。`window.webauto` を通じてブラウザセッション管理、DOM／スクリーンショット操作、JSON ワークフロー実行、LLM エージェント制御、セキュリティポリシー管理、承認タスク連携を提供します。
 
 ---
 
-## Installation / 導入方法
+## Table of Contents / 目次
 
-1. Build `WebAuto/target/WebAuto.jar`:
-   ```bash
-   mvn -B -pl WebAuto -am package
-   ```
-2. Copy `WebAuto/target/WebAuto.jar` into `<appDir>/web/plugins/WebAuto.jar` (and `Llm/target/Llm.jar` alongside it if combining with `window.llm`).
-3. Reload or restart DecoTofu. On trusted pages (`web/`), `window.webauto` is registered before `setup()` runs.
-
----
-
-## Event Stream (`webauto.onEvent(func)`) / イベント通知
-
-* Callback: `function onWebAutoEvent(eventJson) { var ev = JSON.parse(eventJson); ... }`
-* Detached and queue-cleared automatically on page reload or navigation away.
-
-| `ev.event` | Payload / 形式 |
-| :--- | :--- |
-| `"started"` | `{"event":"started","taskId":"task-1","kind":"...","sessionId":"..."}` |
-| `"step"` | `{"event":"step","taskId":"...","sessionId":"...","step":{"index":0,"action":"click","ok":true,"elapsedMs":...}}` |
-| `"agent_step"` | `{"event":"agent_step","taskId":"...","sessionId":"...","agentStep":{"step":1,"url":"...","toolCalls":[...]}}` |
-| `"confirm_required"` | `{"event":"confirm_required","confirmId":"confirm-1","taskId":"...","sessionId":"...","action":"...","target":"...","detail":"..."}` |
-| `"done"` | `{"event":"done","taskId":"...","kind":"...","sessionId":"...","result":<object>}` |
-| `"cancelled"` | `{"event":"cancelled","taskId":"...","kind":"...","sessionId":"...","result":<object>}` |
-| `"error"` | `{"event":"error","taskId":"...","kind":"...","sessionId":"...","error":{"kind":"...","taskId":"...","error":"...","code":"..."}}` |
+- [Overview & Architecture / 概要とアーキテクチャ](#overview--architecture--概要とアーキテクチャ)
+- [Popup, i18n, Theme & Security Model / ポップアップ・多言語・テーマ・セキュリティ](#popup-i18n-theme--security-model--ポップアップ多言語テーマセキュリティ)
+- [Top-Level API (`WebAuto.JsApi` — 12 Methods) / トップレベル API](#top-level-api-webautojsapi--12-methods--トップレベル-api)
+- [Status JSON Schema (`webauto.status()`) / ステータス JSON スキーマ](#status-json-schema-webautostatus--ステータス-json-スキーマ)
+- [Sub-Facades / サブファサード API 一覧](#sub-facades--サブファサード-api-一覧)
+  - [`webauto.sessions()` (`SessionApi` — 8 Methods)](#webautosessions-sessionapi--8-methods)
+  - [`webauto.page()` (`PageApi` — 19 Methods)](#webautopage-pageapi--19-methods)
+  - [`webauto.workflow()` (`WorkflowApi` — 3 Methods)](#webautoworkflow-workflowapi--3-methods)
+  - [`webauto.agent()` (`AgentApi` — 6 Methods)](#webautoagent-agentapi--6-methods)
+  - [`webauto.tools()` (`ToolsApi` — 2 Methods)](#webautotools-toolsapi--2-methods)
+  - [`webauto.policy()` (`PolicyApi` — 3 Methods)](#webautopolicy-policyapi--3-methods)
+  - [`webauto.tasks()` (`TaskApi` — 9 Methods)](#webautotasks-taskapi--9-methods)
+- [Usage Examples / 使用例](#usage-examples--使用例)
+- [Dependencies & Licenses / 依存ライブラリとライセンス](#dependencies--licenses--依存ライブラリとライセンス)
 
 ---
 
-## API Reference / API リファレンス (`window.webauto`)
+## Overview & Architecture / 概要とアーキテクチャ
 
-* Top-level: `version()`, `lastError()`, `status()`, `onEvent(func)`, `licenses()`
+- **Global JavaScript Object / グローバルオブジェクト**: `window.webauto`
+- **Plugin Version / バージョン (`webauto.version()`)**: `"1.0.0"` (`WebAuto.VERSION`)
+- **Popup Policy / ポップアップポリシー**: `PopupPolicy.ISOLATED`
+- **Runtime Dependencies / 実行基盤**: JDK 21（`java.net.http`, `java.desktop`）＋ ホスト JavaFX ＋ `webviewer-plugin-kit`（外部サードパーティ製 JAR への依存なし）
 
-### 1. `webauto.sessions()`
-* `String detectBrowsers()` — Synchronous JSON array of locally installed Chrome / Edge / Chromium / Brave executables.
-* `String create(String configJson)` — Async `taskId`. Config: `{"engine":"webview"|"cdp", "id":"my-session", "visible":true, "width":1280, "height":800, "url":"https://...", "cdpUrl":"http://127.0.0.1:9222", "executablePath":"...", "profileDir":"profiles/work", "autoDismissDialogs":true, "userAgent":"..."}`.
-* `Boolean close(String sessionId)` / `Integer closeAll()` / `String list()` / `String info(String sessionId)` / `Boolean show(String sessionId)` / `Boolean hide(String sessionId)`.
+`WebAuto.JsApi` exposes 12 top-level methods and seven domain-specific sub-facades (`sessions`, `page`, `workflow`, `agent`, `tools`, `policy`, `tasks`).
 
-### 2. `webauto.page()` *(all return async `taskId`)*
-* Navigation: `navigate(sessionId, url)`, `back(sessionId)`, `forward(sessionId)`, `reload(sessionId)`
-* Observation:
-  * `snapshot(sessionId, optionsJson)` — Returns `{url, title, readyState, elements:[{ref:"e1", tag, type, label, text, value, rect}], text}` and maps `e1`, `e2`, ... on the page. Password values are masked (`"***"`) when `policy.redactPasswords` is `true`.
-  * `screenshot(sessionId, optionsJson)` — `{fullPage?, savePath?, includeDataUrl?}` (`savePath` sandboxed under `webPath`, excluding `plugins/`; ignored during autonomous agent runs).
-* Interaction: `click(sessionId, target)`, `type(sessionId, target, text, optionsJson)`, `select(sessionId, target, value)`, `check(sessionId, target, checked)`, `press(sessionId, key)`, `scroll(sessionId, optionsJson)`, `waitFor(sessionId, conditionJson)`
-* Data & Browser State: `extract(sessionId, schemaJson)`, `eval(sessionId, script)`, `uploadFile(sessionId, target, localPath)` *(CDP engine, sandboxed)*, `setViewport(sessionId, width, height)`, `cookies(sessionId)`, `clearCookies(sessionId)`
-
-> **Target syntax** (`target`): element ref (`"e3"`), CSS selector (`"#submit-btn"`), visible text (`"text=Submit"`), or XPath (`"xpath=//button[contains(.,'Save')]"`).
-
-### 3. `webauto.workflow()`
-* `String validate(String workflowJson)` — Synchronous validation `{valid, stepCount, errors}`.
-* `String run(String sessionId, String workflowJson, String optionsJson)` — Async `taskId`.
-* `String runFile(String sessionId, String path, String optionsJson)` — Async `taskId` reading JSON file inside `webPath`.
-* Step actions: `navigate`, `back`, `forward`, `reload`, `waitFor`, `click`, `type`/`fill`, `select`, `check`, `press`, `scroll`, `extract`, `assert`, `snapshot`, `screenshot`, `eval`, `uploadFile`, `confirm`, `setVar`, `if`, `forEach`, and hybrid `llmDecide`. Supports `{{var}}` / `{{a.b}}` templating, `retries`, `retryDelayMs`, `timeoutMs`, and `continueOnError`.
-
-### 4. `webauto.agent()`
-* Profile management: `setProfile(name, configJson)`, `useProfile(name)`, `removeProfile(name)`, `profileInfo(name)`, `listProfiles()`.
-* `String run(String sessionId, String goal, String optionsJson)` — Async `taskId`. Options: `{"profile":"default", "maxSteps":15, "startUrl":"https://...", "includeScreenshot":false, "confirmActions":["browser_click"], "systemPrompt":"...", "temperature":0.1, "maxTokens":2048}`.
-
-### 5. `webauto.tools()`
-* `String schema()` — Synchronous JSON array of OpenAI-compatible `browser_*` tools (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_select`, `browser_check`, `browser_press`, `browser_scroll`, `browser_wait`, `browser_extract`, `browser_screenshot`, `browser_back`, `browser_done`).
-* `String execute(String sessionId, String toolName, String argsJson)` — Async `taskId`.
-
-### 6. `webauto.policy()`
-* `String get()` / `String set(String configJson)` / `String reset()`
-* Defaults: `allowedSchemes: ["http","https"]`, `allowedHosts: []`, `blockedHosts: []`, `allowRemoteCdp: false` (loopback only), `allowCustomExecutable: false` (auto-detected Chromium binaries only unless explicitly allowed), `redactPasswords: true`, `maxSessions: 4`, `maxWorkflowSteps: 500`, `maxAgentSteps: 100`, `defaultTimeoutMs: 15000`, `confirmKeywords: []`.
-* Both `webview` and `cdp` enforce `allowedSchemes` / `allowedHosts` / `blockedHosts` on HTTP redirects, history navigation, and in-page transitions.
-
-### 7. `webauto.tasks()`
-* `Boolean isIdle()`, `String active()`, `String list()`, `String status(taskId)`, `String result(taskId)`, `String latestResult()`, `Boolean cancel(taskId)`, `Integer cancelAll()`, `Boolean confirm(confirmId, approved)`.
+`window.webauto`（`WebAuto.JsApi`）は 12 個のトップレベルメソッドと 7 つのサブファサードで構成されています。
 
 ---
 
-## Examples / 使用例
+## Popup, i18n, Theme & Security Model / ポップアップ・多言語・テーマ・セキュリティ
 
-### 1. Deterministic Business Workflow (`webview` / `cdp` Switchable) / 定型業務ワークフロー
+- **Popup Isolation (`PopupPolicy.ISOLATED`) / ポップアップ分離**:
+  - Each popup or isolated frame receives its own `WebAuto` instance with separate automation sessions, safety policy settings, agent profiles, and active tasks.
+  - Note that `close()` is a host-side lifecycle hook on `WebAuto` and is **not** exposed on `WebAuto.JsApi`.
+  - ポップアップごとに独立した `WebAuto` インスタンスが生成されます。`close()` はホスト側ライフサイクルメソッドであり `JsApi` 上には公開されません。
+- **Language & Theme Sync / 言語・テーマ同期**:
+  - Implements `onLanguageChanged(Locale)` and `onThemeChanged(String)` (`PluginI18n` EN/JA resource bundles + host-synced `LicenseDialog` styling).
+  - `onLanguageChanged(Locale)` および `onThemeChanged(String)` を実装しており、`PluginI18n`（EN/JA）と `LicenseDialog` が DecoTofu 本体の言語／ライト・ダーク設定に追従します。
+- **Policy & Confirmation Gates / ポリシー制御と確認ゲート**:
+  - `webauto.policy()` enforces execution guardrails, and `webauto.tasks().confirm(confirmId, approved)` handles human-in-the-loop approval for gated actions.
+  - `webauto.policy()` による安全ガードレールと `webauto.tasks().confirm(confirmId, approved)` による対話的承認をサポートします。
+
+---
+
+## Top-Level API (`WebAuto.JsApi` — 12 Methods) / トップレベル API
+
+All 12 public methods exposed directly on `window.webauto` (`WebAuto.JsApi`):
+
+`window.webauto`（`WebAuto.JsApi`）に直接公開されている全 12 メソッドです（`close()` は含みません）。
+
+| Method / メソッド | Return / 戻り値 | Description (EN) | 説明 (JA) |
+|---|---|---|---|
+| `licenses()` | `String` | Returns bundled third-party license text. | 同梱ライセンス情報を返します。 |
+| `version()` | `String` | Returns plug-in version (`"1.0.0"`). | プラグインバージョン（`"1.0.0"`）を返します。 |
+| `lastError()` | `String` | Returns the last recorded error message. | 直近のエラーメッセージを返します。 |
+| `onEvent(func)` | `Boolean` / `void` | Registers global JavaScript callback name (`func`) for progress, confirmation prompts, and agent events. | 進捗・確認要求・エージェントイベントを受け取るコールバック関数名を登録します。 |
+| `status()` | `String` | Returns JSON snapshot of `version`, `idle`, `activeTaskCount`, `sessions`, `policy`, and `activeTasks`. | バージョン・待機状態・セッション・ポリシー・実行中タスクの JSON を返します。 |
+| `sessions()` | `SessionApi` | Returns browser session lifecycle management sub-API. | ブラウザセッション管理サブ API を返します。 |
+| `page()` | `PageApi` | Returns page navigation, DOM interaction, and extraction sub-API. | ページ遷移・DOM 操作・抽出用サブ API を返します。 |
+| `workflow()` | `WorkflowApi` | Returns declarative workflow validation & execution sub-API. | ワークフロー検証・実行用サブ API を返します。 |
+| `agent()` | `AgentApi` | Returns autonomous goal-driven browser agent sub-API. | 自律ブラウザエージェント用サブ API を返します。 |
+| `tools()` | `ToolsApi` | Returns tool schema inspection and direct execution sub-API. | ツールスキーマ照会・直接実行サブ API を返します。 |
+| `policy()` | `PolicyApi` | Returns automation safety policy configuration sub-API. | 自動化セキュリティポリシー管理サブ API を返します。 |
+| `tasks()` | `TaskApi` | Returns async task inspection, cancellation, and confirmation sub-API. | 非同期タスク監視・停止・承認サブ API を返します。 |
+
+---
+
+## Status JSON Schema (`webauto.status()`) / ステータス JSON スキーマ
+
+`window.webauto.status()` returns a JSON object with the following fields:
+
+`window.webauto.status()` は次のキーを含む JSON 文字列を返します。
+
+```json
+{
+  "version": "1.0.0",
+  "idle": true,
+  "activeTaskCount": 0,
+  "sessions": [],
+  "policy": {},
+  "activeTasks": []
+}
+```
+
+---
+
+## Sub-Facades / サブファサード API 一覧
+
+### `webauto.sessions()` (`SessionApi` — 8 Methods)
+
+| Signature / シグネチャ | Description (EN) | 説明 (JA) |
+|---|---|---|
+| `detectBrowsers()` | Scans installed compatible browsers/drivers on the host and returns JSON summary. | システム上で利用可能なブラウザ・ドライバを検出します。 |
+| `create(String configJson)` | Opens a new browser automation session (`webview` / `cdp`, headless/visible, viewport, etc.) and returns session ID JSON. | 設定 JSON に基づき新しいブラウザセッションを開始します。 |
+| `close(String sessionId)` | Closes `sessionId`. | 指定セッション `sessionId` を閉じます。 |
+| `closeAll()` | Closes all open automation sessions and returns count closed. | すべての自動化セッションを閉じ、終了件数を返します。 |
+| `list()` | Returns JSON list of active sessions. | アクティブなセッション一覧 JSON を返します。 |
+| `info(String sessionId)` | Returns detailed metadata JSON for `sessionId`. | 指定セッションの詳細情報 JSON を返します。 |
+| `show(String sessionId)` | Makes the browser window for `sessionId` visible. | 指定セッションのブラウザウィンドウを表示します。 |
+| `hide(String sessionId)` | Hides the browser window for `sessionId`. | 指定セッションのブラウザウィンドウを非表示にします。 |
+
+### `webauto.page()` (`PageApi` — 19 Methods)
+
+| Signature / シグネチャ | Description (EN) | 説明 (JA) |
+|---|---|---|
+| `navigate(String sessionId, String url)` | Navigates `sessionId` to `url`. | 指定 `url` へ遷移します。 |
+| `back(String sessionId)` | Navigates back in session history. | ブラウザ履歴を 1 つ戻ります。 |
+| `forward(String sessionId)` | Navigates forward in session history. | ブラウザ履歴を 1 つ進みます。 |
+| `reload(String sessionId)` | Reloads the active page. | 現在のページを再読み込みします。 |
+| `snapshot(String sessionId, String optionsJson)` | Captures structured accessibility/DOM snapshot JSON for scripts or LLM reasoning. | ページ構造・DOM スナップショット JSON を取得します。 |
+| `screenshot(String sessionId, String optionsJson)` | Captures page screenshot (PNG Base64/Data or file as configured). | ページのスクリーンショットを取得します。 |
+| `click(String sessionId, String target)` | Clicks element identified by selector/reference `target`. | `target` で指定された要素をクリックします。 |
+| `type(String sessionId, String target, String text, String optionsJson)` | Types `text` into `target` with options (clear, submit, delay, etc.). | `target` へテキスト `text` を入力します。 |
+| `select(String sessionId, String target, String value)` | Selects dropdown option `value` on `target`. | セレクト要素 `target` の値 `value` を選択します。 |
+| `check(String sessionId, String target, boolean checked)` | Sets checkbox/radio checked state on `target`. | チェックボックス／ラジオ `target` の選択状態を `checked` に設定します。 |
+| `press(String sessionId, String key)` | Dispatches keyboard key press `key`. | キーボード入力 `key` を送信します。 |
+| `scroll(String sessionId, String optionsJson)` | Scrolls the viewport or target container according to `optionsJson`. | `optionsJson` に従いページまたは要素をスクロールします。 |
+| `waitFor(String sessionId, String conditionJson)` | Waits until DOM/URL/network condition in `conditionJson` is satisfied. | `conditionJson` の条件が満たされるまで待機します。 |
+| `extract(String sessionId, String schemaJson)` | Extracts structured data from the page matching `schemaJson`. | `schemaJson` に沿ってページから構造化データを抽出します。 |
+| `eval(String sessionId, String script)` | Evaluates JavaScript `script` inside the page context of `sessionId`. | 対象ページのコンテキストで JavaScript `script` を評価します。 |
+| `uploadFile(String sessionId, String target, String localPath)` | Attaches file `localPath` to file input `target`. | ファイル入力 `target` へローカルファイル `localPath` を指定します。 |
+| `setViewport(String sessionId, int width, int height)` | Resizes the session viewport to `width x height`. | ビューポートサイズを `width x height` に変更します。 |
+| `cookies(String sessionId)` | Returns cookies for `sessionId` as JSON. | 対象セッションの Cookie 一覧 JSON を返します。 |
+| `clearCookies(String sessionId)` | Clears cookies in `sessionId`. | 対象セッションの Cookie を消去します。 |
+
+### `webauto.workflow()` (`WorkflowApi` — 3 Methods)
+
+| Signature / シグネチャ | Description (EN) | 説明 (JA) |
+|---|---|---|
+| `validate(String workflowJson)` | Validates JSON workflow definition syntax and step schemas without running it. | ワークフロー定義 JSON の構文とステップ構造を検証します。 |
+| `run(String sessionId, String workflowJson, String optionsJson)` | Executes inline JSON workflow on `sessionId`. | インライン JSON ワークフローを `sessionId` 上で実行します。 |
+| `runFile(String sessionId, String path, String optionsJson)` | Loads workflow JSON from `path` and executes it on `sessionId`. | ファイル `path` のワークフローを読み込み `sessionId` 上で実行します。 |
+
+### `webauto.agent()` (`AgentApi` — 6 Methods)
+
+| Signature / シグネチャ | Description (EN) | 説明 (JA) |
+|---|---|---|
+| `setProfile(String name, String configJson)` | Creates or updates named LLM agent profile `name`. | 名前付きエージェントプロファイル `name` を登録・更新します。 |
+| `useProfile(String name)` | Selects active agent profile `name`. | 使用する既定プロファイルを `name` へ切り替えます。 |
+| `removeProfile(String name)` | Deletes profile `name`. | プロファイル `name` を削除します。 |
+| `profileInfo(String name)` | Returns redacted JSON configuration for `name`. | `name` の設定情報（秘密情報マスク済み JSON）を返します。 |
+| `listProfiles()` | Lists registered agent profiles. | 登録済みエージェントプロファイル一覧を返します。 |
+| `run(String sessionId, String goal, String optionsJson)` | Starts an autonomous multi-step agent loop toward `goal` on `sessionId`. | 自然言語の目標 `goal` に向けて自律エージェントループを実行します。 |
+
+### `webauto.tools()` (`ToolsApi` — 2 Methods)
+
+| Signature / シグネチャ | Description (EN) | 説明 (JA) |
+|---|---|---|
+| `schema()` | Returns JSON schema describing built-in browser automation tools available to agents. | エージェント向けに公開された組込みブラウザ操作ツールの JSON スキーマを返します。 |
+| `execute(String sessionId, String toolName, String argsJson)` | Invokes named automation tool `toolName` directly on `sessionId` with `argsJson`. | ツール名 `toolName` を引数 `argsJson` で直接実行します。 |
+
+### `webauto.policy()` (`PolicyApi` — 3 Methods)
+
+| Signature / シグネチャ | Description (EN) | 説明 (JA) |
+|---|---|---|
+| `get()` | Returns active automation safety policy JSON. | 現在の自動化セキュリティポリシー JSON を返します。 |
+| `set(String configJson)` | Updates policy rules (`configJson`). | ポリシー設定（`configJson`）を更新します。 |
+| `reset()` | Restores default safety policy rules. | ポリシー設定を既定値へリセットします。 |
+
+### `webauto.tasks()` (`TaskApi` — 9 Methods)
+
+| Signature / シグネチャ | Description (EN) | 説明 (JA) |
+|---|---|---|
+| `isIdle()` | Returns `true` when no workflow/agent task is running. | 実行中のワークフロー／エージェントタスクがない場合 `true` を返します。 |
+| `active()` | Returns JSON array of active background tasks. | 実行中タスク一覧 JSON を返します。 |
+| `list()` | Returns JSON list of active and recent tasks. | 実行中および直近タスク一覧 JSON を返します。 |
+| `status(String taskId)` | Returns JSON status for `taskId`. | 指定 `taskId` の状態 JSON を返します。 |
+| `result(String taskId)` | Returns completion result JSON for `taskId`. | 指定 `taskId` の完了結果 JSON を返します。 |
+| `latestResult()` | Returns result JSON for the most recently completed task. | 直近完了タスクの結果 JSON を返します。 |
+| `cancel(String taskId)` | Requests cancellation of `taskId`. | 指定 `taskId` のキャンセルを要求します。 |
+| `cancelAll()` | Cancels all active automation tasks and returns count cancelled. | すべての実行中タスクをキャンセルし件数を返します。 |
+| `confirm(String confirmId, boolean approved)` | Approves (`true`) or denies (`false`) a gated confirmation request `confirmId`. | 確認ゲート要求 `confirmId` を承認（`true`）または拒否（`false`）します。 |
+
+---
+
+## Usage Examples / 使用例
+
 ```javascript
-var pending = {};
-
-window.onWebAuto = function (json) {
-    var ev = JSON.parse(json);
-    if (ev.event === "confirm_required") {
-        // Confirm critical action before proceeding
-        var ok = window.confirm(ev.action + " -> " + ev.target + "\n" + ev.detail);
-        webauto.tasks().confirm(ev.confirmId, ok);
-    } else if (ev.event === "done" && pending[ev.taskId]) {
-        pending[ev.taskId](ev.result);
-        delete pending[ev.taskId];
+window.onWebAutoEvent = function (eventJson) {
+    const ev = JSON.parse(eventJson);
+    if (ev.type === "confirmRequired") {
+        // Prompt user or inspect ev before approving
+        window.webauto.tasks().confirm(ev.confirmId, true);
+    } else {
+        console.log("WebAuto event:", ev);
     }
 };
 
-function runPortalWorkflow(useChrome) {
-    webauto.onEvent("onWebAuto");
-    var tCreate = webauto.sessions().create(JSON.stringify({
-        id: "portal",
-        engine: useChrome ? "cdp" : "webview",
-        visible: true
-    }));
-    pending[tCreate] = function () {
-        var wf = {
-            name: "Daily Status Export",
-            vars: { portalUrl: "https://intranet.example.com/orders", keyword: "PENDING" },
-            steps: [
-                { action: "navigate", url: "{{portalUrl}}" },
-                { action: "waitFor", target: "#order-table", state: "visible" },
-                { action: "type", target: "#filter", text: "{{keyword}}", submit: true, retries: 2 },
-                { action: "extract", saveAs: "orders", table: "#order-table", maxRows: 50 },
-                { action: "assert", var: "orders", notEmpty: true },
-                { action: "confirm", message: "Submit batch approval?" },
-                { action: "click", target: "text=Approve All" }
-            ]
-        };
-        var tWf = webauto.workflow().run("portal", JSON.stringify(wf), null);
-        pending[tWf] = function (res) {
-            console.log("Extracted orders:", JSON.stringify(res.extracted.orders));
-        };
-    };
-}
-```
+window.webauto.onEvent("onWebAutoEvent");
 
-### 2. JS + `window.llm` Custom Orchestration (`webauto.tools()`) / `Llm` プラグインとの組み合わせ
-```javascript
-function askLlmWithBrowserTools(sessionId, userGoal) {
-    var tools = JSON.parse(webauto.tools().schema());
-    var messages = [
-        { role: "system", content: "Use the browser_* tools to inspect and interact with the page." },
-        { role: "user", content: userGoal }
-    ];
-    // Pass tools to window.llm.remote().chat(...), then on each tool_call execute:
-    // var taskId = webauto.tools().execute(sessionId, tc.name, tc.arguments);
-}
-```
+// Adjust safety policy & inspect status
+window.webauto.policy().set(JSON.stringify({ requireConfirmForSubmit: true }));
+console.log("WebAuto status:", JSON.parse(window.webauto.status()));
 
-### 3. Autonomous Agent (`webauto.agent()`) & Hybrid `llmDecide` / 自律エージェントとハイブリッド処理
-```javascript
-function runAutonomousTask() {
-    webauto.agent().setProfile("ollama", JSON.stringify({
-        provider: "openai",
-        baseUrl: "http://127.0.0.1:11434/v1",
-        model: "qwen2.5:14b"
-    }));
-    // Either run end-to-end autonomously:
-    webauto.agent().run("portal", "Search for invoice INV-2026 and extract the total amount.", JSON.stringify({
-        startUrl: "https://intranet.example.com",
-        maxSteps: 12,
-        includeScreenshot: false,
-        confirmActions: ["browser_click"]
-    }));
-}
+// Create session (e.g. built-in WebView or Chrome CDP), navigate, snapshot, click, run workflow
+const session = JSON.parse(window.webauto.sessions().create(JSON.stringify({
+    engine: "webview",
+    width: 1280,
+    height: 800
+})));
+
+const sid = session.sessionId;
+window.webauto.page().navigate(sid, "http://127.0.0.1:8080/");
+const snap = JSON.parse(window.webauto.page().snapshot(sid, "{}"));
+console.log("Snapshot:", snap);
+
+window.webauto.page().click(sid, "#login-btn");
+
+const wf = JSON.stringify({
+    steps: [
+        { action: "waitFor", condition: { selector: "#dashboard" } },
+        { action: "extract", schema: { title: "h1" } }
+    ]
+});
+window.webauto.workflow().run(sid, wf, "{}");
 ```
 
 ---
 
-## Build & Test / ビルド・テスト
+## Dependencies & Licenses / 依存ライブラリとライセンス
 
-```bash
-mvn -B -pl WebAuto -am test
-mvn -B -pl WebAuto -am package
-```
+According to `WebAuto/pom.xml` and `WebAuto/licenses.txt`:
 
-## Licenses / ライセンス
+`WebAuto/pom.xml` および `WebAuto/licenses.txt` の構成は以下のとおりです。
 
-* `webauto.licenses()` displays `licenses.txt`. `WebAuto.jar` bundles `PluginKit` (`webviewer-plugin-kit`) and uses standard JDK 21 `java.net.http` and host-supplied `Gson`.
+| Library / ライブラリ | Version / バージョン | License / ライセンス | Scope / スコープ |
+|---|---|---|---|
+| DecoTofu `PluginKit` (`webviewer-plugin-kit`) | `2026.10.11` | Project License | Shaded |
+| DecoTofu `PluginApi` (`webviewer-plugin-api`) | `2026.10.11` | Project License | `provided` |
+| Gson (`gson`) | `2.14.0` | Apache License 2.0 | `provided` |
+| JDK 21 (`java.net.http`, `java.desktop`) & JavaFX | Host JDK | GPLv2 w/ Classpath Exception | Host runtime |
+
+No external third-party JARs are shaded into `WebAuto.jar`.
+
+外部サードパーティ製 JAR は `WebAuto.jar` にシェード同梱されていません。

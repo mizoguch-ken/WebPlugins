@@ -1,122 +1,144 @@
 # WebPlugins
 
+Modular plug-ins and shared libraries for the `WebViewer` in [DecoTofu](https://github.com/mizoguch-ken/DecoTofu) (`2026.10.11`, Java 21).
+[DecoTofu](https://github.com/mizoguch-ken/DecoTofu) の `WebViewer` 向けモジュラープラグインおよび共通サポートライブラリ群（バージョン `2026.10.11`、Java 21 対応）です。
+
+---
+
+## Table of Contents / 目次
+
+- [Overview / 概要](#overview--概要)
+- [Modules / モジュール一覧](#modules--モジュール一覧)
+- [Installation & Host Lifecycle / 導入とライフサイクル](#installation--host-lifecycle--導入とライフサイクル)
+- [Security, Sandboxing & Stability Design / セキュリティ・サンドボックス・安定性設計](#security-sandboxing--stability-design--セキュリティサンドボックス安定性設計)
+- [Internationalization & Theme Sync / 多言語対応・テーマ同期](#internationalization--theme-sync--多言語対応テーマ同期)
+- [Build, Dependencies & Test / ビルド・依存ライブラリ・テスト](#build-dependencies--test--ビルド依存ライブラリテスト)
+- [Licenses / ライセンス](#licenses--ライセンス)
+
+---
+
 ## Overview / 概要
 
-* **WebPlugins** is the collection of plug-ins and support libraries for the `WebViewer` in [DecoTofu](https://github.com/mizoguch-ken/DecoTofu). Each plug-in exposes hardware, network, database, file system, reporting, debugging, or AI/LLM capabilities to the web page's JavaScript under `window.<objectName>`.
-* **WebPlugins** は、[DecoTofu](https://github.com/mizoguch-ken/DecoTofu) の `WebViewer` 向けプラグインおよび共通サポートライブラリ群です。各プラグインは、ハードウェア制御、ネットワーク通信、データベース、ファイル操作、帳票印刷、デバッグ、AI/LLM などの機能をページの JavaScript 環境（`window.<オブジェクト名>`）に公開します。
-* Every module has its own dedicated `README.md` detailing its JavaScript API functions, notifications, security constraints, requirements, build commands, and licenses.
-* 各モジュールには専用の `README.md` が用意されており、JavaScript API 関数、通知コールバック、セキュリティ・サンドボックス仕様、要件、ビルド手順、ライセンスが記載されています。
+* **WebPlugins** comprises **15 shaded plug-in modules** and **4 unshaded support libraries** built cleanly as Maven submodules ([pom.xml](pom.xml)).
+* **WebPlugins** は **15 個の shaded プラグインモジュール** と **4 個の共通サポートライブラリ** で構成されています（[pom.xml](pom.xml)）。
+* Every plug-in exposes a dedicated **`JsApi` facade** to trusted page JavaScript under `window.<objectName>`, keeping host lifecycle callbacks (`initialize`, `state`, `close`, `stage`, etc.) isolated from scripts, participating explicitly in popup windows via **`WebViewerPlugin.PopupPolicy`**, and providing **`<plugin>.licenses()`** (plus **`lastError()`** / **`status()`** diagnostics across the plug-in suite).
+* 各プラグインは専用の **`JsApi` ファサード** を通じて信頼済みページの `window.<オブジェクト名>` へ安全に API を公開し、ホスト用メソッドをスクリプトから隔離します。また **`PopupPolicy`** によるポップアップ分離・共有制御および **`licenses()`**（さらに **`lastError()`** / **`status()`** 診断）を備えています。
 
 ---
 
 ## Modules / モジュール一覧
 
-### Plug-ins / プラグイン (15 Modules)
+### Plug-ins / プラグイン (15 Shaded Modules)
 
-Plug-in modules are packaged as self-contained shaded JARs (`target/<Module>.jar`, without a version suffix in the filename) and placed in the `web/plugins` folder.
-プラグインモジュールは依存ライブラリを内包した shaded JAR（`target/<Module>.jar`、ファイル名にバージョン番号を含まない形式）としてビルドされ、`web/plugins` フォルダーに配置して使用します。
+Built as self-contained shaded JARs (`<Module>/target/<Module>.jar`, no version suffix in filename) and deployed into `DecoTofu`'s `web/plugins/` folder.
 
-| Module / モジュール | Deliverable JAR / 成果物 JAR | JS Object / JS オブジェクト | Description / 概要 | README |
+| Module / モジュール | Deliverable JAR / 成果物 JAR | JS Object / JS オブジェクト | `PopupPolicy` | Capabilities / 概要 | README |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **CapAiClient** | `CapAiClient.jar` | `capaiclient` | `SHARED` | CAP-AI Link Box III TCP client #1 / 1 台目の Link Box クライアント | [CapAiClient](CapAiClient/README.md) |
+| **CapAiClient2** | `CapAiClient2.jar` | `capaiclient2` | `SHARED` | CAP-AI Link Box III TCP client #2 / 2 台目の Link Box クライアント | [CapAiClient2](CapAiClient2/README.md) |
+| **CapAiClient3** | `CapAiClient3.jar` | `capaiclient3` | `SHARED` | CAP-AI Link Box III TCP client #3 / 3 台目の Link Box クライアント | [CapAiClient3](CapAiClient3/README.md) |
+| **CapAiServer** | `CapAiServer.jar` | `capaiserver` | `SHARED` | CAP-AI Link Box TCP server (Netty `4.2.18.Final`) / Link Box サーバー | [CapAiServer](CapAiServer/README.md) |
+| **Db** | `Db.jar` | `db` | `ISOLATED` | Local-origin-gated JDBC database client & parameterized queries / JDBC 接続・SQL 実行 | [Db](Db/README.md) |
+| **Dbg** | `Dbg.jar` | `dbg` | `ISOLATED` | Light/Dark DevTools debugger window, Console/Network journal & legacy Firebug Lite / 開発者ツールパネル・デバッガー | [Dbg](Dbg/README.md) |
+| **File** | `File.jar` | `file` | `ISOLATED` | Sandboxed local file, directory, Base64, streaming reader/writer & file dialogs / Web 配下ファイル操作 | [File](File/README.md) |
+| **Ftp** | `Ftp.jar` | `ftp` | `ISOLATED` | FTP & explicit/implicit FTPS client (Apache Commons Net) / FTP・FTPS クライアント | [Ftp](Ftp/README.md) |
+| **Jasper** | `Jasper.jar` | `jasper` | `ISOLATED` | Local-origin-gated & filter-hardened JasperReports compiler, renderer, printer & exporter / JasperReports 帳票生成・印刷 | [Jasper](Jasper/README.md) |
+| **Llm** | `Llm.jar` | `llm` | `ISOLATED` | Local `LlmCore` Transformer, 3-tier CLS continual learning & memory, multi-provider SSE remote APIs, sessions, RAG & tasks / ローカル LLM・継続学習・RAG・外部 API | [Llm](Llm/README.md) |
+| **OnlineArt** | `OnlineArt.jar` | `onlineArt` | `SHARED` | Online Art RS-232/485 relay & register serial link (`nrjavaserial`) / オンラインアート通信リンク | [OnlineArt](OnlineArt/README.md) |
+| **Printer** | `Printer.jar` | `printer` | `ISOLATED` | Multi-page JavaFX Print API controller for text, files, images & WebView pages / テキスト・画像・Web 印刷 | [Printer](Printer/README.md) |
+| **Serial** | `Serial.jar` | `serial` | `SHARED` | Serial port communication (`nrjavaserial`, shareable with `OnlineArt`) / シリアルポート通信 | [Serial](Serial/README.md) |
+| **WebAuto** | `WebAuto.jar` | `webauto` | `ISOLATED` | Dual-backend browser automation (`WebView` + Chrome/Edge CDP), workflows & LLM agent / Web 自動操作・定型フロー・自律エージェント | [WebAuto](WebAuto/README.md) |
+| **WebCam** | `WebCam.jar` | `webcam` | `SHARED` | Camera capture, Base64/DataURL/Blob conversion & theme-aware preview window (`JavaCV`) / カメラ撮影・プレビュー | [WebCam](WebCam/README.md) |
+
+### Support Libraries / サポートライブラリ (4 Unshaded Modules)
+
+Unshaded plain JARs. `PluginApi` is supplied by the host `WebViewer` (`<scope>provided</scope>`); the remaining libraries are shaded into plug-ins that use them. Never place library JARs directly into `web/plugins/`.
+
+| Module / モジュール | Artifact JAR / 成果物 JAR | Used By / 使用先 | Description / 概要 | README |
 | :--- | :--- | :--- | :--- | :--- |
-| **CapAiClient** | `CapAiClient.jar` | `capaiclient` | CAP-AI Link Box client #1 / 1 台目の Link Box クライアント | [CapAiClient](CapAiClient/README.md) |
-| **CapAiClient2** | `CapAiClient2.jar` | `capaiclient2` | CAP-AI Link Box client #2 / 2 台目の Link Box クライアント | [CapAiClient2](CapAiClient2/README.md) |
-| **CapAiClient3** | `CapAiClient3.jar` | `capaiclient3` | CAP-AI Link Box client #3 / 3 台目の Link Box クライアント | [CapAiClient3](CapAiClient3/README.md) |
-| **CapAiServer** | `CapAiServer.jar` | `capaiserver` | CAP-AI Link Box server (Netty) / Link Box サーバー | [CapAiServer](CapAiServer/README.md) |
-| **Db** | `Db.jar` | `db` | JDBC database client / JDBC データベース接続・SQL 実行 | [Db](Db/README.md) |
-| **Dbg** | `Dbg.jar` | `dbg` | Built-in DevTools debugger panel & console logger / 開発者ツールパネル・デバッガー | [Dbg](Dbg/README.md) |
-| **File** | `File.jar` | `file` | Sandboxed local file & directory operations / Web フォルダー配下のファイル・ディレクトリ操作 | [File](File/README.md) |
-| **Ftp** | `Ftp.jar` | `ftp` | FTP / FTPS client (Apache Commons Net) / FTP・FTPS クライアント | [Ftp](Ftp/README.md) |
-| **Jasper** | `Jasper.jar` | `jasper` | JasperReports compilation, printing & HTML/XML/XLSX/CSV/DOCX/text/PDF export (PDF requires shading `jasperreports-pdf` into `Jasper.jar`) / JasperReports 帳票出力・印刷 | [Jasper](Jasper/README.md) |
-| **Llm** | `Llm.jar` | `llm` | Local Transformer (`LlmCore`), continual learning & biological memory, multi-provider remote APIs (OpenAI-compatible & Anthropic), sessions, RAG & tasks / ローカル Transformer 学習・継続学習・二層記憶、マルチプロバイダ外部 LLM、セッション、RAG | [Llm](Llm/README.md) |
-| **OnlineArt** | `OnlineArt.jar` | `onlineArt` | Online Art serial link relay/register exchange / オンラインアート通信リンク | [OnlineArt](OnlineArt/README.md) |
-| **Printer** | `Printer.jar` | `printer` | Page, text, and image printing via JavaFX Print API / ページ・テキスト・画像の印刷 | [Printer](Printer/README.md) |
-| **Serial** | `Serial.jar` | `serial` | Serial port communication (`nrjavaserial`) / シリアルポート通信 | [Serial](Serial/README.md) |
-| **WebAuto** | `WebAuto.jar` | `webauto` | Dual-engine web automation (`webview` + Chrome/Edge CDP), deterministic business workflows & LLM tool-calling agent / デュアルエンジン Web 自動操作（内蔵 `WebView` + Chrome/Edge CDP）・定型ワークフロー・LLM 自律エージェント | [WebAuto](WebAuto/README.md) |
-| **WebCam** | `WebCam.jar` | `webcam` | Camera capture, OpenCV blob conversion & preview window (`JavaCV`) / カメラ撮影・OpenCV 変換・プレビュー表示 | [WebCam](WebCam/README.md) |
-
-### Support Libraries / 共通ライブラリ (4 Modules)
-
-Library modules produce plain (unshaded) JARs. They are **not** placed in `web/plugins`; instead, `PluginApi` is provided by the host `WebViewer`, and the other libraries are shaded into the plug-ins that depend on them.
-ライブラリモジュールは通常の（shade されない）JAR を生成します。`web/plugins` フォルダーには配置せず、`PluginApi` はホスト側の `WebViewer` が提供し、その他のライブラリは各プラグインの JAR に shade されます。
-
-| Module / モジュール | Artifact JAR / 成果物 JAR | Used By / 使用元 | Description / 概要 | README |
-| :--- | :--- | :--- | :--- | :--- |
-| **PluginApi** | `webviewer-plugin-api-<version>.jar` | Host `WebViewer` & all plug-ins | `WebViewerPlugin` host-plugin interface / `WebViewer` とプラグイン間のインターフェース | [PluginApi](PluginApi/README.md) |
-| **PluginKit** | `webviewer-plugin-kit-<version>.jar` | All plug-ins (shaded) | Base classes (`PluginSupport`, `ServiceSupport`) & security helpers (`SandboxPath`, `ScriptValue`, `ScriptFunction`, `ScriptNotifier`, `LicenseDialog`) / 基底クラスおよびセキュリティ・通知ヘルパー | [PluginKit](PluginKit/README.md) |
-| **CapAiCommon** | `capai-common-<version>.jar` | `CapAiClient`, `CapAiClient2`, `CapAiClient3`, `CapAiServer` (shaded) | CAP-AI Link Box protocol client & `LinkBoxClientPlugin` base class / CAP-AI Link Box プロトコル共通実装 | [CapAiCommon](CapAiCommon/README.md) |
-| **LlmCore** | `llm-core-<version>.jar` | `Llm` (shaded) | Zero-dependency pure-Java Transformer runtime, biological two-origin memory (`MemoryBank`), continual consolidation (`ContinualLearner`), and `LMC2` weights / 純粋 Java 実装 Transformer・二層記憶・継続学習・`LMC2` 重み保存 | [LlmCore](LlmCore/README.md) |
+| **PluginApi** | `webviewer-plugin-api-2026.10.11.jar` | Host `WebViewer` & all plug-ins | `WebViewerPlugin` interface (`jsApi()`, `PopupPolicy`, `isLocalOrigin()`, locale/theme hooks) / ホスト・プラグイン契約 | [PluginApi](PluginApi/README.md) |
+| **PluginKit** | `webviewer-plugin-kit-2026.10.11.jar` | All plug-ins (shaded) | 10 helpers: `PluginSupport`, `ServiceSupport`, `HostRef`, `SandboxPath`, `ScriptFunction`, `ScriptValue`, `ScriptNotifier`, `LicenseDialog`, `PluginI18n`, `PluginTheme` / 共通基底・セキュリティ・UI・通知キット | [PluginKit](PluginKit/README.md) |
+| **CapAiCommon** | `capai-common-2026.10.11.jar` | `CapAiClient*`, `CapAiServer` (shaded) | `LinkBoxClient`, `LinkBoxClientPlugin`, `LinkBoxClientListener`, `LinkBoxEnums`, `CapAiSystemEnums` / CAP-AI 共通クライアント | [CapAiCommon](CapAiCommon/README.md) |
+| **LlmCore** | `llm-core-2026.10.11.jar` | `Llm` (shaded) | Zero-dependency pure Java 21 Transformer, `MemoryBank`, `ContinualLearner`, `LMC2` weights / 純粋 Java 21 LLM コア | [LlmCore](LlmCore/README.md) |
 
 ---
 
-## Installation & Usage / 導入と使い方
+## Installation & Host Lifecycle / 導入とライフサイクル
 
-1. Create a `plugins` directory inside the `web` directory (`web/plugins`).
-   * `web` フォルダー内に `plugins` フォルダー（`web/plugins`）を作成します。
-2. Copy the desired shaded plug-in JARs (e.g. `Dbg.jar`, `File.jar`, `Serial.jar`, `Llm.jar`) into `web/plugins/`.
-   * 使用したいプラグインの shaded JAR（`Dbg.jar`, `File.jar`, `Serial.jar`, `Llm.jar` など）を `web/plugins/` に配置します。
-   * Do **not** place library JARs (`webviewer-plugin-api-*.jar`, `webviewer-plugin-kit-*.jar`, `capai-common-*.jar`, `llm-core-*.jar`) or unshaded `*-<version>.jar` files in `web/plugins/`.
-   * ライブラリ JAR やバージョン番号付きの unshaded JAR（`*-<version>.jar`）は `web/plugins/` に置かないでください。
-3. External library handling (the host `WebViewer` scans **only** `web/plugins/*.jar` and does **not** auto-load `web/plugins/lib/`):
-   * 外部ライブラリの扱い（`WebViewer` は `web/plugins/*.jar` のみを読み込み、`web/plugins/lib/` は自動走査しません）:
-   * **Db**: Place JDBC driver JARs anywhere inside `web/` (for example `web/plugins/lib/postgresql.jar`) and pass the relative path (such as `'plugins/lib/postgresql.jar'`) to `db.connect(...)` or `db.connectWithLibraries(...)`.
-   * **Db**: JDBC ドライバー JAR を `web/` 配下（例: `web/plugins/lib/postgresql.jar`）に配置し、JavaScript から `'plugins/lib/postgresql.jar'` のように指定して読み込みます。
-   * **Jasper**: Custom font extension JARs and `jasperreports-pdf` (required for `jasper.pdf(path)`) must be declared in `Jasper/pom.xml` and shaded into `Jasper.jar` (host JVM `-cp` classes cannot link against child-loaded JasperReports classes).
-   * **Jasper**: カスタムフォント JAR や `jasper.pdf(path)` 用の `jasperreports-pdf` は、`Jasper/pom.xml` に追加して `Jasper.jar` に shade してください（親クラスローダーはプラグイン内の JasperReports クラスを参照できません）。
-   * **Gson / JavaFX**: Host `WebViewer` supplies `Gson` (`<scope>provided</scope>`) at runtime; `WebCam` additionally requires the `javafx.swing` JDK module.
-   * **Gson / JavaFX**: `Gson` はホストの `WebViewer` が実行時に提供します（`<scope>provided</scope>`）。`WebCam` を使用する場合は `javafx.swing` モジュールも必要です。
-4. Restart the `WebViewer` (DecoTofu). When the page finishes loading, `setup()` is invoked automatically and plug-ins can be called via `window.<objectName>`. (Note: host calls Java `plugin.close()` on window close; a JavaScript `close()` function is not auto-called.)
-   * `WebViewer`（DecoTofu）を再起動すると、ページ読み込み完了時に `setup()` が自動実行され、`window.<objectName>` から各プラグインを利用できます（終了時はホストが Java 側の `close()` を呼び出します）。
+1. Create `web/plugins/` inside DecoTofu's `web/` directory and copy the desired `<Module>/target/<Module>.jar` files into `web/plugins/` (never copy unshaded `*-<version>.jar` artifacts).
+   * DecoTofu の `web/plugins/` ディレクトリに `<Module>/target/<Module>.jar`（shaded JAR）を配置します（unshaded 版 `*-<version>.jar` は配置しないでください）。
+2. **External Driver / Optional Library Rules**:
+   * **Db**: Place JDBC driver JARs anywhere inside `web/` (e.g. `web/plugins/lib/postgresql.jar`) and pass the relative path to `db.connect(...)` or `db.connectWithLibraries(...)`. Requires a trusted local `file://` page under `web/` (`isLocalOrigin()`).
+   * **Jasper**: To enable `jasper.pdf(path)`, declare `jasperreports-pdf` (and any custom font extension JARs) in [Jasper/pom.xml](Jasper/pom.xml) so Maven Shades it into `Jasper.jar`.
+   * **Serial & OnlineArt (`SharedPluginLibraries`)**: DecoTofu loads `nrjavaserial` through a shared parent classloader so `OnlineArt` (`onlineArt.setSerialPort(serial.getSerialPort())`) and `Serial` share the same `SerialPort` classes and native binary safely.
+   * **Host-Supplied Dependencies**: `Gson` (`2.14.0`) and `PluginApi` (`2026.10.11`) are `<scope>provided</scope>` and supplied by `DecoTofu` at runtime. `WebCam` additionally requires `javafx.swing` in the JDK.
+3. **Lifecycle**:
+   * Main window: `WebViewer` calls `initialize(this)` once, forwards `WebEngine` state transitions (`state(...)`), binds `plugin.jsApi()` onto `window.<functionName>` on trusted origins when `SUCCEEDED`, invokes `setup()` in JS, and calls Java `close()` on shutdown.
+   * Popup windows: Governed per plug-in by `popupPolicy()` (`SHARED` shares the parent instance; `ISOLATED` constructs and owns an independent plug-in instance).
 
 ---
 
-## Security & Stability Design / 安全性・安定性設計
+## Security, Sandboxing & Stability Design / セキュリティ・サンドボックス・安定性設計
 
-* **Path Sandboxing (`SandboxPath`)**: File paths supplied by JavaScript in `File`, `Ftp` (local path), `Jasper`, `Llm`, `Printer`, and `WebAuto` are canonicalized and restricted to the page's `webPath()` directory. Any path traversal (`..`) outside `webPath()` is rejected.
-  * **パスのサンドボックス化 (`SandboxPath`)**: `File`、`Ftp`（ローカルパス）、`Jasper`、`Llm`、`Printer`、`WebAuto` に JavaScript から渡されるファイルパスは正規化され、ページの `webPath()` ディレクトリ配下に制限されます。`webPath()` の外へ出るパストラバーサル（`..`）は拒否されます。
-* **JavaScript Injection Prevention (`ScriptFunction` & `ScriptValue`)**:
-  * Every notification callback name registered via `setNotify*(func)` is validated by `ScriptFunction.isValid(func)` to ensure it is a strict JavaScript identifier/property path before execution.
-  * All data passed into `WebEngine.executeScript(...)` is escaped via `ScriptValue.literal(...)` or `ScriptValue.quote(...)` (including `\`, `'`, `"`, `\r`, `\n`, `\u0000`, `\u2028`, `\u2029`, and control characters).
-  * **JavaScript インジェクション防止 (`ScriptFunction` / `ScriptValue`)**: `setNotify*(func)` に渡されるコールバック関数名は `ScriptFunction.isValid(func)` により厳密な識別子として検証され、通知引数はすべて `ScriptValue` によりエスケープされます。
-* **Bounded Queues & Resource Limits**: `ScriptNotifier` caps pending FX-thread notifications at `1,024` entries (`Dbg` caps console logs at `2,000` and network logs at `500`, `Serial` caps its receive buffer at `65,536` bytes, `Ftp.readAsText` caps downloads at `16,777,216` chars, `File.readAsText` caps text at `8,388,608` chars, `Printer.printTextFile` caps text files at `4 MB`) so a flood of events or large payloads cannot exhaust JVM memory.
-  * **キュー上限とメモリ保護**: `ScriptNotifier` の通知キュー上限（`1,024` 件）や、`Dbg`・`Serial`・`Ftp`・`File`・`Printer` のバッファ上限により、大量イベントや過大ファイルでも JVM のメモリ枯渇を防ぎます。
-
----
-
-## Internationalization / 多言語対応
-
-* **Supported Languages (`en` / `ja`)**: All modules (`PluginKit`, `LlmCore`, `Llm`, `Dbg`, and all host plug-ins) provide English (`en`, fallback for all unsupported locales) and Japanese (`ja`) messages for UI elements (`LicenseDialog`, `Dbg` DevTools window/panel, `WebCam` window title) as well as console logs, validation errors, and exceptions.
-  * **対応言語 (`en` / `ja`)**: 全モジュール（`PluginKit`, `LlmCore`, `Llm`, `Dbg` および各プラグイン）で、UI（`LicenseDialog`、`Dbg` DevTools ウィンドウ/パネル、`WebCam` ウィンドウタイトル）とコンソールログ・エラー・例外メッセージの両方について英語（未対応ロケール時のフォールバック）および日本語に対応しています。
-* **Locale Resolution & Live Switching**: Language selection checks system property `-Ddecotofu.language=auto|en|ja`, host `WebViewerPlugin.locale()`, and `Locale.getDefault(Locale.Category.DISPLAY)`. Hosts notify plug-ins of runtime language switches via `WebViewerPlugin.onLanguageChanged(Locale)` (for example, `Dbg` updates its open DevTools window title and web panel dynamically).
-  * **ロケール解決と動的切り替え**: システムプロパティ `-Ddecotofu.language=auto|en|ja`、ホストの `WebViewerPlugin.locale()`、および `Locale.getDefault(Locale.Category.DISPLAY)` を参照して言語を決定します。実行時に言語が変更されると `WebViewerPlugin.onLanguageChanged(Locale)` によりプラグインへ通知されます。
+* **`JsApi` Facade Encapsulation**: Every plug-in implements `WebViewerPlugin.jsApi()`, exposing only intentional scripting methods to `window.<functionName>` while keeping `initialize`, `state`, `close`, and host handles private.
+  * **`JsApi` カプセル化**: 全プラグインが `jsApi()` を実装し、ライフサイクル管理メソッドやホスト参照をスクリプトから隠蔽しています。
+* **Local-Origin Enforcement (`isLocalOrigin()`)**: High-privilege plug-ins that dynamically load code or deserialize templates (**`Db`** driver JARs; **`Jasper`** `.jrxml` / `.jasper` templates + `ObjectInputFilter` allowlist deserialization) reject calls when displayed in a remote/HTTP(S) page.
+  * **ローカルオリジン限定ガード (`isLocalOrigin()`)**: JDBC ドライバ動的ロード（`Db`）およびレポートテンプレート・デシリアライズ処理（`Jasper`、`ObjectInputFilter` ホワイトリスト併用）は、ローカル `file://` ページ以外では拒否されます。
+* **Path Sandboxing (`SandboxPath`)**: File paths in `File`, `Ftp` (local paths), `Jasper`, `Llm`, `Printer`, and `WebAuto` canonicalize and verify ancestor symlinks so traversal (`..`) outside `webPath()` is blocked.
+  * **パスサンドボックス (`SandboxPath`)**: `webPath()` 外へのアクセスやシンボリックリンク脱出を防止します。
+* **JavaScript Injection Prevention (`ScriptFunction` & `ScriptValue`)**: Callback names in `setNotify*` / `onEvent` must match strict JS identifier paths (`ScriptFunction.isValid`), and string payloads are escaped and length-bounded (`ScriptValue`).
+* **Bounded Queues & Payloads**:
+  * `ScriptNotifier`: `1,024` queued FX callbacks (`DRAIN_BATCH_MAX = 64` per batch)
+  * `Dbg` `Journal`: `2,000` console entries, `500` network entries, `64 KiB` entry max
+  * `Serial`: `65,536`-byte receive queue
+  * `File`: `8 Mi` chars text / `16 MiB` Base64 binary; `Ftp`: `16 Mi` chars text / `128 MiB` binary; `Printer`: `4 MiB` text file / `32 MiB` image file.
 
 ---
 
-## Build & Test / ビルドとテスト
+## Internationalization & Theme Sync / 多言語対応・テーマ同期
 
-* **Requirements**: JDK 21 or later (with JavaFX modules) and Apache Maven 3.8 or later.
-  * **要件**: JavaFX モジュールを含む JDK 21 以上、および Apache Maven 3.8 以上。
+* **Bilingual Support (`en` / `ja`)**: All modules (`PluginKit`, `CapAiCommon`, `LlmCore`, and all 15 plug-ins) ship UTF-8 English and Japanese bundles (`PluginI18n`), resolving `-Ddecotofu.language`, `WebViewerPlugin.locale()`, and OS display locale. Runtime updates dispatch via `onLanguageChanged(Locale)` (`LicenseDialog`, `Dbg` DevTools, `WebCam` window, `WebAuto`).
+* **Light / Dark Theme Sync (`PluginTheme`)**: `PluginTheme` provides built-in `plugin-light.css` and `plugin-dark.css` stylesheets and synchronizes open `LicenseDialog`s, `Dbg` DevTools panels, `WebCam` preview stage, and `WebAuto` via `WebViewerPlugin.onThemeChanged(String)`.
+
+---
+
+## Build, Dependencies & Test / ビルド・依存ライブラリ・テスト
+
+* **Requirements**: JDK **21+** (with JavaFX modules `javafx.base`, `javafx.controls`, `javafx.graphics`, `javafx.web`, plus `javafx.swing` for `WebCam`) and Apache Maven **3.8+**.
 
 ```bash
-# Build all libraries and shaded plug-in JARs
+# Build all libraries and shaded plug-in JARs / 全モジュールビルド
 mvn -B package
 
-# Run all unit tests
+# Run full unit test suite / 全ユニットテスト実行
 mvn -B test
 
-# Build a single plug-in (along with its required reactor dependencies)
+# Build a single plug-in with reactor dependencies / 個別プラグインのみビルド
 mvn -B -pl Db -am package
 ```
 
-* The deliverable for each plug-in is ` <Module>/target/<Module>.jar` (shaded). The thin `<Module>/target/<Module>-<version>.jar` alongside it is the intermediate unshaded artifact.
-  * 各プラグインの配布用成果物は `<Module>/target/<Module>.jar`（shaded JAR）です。同ディレクトリに生成される `<Module>-<version>.jar` は shade 前の中間生成物です。
-* Hardware-dependent tests (such as live camera capture in `WebCam`) are skipped unless explicitly enabled (e.g. `mvn -B -pl WebCam test -Dwebcam.device=0`).
-  * 実機デバイスを要するテストは、システムプロパティ（例: `mvn -B -pl WebCam test -Dwebcam.device=0`）を指定した時のみ実行されます。
+### Key Dependency Versions ([pom.xml](pom.xml))
+
+| Library | Version | Used By |
+| :--- | :--- | :--- |
+| Gson *(host `provided`)* | `2.14.0` | Plug-ins & `CapAiCommon` |
+| JUnit Jupiter *(test)* | `5.14.4` | All modules |
+| Netty | `4.2.18.Final` | `CapAiServer` |
+| Apache Commons Net | `3.13.0` | `Ftp` |
+| nrjavaserial | `5.2.1` | `Serial`, `OnlineArt` |
+| JasperReports (`jasperreports`, `jasperreports-json`) | `7.0.8` | `Jasper` |
+| SLF4J API *(runtime)* | `2.0.19` | `Db` (for JDBC drivers) |
+| JavaCV / JavaCPP | `1.5.14` | `WebCam` |
+| OpenBLAS (`org.bytedeco:openblas`) | `0.3.34-1.5.14` | `WebCam` |
+| OpenCV (`org.bytedeco:opencv`) | `4.14.0-1.5.14` | `WebCam` |
+| VideoInput (`org.bytedeco:videoinput`) | `0.200-1.5.9` | `WebCam` |
+
+*Hardware tests (e.g. live camera tests in `WebCam`) are guarded and skipped unless explicitly activated (e.g. `mvn -B -pl WebCam test -Dwebcam.device=0`).*
 
 ---
 
 ## Licenses / ライセンス
 
-* Every plug-in provides `<plugin>.licenses()` in JavaScript, which opens a `LicenseDialog` displaying the third-party license notices bundled in that plug-in's `licenses.txt`.
-  * 各プラグインは JavaScript から `<plugin>.licenses()` を呼び出すことで、内包するライブラリのライセンス表示ダイアログ（`licenses.txt`）を開きます。
-* Internal support modules (`PluginApi`, `PluginKit`, `CapAiCommon`, `LlmCore`) contain no third-party code of their own. Most plug-ins use `Gson` (`<scope>provided</scope>` from the host `WebViewer`) alongside their shaded libraries (`Netty`, `Apache Commons Net`, `nrjavaserial`, `JasperReports`, `JavaCV` / `OpenCV`, `Firebug Lite`, `SLF4J`), which are documented in each plug-in's `README.md`.
-  * 内部サポートモジュール（`PluginApi`, `PluginKit`, `CapAiCommon`, `LlmCore`）自体は外部ライブラリを内包しません。各プラグインが依存・内包する外部ライブラリおよび `Gson`（ホスト `WebViewer` が提供）のライセンス詳細は、各モジュールの `README.md` を参照してください。
+* **WebPlugins Author Code**: All rights and copyright reserved by the author (`mizoguch-ken`).
+  * **WebPlugins 独自コード**: 著作権は作者（`mizoguch-ken`）に留保されます。
+* **Third-Party Libraries**: Each plug-in exposes `<plugin>.licenses()`, opening `LicenseDialog` with its bundled `licenses.txt`. Support modules (`PluginApi`, `PluginKit`, `CapAiCommon`, `LlmCore`) bundle no third-party binaries of their own. See each module's `README.md` for exact bundled dependencies and licenses.

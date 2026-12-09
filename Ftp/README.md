@@ -1,153 +1,215 @@
-# WebPlugins Ftp
+# Ftp Plugin (`window.ftp`) / Ftp プラグイン
 
-## Overview / 概要
+Bilingual FTP / FTPS client plugin for DecoTofu WebViewer (`WebPlugins/Ftp`), providing `window.ftp` backed by Apache Commons Net (`3.13.0`).
 
-* **Ftp** is the synchronous FTP / FTPS client plug-in for `WebViewer` (built on **Apache Commons Net**, shaded into `Ftp.jar`), exposing `window.ftp` to JavaScript (`Ftp.jar` placed in `web/plugins/`).
-* **Ftp** は、**Apache Commons Net** を用いた `WebViewer` 向け FTP / FTPS クライアントプラグインです。`web/plugins/Ftp.jar` に配置すると `window.ftp` が登録され、ディレクトリ一覧・ファイル転送・リモートテキスト読み書きを JavaScript から実行できます。
-
----
-
-## Installation & Host Lifecycle / 導入とライフサイクル
-
-1. Copy `Ftp/target/Ftp.jar` into `<appDir>/web/plugins/Ftp.jar` (`commons-net` and `webviewer-plugin-kit` are shaded; `Gson` and `PluginApi` are provided by host `WebViewer`).
-2. On `Worker.State.SUCCEEDED`, `WebViewer` binds `window.ftp` (if undefined) and invokes global `setup()` if defined.
-3. On shutdown, the host calls Java `ftp.close()` (which sends `QUIT` and disconnects). Host does **not** auto-call a JS `close()` function.
+DecoTofu WebViewer 向けの FTP / FTPS クライアントプラグイン（`WebPlugins/Ftp`）です。Apache Commons Net（`3.13.0`）を用いてブラウザ上の JavaScript へ `window.ftp` を公開します。
 
 ---
 
-## Critical Call Order & Usage Example / 呼び出し順序と使用例
+## Table of Contents / 目次
 
-* **Call `ftp.charset(...)` BEFORE `ftp.open*(...)`**: changing charset while connected is rejected (`"Failed to change the FTP charset"`).
-* **Call `ftp.passive()`, `ftp.active()`, `ftp.binary()`, `ftp.ascii()` AFTER `ftp.open*(...)`**: calling `passive()` while disconnected fails with `false` (`"Not FTP connection"`).
-* **Wrap I/O calls in `try / catch`**: connection, transfer, and text methods throw checked `IOException` / `UnsupportedEncodingException` on network/charset errors.
+- [Overview & Architecture / 概要とアーキテクチャ](#overview--architecture--概要とアーキテクチャ)
+- [Popup & Security Model / ポップアップとセキュリティモデル](#popup--security-model--ポップアップとセキュリティモデル)
+- [Critical Call Order / 重要な呼び出し順序](#critical-call-order--重要な呼び出し順序)
+- [JavaScript API (`Ftp.JsApi` — 34 Methods) / JavaScript API 一覧](#javascript-api-ftpjsapi--34-methods--javascript-api-一覧)
+- [Status & Directory JSON Schemas / ステータス・ディレクトリ JSON スキーマ](#status--directory-json-schemas--ステータスディレクトリ-json-スキーマ)
+- [Usage Examples / 使用例](#usage-examples--使用例)
+- [Dependencies & Licenses / 依存ライブラリとライセンス](#dependencies--licenses--依存ライブラリとライセンス)
 
-```javascript
-function setup() {
-    try {
-        // 1. Configure timeout & control encoding BEFORE opening
-        ftp.setTimeout(30000);
-        ftp.charset("UTF-8");
+---
 
-        // 2. Open connection (open / openWithPort / openFtps)
-        if (ftp.open("192.168.0.10", "user", "pass")) {
-            // 3. Configure transfer mode AFTER open() succeeds
-            ftp.passive();
-            ftp.binary();
+## Overview & Architecture / 概要とアーキテクチャ
 
-            var entries = JSON.parse(ftp.ls());
-            console.log("Remote files:", entries.map(function (f) { return f.name; }));
+- **Global JavaScript Object / グローバルオブジェクト**: `window.ftp`
+- **Popup Policy / ポップアップポリシー**: `PopupPolicy.ISOLATED`
+- **Transport / 通信ライブラリ**: Apache Commons Net `3.13.0`（標準 FTP および Explicit / Implicit FTPS に対応）
+- **Text / Binary Limits / サイズ上限**:
+  - `TEXT_MAX_LENGTH`: `16 * 1024 * 1024` 文字（`readAsText` / `writeAsText`）
+  - `BINARY_MAX_BYTES`: `128 * 1024 * 1024` バイト / 128 MiB（`get` / `put`）
 
-            // Download / upload local paths (sandboxed inside web/)
-            var okGet = ftp.get("remote.txt", "~/downloads/remote.txt"); // true or null!
-            if (okGet === true) {
-                console.log("Downloaded cleanly");
-            }
+Each instance maintains its own FTP/FTPS client connection, passive/active preference, transfer mode, control encoding, newline setting, and diagnostic error state.
 
-            // Read remote UTF-8 text (nullable charset defaults to UTF-8)
-            var text = ftp.readAsText("other.txt", null);
-            if (text !== null) {
-                console.log(text);
-            }
-        }
-    } catch (e) {
-        console.error("FTP error:", e);
-    }
-}
+各インスタンスは独立した FTP/FTPS クライアント接続、パッシブ／アクティブ設定、転送モード、制御文字コード、改行設定、およびエラー診断状態を保持します。
 
-function disconnectFtp() {
-    ftp.close();
+---
+
+## Popup & Security Model / ポップアップとセキュリティモデル
+
+1. **Popup Isolation (`PopupPolicy.ISOLATED`) / ポップアップ分離**
+   - Every popup window or isolated frame receives its own dedicated `Ftp.JsApi` instance and underlying FTP session.
+   - Closing or disposing a context via `close()` cleans up only that instance's connection without disturbing other windows.
+   - ポップアップウィンドウごとに専用の `Ftp.JsApi` インスタンスが生成され、`close()` でそのインスタンスの接続のみを安全に破棄できます。
+2. **Local Path Sandboxing (`SandboxPath`) / ローカルパスサンドボックス**
+   - Local file paths used in `get(from, to)` and `put(from, to)` are validated through `SandboxPath` and restricted to `webPath()`.
+   - Path traversal outside `webPath()` is rejected and recorded in `lastError()`.
+   - `get(from, to)` と `put(from, to)` が扱うローカル側パスは `SandboxPath` によって `webPath()` 配下へ制限されます。
+
+---
+
+## Critical Call Order / 重要な呼び出し順序
+
+Follow this sequence when establishing a session so socket options and server negotiations apply correctly:
+
+接続時の設定が正しく反映されるよう、以下の順序で呼び出してください。
+
+1. **Before `open*` / 接続前**:
+   - Call `charset(...)` (control encoding) and `setTimeout(int)` / `setNewLineCharacter(String)` before connecting so the control socket initializes with those settings.
+   - 制御接続の文字コード（`charset`）やタイムアウト・改行設定は `open` / `openWithPort` / `openFtps` より前に設定します。
+2. **Connect / 接続**:
+   - Call `open(host, username, password)`, `openWithPort(host, port, username, password)`, or `openFtps(host, port, username, password, implicit)`.
+   - `open`、`openWithPort`、`openFtps` のいずれかで接続し、ログインします。
+3. **After `open*` / 接続後**:
+   - Call `passive()` / `active()` and `binary()` / `ascii()` **after** a connection is open.
+   - NAT やファイアウォール環境では接続成功後に `passive()` と `binary()` を呼び出してください。
+4. **Cleanup / 終了時**:
+   - Call `disconnect()` to close the FTP session, or `close()` to release the plugin instance.
+   - 切断時は `disconnect()`、インスタンス全体の解放時は `close()` を呼び出します。
+
+---
+
+## JavaScript API (`Ftp.JsApi` — 34 Methods) / JavaScript API 一覧
+
+All 34 public methods exposed on `window.ftp` (`Ftp.JsApi`):
+
+`window.ftp`（`Ftp.JsApi`）が公開する全 34 メソッドの一覧です。
+
+### Diagnostics & Instance / 診断・インスタンス管理
+
+| Method / メソッド | Description (EN) | 説明 (JA) |
+|---|---|---|
+| `licenses()` | Returns bundled third-party license text. | 同梱サードパーティライセンス文字列を返します。 |
+| `lastError()` | Returns the last recorded error message, or `null`/empty if none. | 直近のエラーメッセージを返します。 |
+| `status()` | Returns JSON string summarizing connection, mode, encoding, TLS, and `lastError`. | 接続状態・モード・文字コード・TLS・`lastError` の JSON を返します。 |
+| `close()` | Disconnects if needed and closes this `JsApi` instance. | 必要に応じて切断し、この `JsApi` インスタンスを閉じます。 |
+
+### Configuration & Connection / 設定・接続制御
+
+| Method / メソッド | Description (EN) | 説明 (JA) |
+|---|---|---|
+| `charset(String)` | Sets control connection encoding (call before `open*`). | 制御接続の文字コードを設定します（`open*` の前に呼び出し）。 |
+| `setTimeout(int)` | Sets connection/socket timeout in milliseconds. | ソケット／接続タイムアウト（ミリ秒）を設定します。 |
+| `getTimeout()` | Returns the configured timeout in milliseconds. | 設定中のタイムアウト（ミリ秒）を返します。 |
+| `binary()` | Switches transfer type to binary (`IMAGE`); call after connecting. | 転送モードをバイナリへ切り替えます（接続後に呼び出し）。 |
+| `ascii()` | Switches transfer type to ASCII; call after connecting. | 転送モードを ASCII へ切り替えます（接続後に呼び出し）。 |
+| `open(host, username, password)` | Connects to an FTP server on the default port and logs in. | 標準ポートで FTP サーバーへ接続しログインします。 |
+| `openWithPort(host, port, username, password)` | Connects to an FTP server on the specified `port` and logs in. | 指定ポート `port` で FTP サーバーへ接続しログインします。 |
+| `openFtps(host, port, username, password, implicit)` | Connects over FTPS (implicit when `implicit` is true, explicit otherwise) and logs in. | FTPS（`implicit` が true なら暗黙的、false なら明示的 TLS）で接続しログインします。 |
+| `disconnect()` | Logs out and disconnects the active FTP/FTPS session. | 現在の FTP/FTPS セッションを切断します。 |
+| `isConnected()` | Returns whether the client is currently connected. | 現在接続中かどうかを返します。 |
+| `replyCode()` | Returns the last numeric FTP reply code from the server. | サーバーからの直近の数値応答コードを返します。 |
+| `replyString()` | Returns the last raw FTP reply string from the server. | サーバーからの直近の応答文字列を返します。 |
+| `getNewLineCharacter()` | Returns the newline sequence used by text helpers. | テキスト転送補助で使用される改行文字を返します。 |
+| `setNewLineCharacter(String)` | Sets the newline sequence used by text helpers. | テキスト転送補助で使用される改行文字を設定します。 |
+| `passive()` | Enables passive data connection mode (call after connecting). | パッシブモードを有効にします（接続後に呼び出し）。 |
+| `active()` | Enables active data connection mode (call after connecting). | アクティブモードを有効にします（接続後に呼び出し）。 |
+| `noop()` | Sends an FTP `NOOP` keep-alive command. | 接続維持のため `NOOP` コマンドを送信します。 |
+
+### Directory & File Operations / ディレクトリ・ファイル操作
+
+| Method / メソッド | Description (EN) | 説明 (JA) |
+|---|---|---|
+| `ls()` | Lists entries in the current remote directory as raw `FTPFile[]` JSON. | カレントディレクトリのエントリを `FTPFile[]` 形式の JSON で返します。 |
+| `lsDir(path)` | Lists entries in `path` as raw `FTPFile[]` JSON. | 指定パス `path` のエントリを `FTPFile[]` 形式の JSON で返します。 |
+| `listEntries(path)` | Lists entries in `path` as a normalized JSON summary array (`null` if disconnected). | 指定パス `path` のエントリを正規化された JSON サマリ配列で返します（未接続時は `null`）。 |
+| `pwd()` | Returns the current remote working directory. | リモートのカレント作業ディレクトリを返します。 |
+| `cd(path)` | Changes the remote working directory to `path`. | リモートの作業ディレクトリを `path` へ変更します。 |
+| `mkdir(path)` | Creates remote directory `path`. | リモートディレクトリ `path` を作成します。 |
+| `rmdir(path)` | Removes empty remote directory `path`. | 空のリモートディレクトリ `path` を削除します。 |
+| `delete(path)` | Deletes remote file `path`. | リモートファイル `path` を削除します。 |
+| `rename(from, to)` | Renames or moves a remote file/directory from `from` to `to`. | リモート上の `from` を `to` へリネーム・移動します。 |
+| `get(from, to)` | Downloads remote file `from` to local path `to` (within `webPath()`, max 128 MiB). | リモートの `from` をローカル `to`（`webPath()` 配下・最大 128 MiB）へダウンロードします。 |
+| `put(from, to)` | Uploads local file `from` (within `webPath()`, max 128 MiB) to remote `to`. | ローカル `from`（`webPath()` 配下・最大 128 MiB）をリモート `to` へアップロードします。 |
+| `readAsText(path, charset)` | Downloads and decodes remote file `path` as text using `charset` (max `TEXT_MAX_LENGTH`). | リモートの `path` を指定文字コード `charset` の文字列として読み込みます（上限 `TEXT_MAX_LENGTH`）。 |
+| `writeAsText(path, text, charset)` | Encodes `text` with `charset` and uploads to remote file `path` (max `TEXT_MAX_LENGTH`). | 文字列 `text` を `charset` で符号化してリモート `path` へ書き込みます（上限 `TEXT_MAX_LENGTH`）。 |
+
+---
+
+## Status & Directory JSON Schemas / ステータス・ディレクトリ JSON スキーマ
+
+### `ftp.status()`
+
+Returns a JSON string with the following keys:
+
+次のキーを持つ JSON 文字列を返します。
+
+```json
+{
+  "connected": true,
+  "replyCode": 250,
+  "passiveMode": true,
+  "timeoutMillis": 30000,
+  "controlEncoding": "UTF-8",
+  "tls": true,
+  "lastError": null
 }
 ```
 
----
+### `ftp.listEntries(path)`
 
-## Function Reference / 関数リファレンス (29 API methods)
+Unlike `ls()` / `lsDir(path)` which serialize Apache Commons Net `FTPFile[]` directly, `listEntries(path)` returns a flat, normalized JSON array (or `null` when disconnected):
 
-*(Because JavaFX `WebView` exposes all `public` methods, `PluginSupport` / `WebViewerPlugin` host methods are also accessible on the object.)*
-
-### 1. Connection, Mode & Charset Configuration / 接続・モード・文字コード設定
-
-| Signature / シグネチャ | Return & Behavior / 戻り値・仕様 |
-| :--- | :--- |
-| `void ftp.licenses()` | Opens non-modal `LicenseDialog` displaying `licenses.txt`.<br>ライセンス一覧ダイアログを開きます。 |
-| `void ftp.charset(String charset)` | Sets control encoding; **must be called BEFORE `open*()`** (rejected while connected). Ignores `null`, empty, or unknown charset names. Setting persists across reconnects/FTPS.<br>制御接続の文字コードを `open*()` **前**に設定します。接続中の変更は拒否されます。 |
-| `Boolean ftp.setTimeout(int millis)` | Sets `defaultTimeout`, `connectTimeout`, and `dataTimeout` in ms (default **`30000`**; `0` = infinite). Returns `false` if `< 0`.<br>タイムアウト（ms、既定 `30000`、`0` = 無制限）を設定します。 |
-| `Integer ftp.getTimeout()` | Returns configured timeout in ms (default `30000`). / タイムアウト値（ms）を返します。 |
-| `Boolean ftp.open(String host, String username, String password)` *(throws `IOException`)* | Connects plain FTP on port `21` (`1 MB` socket buffer). Disconnects any prior connection first. `null` `username`/`password` treated as `""`; `null`/empty `host` returns `false`.<br>ポート `21` で通常 FTP 接続・ログインします（既存接続があれば先に切断）。 |
-| `Boolean ftp.openWithPort(String host, int port, String username, String password)` *(throws `IOException`)* | Same on custom `port` (`1..65535`; invalid port returns `false`).<br>指定ポート（`1..65535`）で通常 FTP 接続します。 |
-| `Boolean ftp.openFtps(String host, int port, String username, String password, boolean implicit)` *(throws `IOException`)* | Connects via `FTPSClient(implicit)` (`true` = implicit TLS, `false` = explicit AUTH TLS) and runs `PBSZ 0` + `PROT P` after login. Calling `open`/`openWithPort` later switches back to plain `FTPClient`.<br>FTPS（暗黙的/明示的 TLS + データチャネル暗号化 `PROT P`）で接続します。 |
-| `Boolean ftp.isConnected()` | Returns `true` if `FTPClient` is currently connected.<br>接続中なら `true` を返します。 |
-| `Integer ftp.replyCode()` | Returns last numeric FTP server reply code (`0` initially).<br>直近の FTP サーバー応答コード（整数）を返します。 |
-| `String ftp.replyString()` | Returns last raw FTP reply string (`null` initially).<br>直近の応答文字列を返します。 |
-| `Boolean ftp.passive()` | **Requires connected.** Switches to passive (`PASV`) data mode (`true`, or `false` if disconnected).<br>**接続後に呼び出してください**。パッシブモードへ切り替えます。 |
-| `Boolean ftp.active()` | **Requires connected.** Switches to active (`PORT`) data mode.<br>接続後にアクティブモードへ切り替えます。 |
-| `Boolean ftp.binary()` *(throws `IOException`)* | **Requires connected.** Sets `FTP.BINARY_FILE_TYPE`. / バイナリ転送モードに設定します。 |
-| `Boolean ftp.ascii()` *(throws `IOException`)* | **Requires connected.** Sets `FTP.ASCII_FILE_TYPE`. / ASCII 転送モードに設定します。 |
-| `Boolean ftp.noop()` *(throws `IOException`)* | **Requires connected.** Sends `NOOP` keep-alive. / `NOOP` コマンドを送信します。 |
-| `String ftp.getNewLineCharacter()` | Returns line delimiter used by `readAsText` / `writeAsText` (default `"\n"`).<br>`readAsText`/`writeAsText` が使用する改行文字列（既定 `"\n"`）を返します。 |
-| `void ftp.setNewLineCharacter(String c)` | Sets line delimiter (`null` resets to `"\n"`). / 改行文字列を設定します（`null` で `"\n"` にリセット）。 |
-| `void ftp.close()` | Idempotently sends `QUIT` (`logout()`) and disconnects.<br>ログアウト（`QUIT`）して接続を閉じます。 |
-
-### 2. Directory & File Operations / ディレクトリ・ファイル操作
-
-| Signature / シグネチャ | Return & Behavior / 戻り値・仕様 |
-| :--- | :--- |
-| `String ftp.ls()` *(throws `IOException`)* | Returns JSON array of `FTPFile[]` in current remote directory, or `null` if disconnected.<br>現在のリモートディレクトリ一覧を JSON 配列で返します。 |
-| `String ftp.lsDir(String path)` *(throws `IOException`)* | Returns JSON array of `FTPFile[]` for `path`, or `null` if disconnected / empty `path`.<br>指定パスの一覧を JSON 配列で返します。 |
-| `String ftp.pwd()` *(throws `IOException`)* | Returns current remote working directory path, or `null` if disconnected.<br>リモートの作業ディレクトリを返します。 |
-| `Boolean ftp.cd(String path)` *(throws `IOException`)* | Changes remote directory (`false` if disconnected / empty `path`). / 作業ディレクトリを変更します。 |
-| `Boolean ftp.mkdir(String path)` *(throws `IOException`)* | Creates remote directory. / リモートディレクトリを作成します。 |
-| `Boolean ftp.rmdir(String path)` *(throws `IOException`)* | Removes empty remote directory. / 空のリモートディレクトリを削除します。 |
-| `Boolean ftp.delete(String path)` *(throws `IOException`)* | Deletes remote file. / リモートファイルを削除します。 |
-| `Boolean ftp.rename(String from, String to)` *(throws `IOException`)* | Renames/moves remote path. / リモートのファイル・ディレクトリ名を変更します。 |
-| `Boolean ftp.get(String from, String to)` *(throws `IOException`)* | Downloads remote `from` to local `to` (sandboxed via `SandboxPath` inside `webPath`). **Returns `true` on success, or `null` (NOT `false`) on failure / disconnected / invalid arg / sandbox escape.**<br>リモートから `web/` 配下へダウンロードします（成功時は `true`、失敗・未接続・パス不正時は **`null`**）。 |
-| `Boolean ftp.put(String from, String to)` *(throws `IOException`)* | Uploads local `from` (sandboxed inside `webPath`) to remote `to`. **Returns `true` on success, or `null` (NOT `false`) on failure / disconnected / invalid arg / sandbox escape.**<br>`web/` 配下のローカルファイルをアップロードします（失敗時は **`null`**）。 |
-| `String ftp.readAsText(String path, String charset)` *(throws `UnsupportedEncodingException`, `IOException`)* | Downloads remote text file (`charset == null` defaults to `UTF-8`), reading line-by-line and joining with `newLineCharacter` (trailing newline stripped). Capped at **`16,777,216` characters** (`16 * 1024 * 1024` chars; exceeding aborts transfer and returns `null`). Calls `completePendingCommand()`. Returns `null` if disconnected/failed.<br>リモートテキストを取得します（上限 **`16,777,216` 文字**、末尾改行は結合時に除去）。 |
-| `Boolean ftp.writeAsText(String path, String text, String charset)` *(throws `IOException`)* | Uploads `text` (`charset == null` → `UTF-8`), re-joining lines with `newLineCharacter` (no trailing newline appended), and calls `completePendingCommand()`. Returns `true`/`false`.<br>テキスト文字列をリモートファイルへ書き込みます。 |
-
----
-
-## `ls()` / `lsDir()` JSON Schema (`FTPFile[]`) / 一覧 JSON 形式
+`ls()` / `lsDir(path)`（`FTPFile[]` の直接シリアライズ）と異なり、`listEntries(path)` は扱いやすい正規化済み JSON 配列（未接続時は `null`）を返します。
 
 ```json
 [
   {
-    "type": 0,
-    "hardLinkCount": 1,
+    "name": "logs",
+    "type": "directory",
+    "size": 0,
+    "timestampMillis": 1733616000000
+  },
+  {
+    "name": "current.log",
+    "type": "symlink",
+    "size": 42,
+    "timestampMillis": 1733616010000,
+    "link": "2026-12-09.log"
+  },
+  {
+    "name": "report.csv",
+    "type": "file",
     "size": 1024,
-    "rawListing": "-rw-r--r-- 1 user group 1024 Nov 22 10:00 report.txt",
-    "user": "user",
-    "group": "group",
-    "name": "report.txt",
-    "link": null,
-    "timestamp": { "year": 2026, "month": 10, "dayOfMonth": 22, "hourOfDay": 10, "minute": 0, "second": 0 }
+    "timestampMillis": 1733616020000
   }
 ]
 ```
-(`type`: `0` = file, `1` = directory, `2` = symbolic link, `3` = unknown.)
+
+- `type`: `"directory"` | `"symlink"` | `"file"` | `"unknown"`
+- `link`: Included when the entry is a symbolic link and has a link target.
 
 ---
 
-## Notes, Safety & Constraints / 注意点・制約
+## Usage Examples / 使用例
 
-* **Local Path Sandboxing (`SandboxPath`)**: Local paths in `get()` and `put()` are canonicalized under `webPath()` (`~/` prefix resolves to `webPath()`; `..` traversals and symlinks resolving outside `webPath()` are rejected with `null`).
-* **FX-Thread Blocking**: All FTP network operations execute synchronously on the calling FX thread; avoid `setTimeout(0)` (infinite timeout) in interactive pages.
+```javascript
+window.ftp.charset("UTF-8");
+window.ftp.setTimeout(10000);
 
----
+if (window.ftp.openFtps("ftp.example.com", 21, "user", "pass", false)) {
+    window.ftp.passive();
+    window.ftp.binary();
 
-## Requirements & Build / 要件とビルド
+    console.log("status:", JSON.parse(window.ftp.status()));
+    const entries = JSON.parse(window.ftp.listEntries("/pub") || "[]");
+    console.log("entries:", entries);
 
-* **Requirements**: JDK 21 or later (with JavaFX), Apache Maven 3.8 or later, reachable FTP/FTPS server.
+    // Local paths are sandboxed under webPath()
+    window.ftp.get("/pub/archive.zip", "downloads/archive.zip");
+    const note = window.ftp.readAsText("/pub/readme.txt", "UTF-8");
+    console.log(note);
 
-```bash
-mvn -B -pl Ftp -am package
-mvn -B -pl Ftp -am test
+    window.ftp.disconnect();
+} else {
+    console.error("FTP error:", window.ftp.lastError(), window.ftp.replyString());
+}
 ```
 
-* Deliverable shaded JAR: `Ftp/target/Ftp.jar`.
-
 ---
 
-## Licenses / ライセンス
+## Dependencies & Licenses / 依存ライブラリとライセンス
 
-* `ftp.licenses()` displays `licenses.txt`: **Apache Commons Net** (Apache-2.0, shaded) and **Gson** (Apache-2.0, `<scope>provided</scope>` by host `WebViewer`).
+| Library / ライブラリ | Version / バージョン | License / ライセンス | Scope / スコープ |
+|---|---|---|---|
+| Apache Commons Net (`commons-net`) | `3.13.0` | Apache License 2.0 | Shaded |
+| Gson (`gson`) | `2.14.0` | Apache License 2.0 | `provided` |
+| DecoTofu `PluginApi` & `PluginKit` | `2026.10.11` | Project / PluginKit | `provided` / Shaded |

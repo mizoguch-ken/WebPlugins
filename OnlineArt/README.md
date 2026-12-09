@@ -1,27 +1,32 @@
 # WebPlugins OnlineArt
 
+Online Art RS-232C/RS-485 cyclic serial link plug-in for `WebViewer` (`window.onlineArt`).
+`WebViewer` 向けの Online Art RS-232C / RS-485 周期シリアルリンク通信プラグイン（JavaScript グローバル名: `window.onlineArt`）です。
+
+---
+
 ## Overview / 概要
 
-* **OnlineArt** implements the Online Art RS-232C/RS-485 cyclic serial link protocol for `WebViewer`, exposing `window.onlineArt` to JavaScript (`OnlineArt.jar` placed in `web/plugins/`).
-* **OnlineArt** は、RS-232C / RS-485 シリアルリンク経由でユニット間のリレーおよびレジスタを周期交換するプラグインです。`web/plugins/OnlineArt.jar` として配置すると、ページの `window.onlineArt` からローカルメモリイメージ（配列・ワード・ビット）の読み書きやダイレクトコマンド送信、イベント通知を利用できます。
-* **Requires [`Serial`](../Serial/README.md) Plug-in**: Attach the `gnu.io.SerialPort` returned by `serial.getSerialPort()` via `onlineArt.setSerialPort(serial.getSerialPort())`. Both `Serial.jar` and `OnlineArt.jar` must be in `web/plugins/`.
-* **[`Serial`](../Serial/README.md) プラグインとの併用が必須**: `serial.getSerialPort()` が返す `gnu.io.SerialPort` を `onlineArt.setSerialPort(...)` に渡して通信します。`web/plugins/` に両方の JAR を配置してください。
+* **OnlineArt** (`OnlineArt.jar` in `web/plugins/`) implements the Online Art master/slave cyclic relay & register exchange protocol over RS-232C/RS-485 (`nrjavaserial 5.2.1`) and exposes **62 methods** on `window.onlineArt` via an isolated **`JsApi` facade** (host lifecycle and JavaFX `Service` methods remain hidden).
+* **Two Ways to Attach a Serial Port / シリアルポート接続の 2 方式**:
+  1. **Standalone Direct Open**: Open a serial port directly with `onlineArt.getPortNames()`, `onlineArt.openSerial(portName, baudRate)` (8N1) or `openSerial(portName, baudRate, dataBits, stopBits, parity)`, and `onlineArt.closeSerial()`.
+  2. **Shared Handoff from [`Serial`](../Serial/README.md)**: Attach `serial.getSerialPort()` via `onlineArt.setSerialPort(serial.getSerialPort())`. DecoTofu shares `nrjavaserial` across both plug-ins using `SharedPluginLibraries` so the live `gnu.io.SerialPort` instance transfers cleanly.
 * **Frame Format**: `[STX][Destination Unit][Source Unit][Data Type][Command][Data...][4-char Hex CRC][CR][LF]`
 
 ---
 
 ## Installation & Host Lifecycle / 導入とライフサイクル
 
-1. Copy both `Serial/target/Serial.jar` and `OnlineArt/target/OnlineArt.jar` into `<appDir>/web/plugins/`.
-2. `OnlineArt` extends `ServiceSupport<Void>` (`javafx.concurrent.Service<Void>`), so lifecycle/link operations interact with the FX thread.
-3. On shutdown, the host calls Java `onlineArt.close()` (which waits up to `3,000 ms`, frees buffers, closes attached streams, and clears notifiers). From JS, shut down in order: `onlineArt.close()` then `serial.close()`.
+1. Copy `OnlineArt/target/OnlineArt.jar` into `<appDir>/web/plugins/OnlineArt.jar` (optionally alongside `Serial.jar` if handing off a `SerialPort`; `Gson` and `PluginApi` are provided by host `WebViewer`, and `nrjavaserial 5.2.1` + `webviewer-plugin-kit` are shaded/shared).
+2. **`PopupPolicy.SHARED`**: Popup windows reuse the parent link instance without transferring close ownership.
+3. On shutdown, the host calls Java `onlineArt.close()` (waits up to `3,000 ms`, frees buffers, closes attached streams and owned serial port, and clears callbacks). If handing off from `Serial`, shut down in order: `onlineArt.close()`, then `serial.close()`.
 
 ---
 
 ## Master vs Slave Setup & Usage Examples / マスタ・スレーブ設定と使用例
 
-* **Master (`unitNumber == 1`)**: Broadcasts periodic `Synchronize` frames; you should configure `setUnitNumber(1)`, `setMaxUnitNumber(...)`, `setBaseTime(...)`, `setDelayTime(...)`, `setRetryNumber(...)`, and `setMaxRegisterNumber(...)` before `linkStart(...)`.
-* **Slave (`unitNumber` `2..15`)**: Responds to master polling; configure `setUnitNumber(2..15)`, `setMaxUnitNumber`, `setBaseTime`, `setDelayTime`, `setMaxRegisterNumber`, etc. (`0` = inactive).
+* **Master (`unitNumber == 1`)**: Broadcasts periodic `Synchronize` frames; configure `setUnitNumber(1)`, `setMaxUnitNumber(...)`, `setBaseTime(...)`, `setDelayTime(...)`, `setRetryNumber(...)`, and `setMaxRegisterNumber(...)` before `linkStart(...)`.
+* **Slave (`unitNumber` `2..15`)**: Responds to master polling; configure matching parameters (`0` = inactive).
 
 ```javascript
 window.onArtError = function (code, message) {
@@ -33,152 +38,121 @@ window.onArtReceiveRes = function (dest, src, dataType, command) {
 };
 
 function setup() {
-    if (!serial.open("COM3", 19200, 8, 1, "NONE")) {
-        console.error("Failed to open COM3");
+    // Option A: Open serial port directly via OnlineArt
+    console.log("Available ports:", JSON.parse(onlineArt.getPortNames()));
+    if (!onlineArt.openSerial("COM3", 19200)) {
+        console.error("Failed to open COM3:", onlineArt.lastError());
         return;
     }
 
-    onlineArt.setSerialPort(serial.getSerialPort()); // Accepts gnu.io.SerialPort
+    // Option B: Or hand off an opened SerialPort from Serial plug-in
+    // if (serial.open("COM3", 19200, 8, 1, "NONE")) {
+    //     onlineArt.setSerialPort(serial.getSerialPort());
+    // }
 
-    // Configure Master station (#1) parameters (all timing values in 100 ms units)
     onlineArt.setUnitNumber(1);
     onlineArt.setMaxUnitNumber(4);
     onlineArt.setMaxRegisterNumber(64);
-    onlineArt.setBaseTime(1);    // 100 ms
-    onlineArt.setDelayTime(1);   // 100 ms
+    onlineArt.setBaseTime(1);    // 100 ms units
+    onlineArt.setDelayTime(1);   // 100 ms units
     onlineArt.setRetryNumber(2);
 
     onlineArt.setNotifyError("onArtError");
     onlineArt.setNotifyReceiveResponse("onArtReceiveRes");
 
-    // Allocates 16 relay words (= 256 relay bits) and 16 register words
+    // Allocates 16 relay words (= 256 bits) and 16 register words
     if (onlineArt.linkStart(16, 16)) {
-        onlineArt.setRelayBit(true, 0, 0);          // Set word 0, bit 0
-        onlineArt.setRegister(1234, 2);             // Set register word 2
-        onlineArt.setRelayAll(JSON.stringify([1, 0, 255])); // JSON decimal int array!
+        onlineArt.setRelayBit(true, 0, 0);
+        onlineArt.setRegister(1234, 2);
+        onlineArt.setRelayAll(JSON.stringify([1, 0, 255]));
     }
-}
-
-function readLinkState() {
-    var relays = JSON.parse(onlineArt.getRelayAll());       // Array of decimal integers
-    var registers = JSON.parse(onlineArt.getRegisterAll()); // Array of decimal integers
-    console.log("Connected bitmask:", onlineArt.getConnectionUnits().toString(2));
-    console.log("One-cycle wait (x100ms):", onlineArt.getOneCycleTime(), "Relays:", relays, "Regs:", registers);
+    console.log("Status:", JSON.parse(onlineArt.status()));
 }
 
 function shutdownLink() {
-    onlineArt.close(); // Closes serial streams attached from Serial
-    serial.close();    // Releases underlying native SerialPort handle
+    onlineArt.close(); // Stops link, frees buffers, closes streams/owned port
 }
 ```
 
 ---
 
-## Function Reference / 関数リファレンス
+## Function Reference / 関数リファレンス (62 `JsApi` methods)
 
-*(As a subclass of `ServiceSupport<Void>`, `WebViewerPlugin` host methods and `javafx.concurrent.Service<Void>` methods are also technically public on the object — always use `linkStart` / `linkStop` / `isLinkRunning` / `close` instead of raw `Service` calls.)*
-
-### 1. Port, Link Lifecycle & Status / ポート・リンク制御・状態
+### 1. Diagnostics, Port Control, Link Lifecycle & Status / 診断・ポート・リンク制御
 
 | Signature / シグネチャ | Return & Behavior / 戻り値・仕様 |
 | :--- | :--- |
-| `void onlineArt.licenses()` | Opens non-modal `LicenseDialog` displaying `licenses.txt`. / ライセンスダイアログを開きます。 |
-| `Boolean onlineArt.setSerialPort(SerialPort serial)` *(throws `IOException`)* | Wraps `gnu.io.SerialPort` (from `serial.getSerialPort()`) streams in `BufferedInputStream`/`BufferedOutputStream` (closes any prior streams). Returns `false` if `serial == null`.<br>`serial.getSerialPort()` が返す `gnu.io.SerialPort` を設定します。 |
-| `Boolean onlineArt.linkStart(int relayNumber, int registerNumber)` | Allocates `int[relayNumber]` (**16-bit relay words**, `relayNumber * 16` bits) and `int[registerNumber]` (16-bit register words) (`>= 0`) and starts the `Service` cyclic link task. Returns `false` if negative counts or already running.<br>リレー・レジスタ各配列（16 ビットワード単位）を確保して周期リンク通信を開始します。 |
-| `Boolean onlineArt.linkStop()` | Cancels link task and waits up to **`3,000 ms`**, frees packet/relay/register arrays while **keeping attached serial streams open** so `linkStart()` can be re-run. Returns `false` if not running or wait times out.<br>シリアルストリームを保持したまま周期通信を停止します（最大 3 秒待機）。 |
-| `Boolean onlineArt.isLinkRunning()` | Returns `true` while background link task is active (`runningTasks_ > 0 && !isExit_`).<br>リンク通信スレッドが稼働中かどうかを返します。 |
-| `Boolean onlineArt.isSerialPortSet()` | Returns `true` if both serial streams are attached. / シリアルポート設定済みか返します。 |
-| `Integer onlineArt.getRelayCount()` | Returns relay array size in **16-bit words** (`0` when stopped). / リレーワード数を返します。 |
-| `Integer onlineArt.getRegisterCount()` | Returns register array size in **16-bit words** (`0` when stopped). / レジスタワード数を返します。 |
-| `Boolean onlineArt.isCommandBusy()` | Returns `true` if a direct `cmd*` transfer or multi-packet division is in progress.<br>直接コマンド送信中かどうかを返します。 |
-| `boolean onlineArt.awaitTermination(int millis)` | Blocks up to `millis` ms waiting for background tasks to reach `0`.<br>バックグラウンドタスク終了を最大 `millis` ms 待機します。 |
-| `void onlineArt.close()` | Stops link task (waits up to `3,000 ms`), frees buffers, **closes attached serial streams**, and clears all 6 notification callbacks.<br>リンクを停止し、ストリームを閉じて全コールバックを解除します（終了時は `serial.close()` も呼んでください）。 |
+| `void onlineArt.licenses()` | Opens localized non-modal `LicenseDialog` displaying `licenses.txt`. / ライセンス一覧ダイアログを開きます。 |
+| `String onlineArt.lastError()` | Returns most recent error string, or `null`. / 直近のエラー文字列を返します。 |
+| `String onlineArt.status()` | Returns JSON status `{"linkRunning", "serialPortSet", "ownedSerialOpen", "relayCount", "registerCount", "commandBusy", "unitNumber", "connectionUnits", "lastError"}`.<br>現在のリンク・ポート状態とエラーを JSON で返します。 |
+| `String onlineArt.getPortNames()` | Returns JSON array of unowned serial ports (`["COM3"]`).<br>利用可能なシリアルポート名配列を JSON で返します。 |
+| `Boolean onlineArt.openSerial(String portName, int baudRate)` *(throws comm/IO)* | Opens port directly with 8N1 (`DATABITS_8`, `STOPBITS_1`, `PARITY_NONE`).<br>指定ポートを 8N1 設定で直接オープンします。 |
+| `Boolean onlineArt.openSerial(String portName, int baudRate, int dataBits, int stopBits, int parity)` *(throws comm/IO)* | Opens port directly with custom framing (`dataBits`: 5..8, `stopBits` / `parity`: `SerialPort` constants).<br>フレーミングを指定してポートを直接オープンします。 |
+| `Boolean onlineArt.closeSerial()` | Closes attached streams and any serial port opened directly by `OnlineArt`.<br>接続中のストリームと自前オープンポートを閉じます。 |
+| `Boolean onlineArt.setSerialPort(Object serial)` *(throws `IOException`)* | Wraps a `gnu.io.SerialPort` (e.g. `serial.getSerialPort()`) streams; returns `false` if `null`.<br>`serial.getSerialPort()` から引き渡されたポートを設定します。 |
+| `Boolean onlineArt.linkStart(int relayNumber, int registerNumber)` | Allocates `int[relayNumber]` / `int[registerNumber]` (16-bit words, `>= 0`) and starts the cyclic task.<br>リレー・レジスタ配列を確保して周期リンク通信を開始します。 |
+| `Boolean onlineArt.linkStop()` | Stops link task (waits up to `3,000 ms`) while **keeping serial streams open**.<br>シリアルポートを開いたままリンク通信を停止します。 |
+| `Boolean onlineArt.isLinkRunning()` / `isSerialPortSet()` / `isCommandBusy()` | Queries active link task, attached streams, and pending direct command state.<br>稼働状態・ストリーム設定・直接コマンド送信中の有無を返します。 |
+| `Integer onlineArt.getRelayCount()` / `getRegisterCount()` | Active 16-bit word array sizes (`0` when stopped). / 確保済みリレー・レジスタワード数を返します。 |
+| `void onlineArt.close()` | Stops link (`<= 3,000 ms`), closes streams/owned port, frees buffers, and clears all 6 callbacks.<br>リンク停止・ストリーム/ポートクローズ・通知解除を行います。 |
 
 ### 2. Local Memory Image Access (Requires Running Link) / ローカルイメージ読み書き
 
-All methods below require the link to be running (otherwise return `null` for getters or `false` for setters). Word counts match `getRelayCount()` / `getRegisterCount()`; bits within a word are `0..15`.
+Returns `null` (getters) or `false` (setters) when stopped; bits within a 16-bit word are indexed `0..15`.
 
 | Signature / シグネチャ | Return & Behavior / 戻り値・仕様 |
 | :--- | :--- |
-| `String onlineArt.getRelayAll()` | Returns **JSON array of decimal integers** (`"[0,1,255]"`), or `null` if stopped.<br>全リレーワード値を**10 進整数の JSON 配列**で返します（16 進文字列ではありません）。 |
-| `Boolean onlineArt.setRelayAll(String data)` | Parses JSON decimal `int[]` (`"[...]"`, `0 < len <= relayCount`) and writes starting at word `0`.<br>10 進整数の JSON 配列をパースしてワード `0` から書き込みます。 |
-| `Boolean onlineArt.getRelayBit(int position, int bit)` | Reads `bit` (`0..15`) of relay word `position` (`true`/`false`, or `null` if invalid/stopped).<br>リレーワード `position` の指定ビット（`0..15`）を取得します。 |
-| `Boolean onlineArt.setRelayBit(boolean data, int position, int bit)` | Sets `bit` (`0..15`) of relay word `position`. / 指定ビットを設定します。 |
-| `Integer onlineArt.getRelay(int position)` | Reads 16-bit unsigned relay word (`0..65535`), or `null` if invalid/stopped/`< 0`.<br>リレーワード（`0..65535`）を取得します。 |
-| `Boolean onlineArt.setRelay(int data, int position)` | Stores relay word at `position`. / リレーワードを設定します。 |
-| `String onlineArt.getRegisterAll()` | Returns **JSON array of decimal integers** (`"[0,1,255]"`), or `null` if stopped.<br>全レジスタワード値を**10 進整数の JSON 配列**で返します。 |
-| `Boolean onlineArt.setRegisterAll(String data)` | Parses JSON decimal `int[]` (`0 < len <= registerCount`) and writes starting at word `0`.<br>10 進整数の JSON 配列をレジスタ先頭から書き込みます。 |
-| `Boolean onlineArt.getRegisterBit(int position, int bit)` | Reads `bit` (`0..15`) of register word `position`. / レジスタの指定ビットを取得します。 |
-| `Boolean onlineArt.setRegisterBit(boolean data, int position, int bit)` | Sets `bit` (`0..15`) of register word `position`. / レジスタの指定ビットを設定します。 |
-| `Integer onlineArt.getRegister(int position)` | Reads 16-bit unsigned register word (`0..65535`), or `null` if invalid/stopped/`< 0`.<br>レジスタワード（`0..65535`）を取得します。 |
-| `Boolean onlineArt.setRegister(int data, int position)` | Stores register word at `position`. / レジスタワードを設定します。 |
+| `String getRelayAll()` / `Boolean setRelayAll(String jsonArray)` | Gets/sets decimal integer JSON array `"[0,1,255]"` (`0 < len <= relayCount`).<br>全リレーワードを 10 進整数の JSON 配列で取得・設定します。 |
+| `Boolean getRelayBit(int pos, int bit)` / `Boolean setRelayBit(boolean val, int pos, int bit)` | Gets/sets `bit` (`0..15`) of relay word `pos`. / 指定ワード・ビットを読み書きします。 |
+| `Integer getRelay(int pos)` / `Boolean setRelay(int val, int pos)` | Gets (`0..65535`) or sets 16-bit relay word `pos`. / リレーワードを読み書きします。 |
+| `String getRegisterAll()` / `Boolean setRegisterAll(String jsonArray)` | Gets/sets decimal integer JSON array (`0 < len <= registerCount`).<br>全レジスタワードを 10 進整数の JSON 配列で取得・設定します。 |
+| `Boolean getRegisterBit(int pos, int bit)` / `Boolean setRegisterBit(boolean val, int pos, int bit)` | Gets/sets `bit` (`0..15`) of register word `pos`. / レジスタビットを読み書きします。 |
+| `Integer getRegister(int pos)` / `Boolean setRegister(int val, int pos)` | Gets (`0..65535`) or sets 16-bit register word `pos`. / レジスタワードを読み書きします。 |
 
 ### 3. Direct Unit Commands / ダイレクトコマンド送信
 
-Require running link and `!isCommandBusy()` (otherwise returns `false` / logs `"Send data exists"`). Note addressing units: **`cmdReadRelay` / `cmdWriteRelay` use BIT addresses and bit counts**, while **`cmdReadRegister` / `cmdWriteRegister` use WORD addresses and word counts**.
+Require running link and `!isCommandBusy()`. `cmdReadRelay`/`cmdWriteRelay` use **BIT** addresses & counts; `cmdReadRegister`/`cmdWriteRegister` use **WORD** addresses & counts.
 
 | Signature / シグネチャ | Command / 仕様 |
 | :--- | :--- |
-| `Boolean onlineArt.cmdReadRelay(int destination, int startAddress, int receiveAddressOffset, int sendAddressOffset, int registerNumber)` | `0x01` Read Relay (bit addressing) |
-| `Boolean onlineArt.cmdReadRegister(int destination, int startAddress, int receiveAddressOffset, int sendAddressOffset, int registerNumber)` | `0x02` Read Register (word addressing) |
-| `Boolean onlineArt.cmdWriteRelay(int destination, int startAddress, int receiveAddressOffset, int sendAddressOffset, int registerNumber)` | `0x11` Write Relay (bit addressing) |
-| `Boolean onlineArt.cmdWriteRegister(int destination, int startAddress, int receiveAddressOffset, int sendAddressOffset, int registerNumber)` | `0x12` Write Register (word addressing) |
+| `Boolean cmdReadRelay(dest, startAddress, receiveOffset, sendOffset, count)` | `0x01` Read Relay (bit addressing) |
+| `Boolean cmdReadRegister(dest, startAddress, receiveOffset, sendOffset, count)` | `0x02` Read Register (word addressing) |
+| `Boolean cmdWriteRelay(dest, startAddress, receiveOffset, sendOffset, count)` | `0x11` Write Relay (bit addressing) |
+| `Boolean cmdWriteRegister(dest, startAddress, receiveOffset, sendOffset, count)` | `0x12` Write Register (word addressing) |
 
-### 4. Link Configuration & Timing Metrics / 通信パラメータとタイミング取得
+### 4. Link Configuration & Timing Metrics / 通信パラメータ・タイミング取得
 
-| Signature / シグネチャ | Unit & Behavior / 単位・仕様 |
-| :--- | :--- |
-| `int getUnitNumber()` / `void setUnitNumber(int)` | Local station ID (`0` = inactive, `1` = Master, `2..15` = Slave; default `0`). |
-| `int getMaxUnitNumber()` / `void setMaxUnitNumber(int)` | Highest polling unit ID (default `0`). |
-| `int getMaxRegisterNumber()` / `void setMaxRegisterNumber(int)` | Max words per frame before automatic packet splitting (default `0`). |
-| `int getBaseTime()` / `void setBaseTime(int)` | Base protocol interval in **`100 ms` units** (default `0`). |
-| `int getDelayTime()` / `void setDelayTime(int)` | Turnaround delay in **`100 ms` units** (default `0`). |
-| `int getRetryNumber()` / `void setRetryNumber(int)` | Retry count on timeout/error (default `0`). |
-| `int getReceiveAddressOffset()` / `void setReceiveAddressOffset(int)` | Base offset in local receive image. |
-| `int getSendAddressOffset()` / `void setSendAddressOffset(int)` | Base offset in local send image. |
-| `int getTriggerUnitNumber()` / `void setTriggerUnitNumber(int)` | Trigger unit number configuration. |
-| `int getConnectionUnits()` | Bitmask of responding units (bit `unit - 1` set for each connected unit).<br>応答のあったユニットのビットマスク（`1 << (unit - 1)`）。 |
-| `long getSynchronizeTime()` | `System.nanoTime()` timestamp (**nanoseconds**) of last `Synchronize` cycle. |
-| `long getRequestWaitTime()` | Computed `(baseTime + delayTime)` in **`100 ms` units**. |
-| `long getSendWaitTime()` | Computed `(retryNumber + 1) * (baseTime + delayTime) * unitNumber` in **`100 ms` units**. |
-| `long getSendDelayTime()` | Returns `delayTime` in **`100 ms` units**. |
-| `long getOneCycleTime()` | Computed `(retryNumber + 1) * (baseTime + delayTime) * (maxUnitNumber + 2)` in **`100 ms` units**. |
+* `int getUnitNumber()` / `setUnitNumber(int)` (`0` inactive, `1` Master, `2..15` Slave)
+* `int getMaxUnitNumber()` / `setMaxUnitNumber(int)`, `int getMaxRegisterNumber()` / `setMaxRegisterNumber(int)`
+* `int getBaseTime()` / `setBaseTime(int)` (`100 ms`), `int getDelayTime()` / `setDelayTime(int)` (`100 ms`), `int getRetryNumber()` / `setRetryNumber(int)`
+* `int getReceiveAddressOffset()` / `setReceiveAddressOffset(int)`, `int getSendAddressOffset()` / `setSendAddressOffset(int)`
+* `int getTriggerUnitNumber()` / `setTriggerUnitNumber(int)`, `int getConnectionUnits()` (connected station bitmask `1 << (unit - 1)`)
+* `long getSynchronizeTime()` (**ns** `System.nanoTime()`), `long getRequestWaitTime()` (`base + delay`, `100 ms`), `long getSendWaitTime()` (`100 ms`), `long getSendDelayTime()` (`delay`, `100 ms`), `long getOneCycleTime()` (`100 ms`)
 
 ---
 
 ## Notifications / 通知コールバック
 
-Callback names are validated against `[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*` (pass `null` to clear; queued via `ScriptNotifier`, `QUEUE_MAX = 1024`, dispatched on FX thread when `SUCCEEDED`).
+Validated via `ScriptFunction` (`null` clears; queued via `ScriptNotifier` `QUEUE_MAX = 1024`, dispatched on FX thread when `SUCCEEDED`).
 
-| Setter / 設定関数 | JS Callback Signature / 呼び出し引数 |
+| Setter / 登録メソッド | JS Callback Signature / 呼び出し引数 |
 | :--- | :--- |
-| `void onlineArt.setNotifyReceiveRequest(String func)` | `func(destination, source, dataType, command)` *(4 JS numbers)* |
-| `void onlineArt.setNotifyReceiveResponse(String func)` | `func(destination, source, dataType, command)` *(4 JS numbers)* |
-| `void onlineArt.setNotifySendRequest(String func)` | `func(destination, source, dataType, command)` *(4 JS numbers)* |
-| `void onlineArt.setNotifySendResponse(String func)` | `func(destination, source, dataType, command)` *(4 JS numbers)* |
-| `void onlineArt.setNotifySendRetry(String func)` | `func(destination, source, dataType, command)` *(4 JS numbers)* |
-| `void onlineArt.setNotifyError(String func)` | `func(code, message)` *(2 JS strings: `"exception_response"` or `"io"` [consecutive identical I/O errors rate-limited])* |
+| `setNotifyReceiveRequest(func)` / `setNotifyReceiveResponse(func)` | `func(dest, src, dataType, command)` *(4 JS numbers)* |
+| `setNotifySendRequest(func)` / `setNotifySendResponse(func)` / `setNotifySendRetry(func)` | `func(dest, src, dataType, command)` *(4 JS numbers)* |
+| `setNotifyError(func)` | `func(code, message)` *(2 JS strings: `"exception_response"` or `"io"` [rate-limited on consecutive identical I/O errors])* |
 
-* **Numeric Protocol Codes passed to frame callbacks**:
-  * `destination`: `0x00` (broadcast) or `0x01`–`0x0F` (unit 1–15)
-  * `dataType`: `1` (`0x01` Request), `2` (`0x02` Response), `130` (`0x82` Exception Response)
-  * `command`: `90` (`0x5A` Synchronize), `165` (`0xA5` Status), `1` (`0x01` ReadRelay), `2` (`0x02` ReadRegister), `17` (`0x11` WriteRelay), `18` (`0x12` WriteRegister)
+* **Numeric Codes**: `dest`: `0x00` broadcast or `0x01..0x0F`; `dataType`: `1` (`Request`), `2` (`Response`), `130` (`0x82` `Exception Response`); `command`: `90` (`0x5A` Synchronize), `165` (`0xA5` Status), `1` (`ReadRelay`), `2` (`ReadRegister`), `17` (`WriteRelay`), `18` (`WriteRegister`).
 
 ---
 
-## Requirements & Build / 要件とビルド
+## Requirements, Build & Licenses / 要件・ビルド・ライセンス
 
-* **Requirements**: JDK 21 or later (with JavaFX), Apache Maven 3.8 or later, [`Serial.jar`](../Serial/README.md) in `web/plugins/`, and serial port connected to Online Art hardware.
+* **Requirements**: JDK 21+ (with JavaFX), Maven 3.8+, serial port hardware (`Serial.jar` optional when opening directly via `openSerial`).
 
 ```bash
 mvn -B -pl OnlineArt -am package
 mvn -B -pl OnlineArt -am test
 ```
 
-* Deliverable shaded JAR: `OnlineArt/target/OnlineArt.jar`.
-
----
-
-## Licenses / ライセンス
-
-* `onlineArt.licenses()` opens `LicenseDialog` displaying `licenses.txt`: **NRJavaSerial** (**Apache-2.0**), **Java Native Access (JNA) Platform**, and **Gson** (Apache-2.0). Note that in `OnlineArt/pom.xml`, `gson` is `<scope>provided</scope>` (supplied by host `WebViewer`) and `commons-net` is excluded from `nrjavaserial`.
+* Deliverable: `OnlineArt/target/OnlineArt.jar`.
+* **Licenses**: `onlineArt.licenses()` displays `licenses.txt`: **NRJavaSerial** (`Apache-2.0` notice / bundled LGPL-2.1 w/ RXTX exception), **Java Native Access (JNA)** & **JNA Platform**, **Apache Commons Net** (`commons-net` excluded in `pom.xml`), and **Gson** (`Apache-2.0`, `<scope>provided</scope>` from DecoTofu).
