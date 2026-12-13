@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class InstanceRegistryTest {
@@ -72,7 +73,7 @@ class InstanceRegistryTest {
         }
     }
 
-    private static final class DummyPlugin extends PluginSupport {
+    private static class DummyPlugin extends PluginSupport {
 
         private final String id_;
         private final boolean throwOnClose_;
@@ -213,5 +214,67 @@ class InstanceRegistryTest {
 
         // Capacity recovers once cleared
         assertNotNull(registry.create("after"));
+    }
+
+    @Test
+    void failedFactoryOrChildLifecycleClosesPartiallyInitializedChildAndDoesNotConsumeCapacity() {
+        StubHost host = new StubHost();
+        PluginSupport owner = rootOwner(host);
+        List<DummyPlugin> created = new ArrayList<>();
+
+        InstanceRegistry<DummyPlugin> factoryFailRegistry = new InstanceRegistry<>(
+                owner, "err-", id -> {
+                    throw new IllegalStateException("factory-boom-" + id);
+                }, null, 1);
+        IllegalStateException factoryEx = assertThrows(IllegalStateException.class,
+                () -> factoryFailRegistry.create("bad"));
+        assertEquals("factory-boom-bad", factoryEx.getMessage());
+        assertThrows(IllegalStateException.class, factoryFailRegistry::create);
+        assertEquals(0, factoryFailRegistry.size());
+        assertFalse(factoryFailRegistry.has("bad"));
+
+        InstanceRegistry<DummyPlugin> initFailRegistry = new InstanceRegistry<>(
+                owner, "init-", id -> {
+                    DummyPlugin child = new DummyPlugin(id, false) {
+                        @Override
+                        public void initialize(WebViewerPlugin webViewer) {
+                            throw new IllegalStateException("init-boom");
+                        }
+                    };
+                    created.add(child);
+                    return child;
+                }, null, 1);
+        initFailRegistry.initialize(host);
+        assertThrows(IllegalStateException.class, () -> initFailRegistry.create("c1"));
+        assertEquals(1, created.size());
+        assertTrue(created.get(0).closed_, "Partially initialized child must be closed on initialize failure");
+        assertEquals(0, initFailRegistry.size());
+        assertFalse(initFailRegistry.has("c1"));
+
+        created.clear();
+        InstanceRegistry<DummyPlugin> stateFailRegistry = new InstanceRegistry<>(
+                owner, "state-", id -> {
+                    DummyPlugin child = new DummyPlugin(id, false) {
+                        @Override
+                        public void state(Worker.State state) {
+                            if ("fail".equals(id)) {
+                                throw new IllegalStateException("state-boom");
+                            }
+                            super.state(state);
+                        }
+                    };
+                    created.add(child);
+                    return child;
+                }, null, 1);
+        stateFailRegistry.initialize(host);
+        stateFailRegistry.state(Worker.State.SUCCEEDED);
+        assertThrows(IllegalStateException.class, () -> stateFailRegistry.create("fail"));
+        assertEquals(1, created.size());
+        assertTrue(created.get(0).closed_, "Partially initialized child must be closed on state failure");
+        assertEquals(0, stateFailRegistry.size());
+        assertFalse(stateFailRegistry.has("fail"));
+        // Capacity was not consumed by failed creation
+        assertNotNull(stateFailRegistry.create("ok"));
+        assertEquals(1, stateFailRegistry.size());
     }
 }

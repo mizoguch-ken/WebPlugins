@@ -380,6 +380,7 @@ class DbTest {
     public static final class FakeDriver implements Driver {
 
         static volatile boolean throwOnConnect;
+        static volatile String lastUrl;
         static volatile boolean includeNullColumn;
         static volatile int lastQueryTimeout;
         static volatile int lastMaxRows;
@@ -388,6 +389,7 @@ class DbTest {
         static final Map<Integer, Object> lastBound = new LinkedHashMap<>();
 
         static void resetTracking() {
+            lastUrl = null;
             lastQueryTimeout = 0;
             lastMaxRows = 0;
             commits = 0;
@@ -400,6 +402,7 @@ class DbTest {
 
         @Override
         public Connection connect(String url, Properties info) throws SQLException {
+            lastUrl = url;
             if (throwOnConnect) {
                 throw new SQLException("connect failed");
             }
@@ -640,6 +643,184 @@ class DbTest {
         public Logger getParentLogger() throws SQLFeatureNotSupportedException {
             throw new SQLFeatureNotSupportedException();
         }
+    }
+
+    public static final class ThrowingSqlDriver implements Driver {
+
+        public ThrowingSqlDriver() {
+        }
+
+        @Override
+        public Connection connect(String url, Properties info) throws SQLException {
+            throw new SQLException("preceding SQL driver failure");
+        }
+
+        @Override
+        public boolean acceptsURL(String url) {
+            return false;
+        }
+
+        @Override
+        public DriverPropertyInfo[] getPropertyInfo(String url, Properties info) {
+            return new DriverPropertyInfo[0];
+        }
+
+        @Override
+        public int getMajorVersion() {
+            return 1;
+        }
+
+        @Override
+        public int getMinorVersion() {
+            return 0;
+        }
+
+        @Override
+        public boolean jdbcCompliant() {
+            return false;
+        }
+
+        @Override
+        public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+            throw new SQLFeatureNotSupportedException();
+        }
+    }
+
+    public static final class ThrowingRuntimeDriver implements Driver {
+
+        public ThrowingRuntimeDriver() {
+        }
+
+        @Override
+        public Connection connect(String url, Properties info) {
+            throw new IllegalStateException("preceding runtime driver failure");
+        }
+
+        @Override
+        public boolean acceptsURL(String url) {
+            return false;
+        }
+
+        @Override
+        public DriverPropertyInfo[] getPropertyInfo(String url, Properties info) {
+            return new DriverPropertyInfo[0];
+        }
+
+        @Override
+        public int getMajorVersion() {
+            return 1;
+        }
+
+        @Override
+        public int getMinorVersion() {
+            return 0;
+        }
+
+        @Override
+        public boolean jdbcCompliant() {
+            return false;
+        }
+
+        @Override
+        public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+            throw new SQLFeatureNotSupportedException();
+        }
+    }
+
+    public static final class NonMatchingDriver implements Driver {
+
+        public NonMatchingDriver() {
+        }
+
+        @Override
+        public Connection connect(String url, Properties info) {
+            return null;
+        }
+
+        @Override
+        public boolean acceptsURL(String url) {
+            return false;
+        }
+
+        @Override
+        public DriverPropertyInfo[] getPropertyInfo(String url, Properties info) {
+            return new DriverPropertyInfo[0];
+        }
+
+        @Override
+        public int getMajorVersion() {
+            return 1;
+        }
+
+        @Override
+        public int getMinorVersion() {
+            return 0;
+        }
+
+        @Override
+        public boolean jdbcCompliant() {
+            return false;
+        }
+
+        @Override
+        public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+            throw new SQLFeatureNotSupportedException();
+        }
+    }
+
+    @Test
+    void driverFallbackUrlTrimControlChecksAndDetachedFailClosedWork() throws Exception {
+        FakeDriver.throwOnConnect = false;
+        FakeDriver.resetTracking();
+
+        Path sqlFallbackJar = libDir.resolve("sql-fallback.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(sqlFallbackJar))) {
+            zip.putNextEntry(new ZipEntry("META-INF/services/java.sql.Driver"));
+            zip.write((ThrowingSqlDriver.class.getName() + "\n" + FakeDriver.class.getName() + "\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        assertTrue(db.connect("plugins/lib/sql-fallback.jar", "  jdbc:fake:ok  ", "u", "p"));
+        assertEquals("jdbc:fake:ok", FakeDriver.lastUrl);
+        db.close();
+        Files.delete(sqlFallbackJar);
+
+        Path runtimeFallbackJar = libDir.resolve("runtime-fallback.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(runtimeFallbackJar))) {
+            zip.putNextEntry(new ZipEntry("META-INF/services/java.sql.Driver"));
+            zip.write((ThrowingRuntimeDriver.class.getName() + "\n" + FakeDriver.class.getName() + "\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        FakeDriver.resetTracking();
+        assertTrue(db.connect("plugins/lib/runtime-fallback.jar", "jdbc:fake:ok", "u", "p"));
+        assertEquals("jdbc:fake:ok", FakeDriver.lastUrl);
+        db.close();
+        Files.delete(runtimeFallbackJar);
+
+        Path allFailJar = libDir.resolve("all-fail.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(allFailJar))) {
+            zip.putNextEntry(new ZipEntry("META-INF/services/java.sql.Driver"));
+            zip.write((ThrowingSqlDriver.class.getName() + "\n" + NonMatchingDriver.class.getName() + "\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        SQLException ex = assertThrows(SQLException.class,
+                () -> db.connect("plugins/lib/all-fail.jar", "jdbc:fake:ok", "u", "p"));
+        assertEquals("preceding SQL driver failure", ex.getMessage());
+        Files.delete(allFailJar);
+
+        // Control characters (including outside trim range) and empty jdbc: URLs are rejected
+        assertNull(db.connect("plugins/lib/valid-missing.jar", "\u0001jdbc:fake:ok", "u", "p"));
+        assertNull(db.connect("plugins/lib/valid-missing.jar", "\u0000jdbc:fake:ok", "u", "p"));
+        assertNull(db.connect("plugins/lib/valid-missing.jar", "jdbc:fake:ok\r", "u", "p"));
+        assertNull(db.connect("plugins/lib/valid-missing.jar", "jdbc:fake:ok\u007F", "u", "p"));
+        assertNull(db.connect("plugins/lib/valid-missing.jar", "jdbc:   ", "u", "p"));
+
+        // Detached Db fails closed for local-origin check
+        Db detached = new Db();
+        assertFalse(detached.isLocalOrigin());
+        assertNull(detached.connect("plugins/lib/any.jar", "jdbc:fake:ok", "u", "p"));
     }
 
     @Test

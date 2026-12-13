@@ -131,14 +131,15 @@ public class Db extends PluginSupport {
             logError(I18N.get(this, "db.arg.incorrect"));
             return null;
         }
-        if (!isValidJdbcUrl(url)) {
+        String normalizedUrl = normalizeAndValidateJdbcUrl(url);
+        if (normalizedUrl == null) {
             return null;
         }
         Path path = resolveDriverLibrary(libraryPath);
         if (path == null) {
             return null;
         }
-        return connectWithUrls(new URL[] { path.toUri().toURL() }, url, user, pass);
+        return connectWithUrls(new URL[] { path.toUri().toURL() }, normalizedUrl, user, pass);
     }
 
     /**
@@ -162,7 +163,8 @@ public class Db extends PluginSupport {
             logError(I18N.get(this, "db.arg.incorrect"));
             return null;
         }
-        if (!isValidJdbcUrl(url)) {
+        String normalizedUrl = normalizeAndValidateJdbcUrl(url);
+        if (normalizedUrl == null) {
             return null;
         }
         JsonArray list;
@@ -194,7 +196,7 @@ public class Db extends PluginSupport {
             }
             urls[i] = resolved.toUri().toURL();
         }
-        return connectWithUrls(urls, url, user, pass);
+        return connectWithUrls(urls, normalizedUrl, user, pass);
     }
 
     /**
@@ -216,20 +218,20 @@ public class Db extends PluginSupport {
         return true;
     }
 
-    private boolean isValidJdbcUrl(String url) {
+    private String normalizeAndValidateJdbcUrl(String url) {
+        for (int i = 0; i < url.length(); i++) {
+            char c = url.charAt(i);
+            if ((c < 0x20) || (c == 0x7F)) {
+                logError(I18N.get(this, "db.url.invalid"));
+                return null;
+            }
+        }
         String trimmed = url.trim();
         if (!trimmed.regionMatches(true, 0, "jdbc:", 0, 5) || (trimmed.length() <= 5)) {
             logError(I18N.get(this, "db.url.invalid"));
-            return false;
+            return null;
         }
-        for (int i = 0; i < url.length(); i++) {
-            char c = url.charAt(i);
-            if ((c == '\0') || (c == '\r') || (c == '\n')) {
-                logError(I18N.get(this, "db.url.invalid"));
-                return false;
-            }
-        }
-        return true;
+        return trimmed;
     }
 
     private Path resolveDriverLibrary(String libraryPath) {
@@ -289,6 +291,8 @@ public class Db extends PluginSupport {
             URLClassLoader loader = URLClassLoader.newInstance(urls, getClass().getClassLoader());
             loader_ = loader;
             ClassLoader previousTccl = Thread.currentThread().getContextClassLoader();
+            SQLException firstSqlEx = null;
+            RuntimeException firstRuntimeEx = null;
             try {
                 Thread.currentThread().setContextClassLoader(loader);
                 ServiceLoader<Driver> srvcLoader = ServiceLoader.load(Driver.class, loader);
@@ -300,11 +304,25 @@ public class Db extends PluginSupport {
                     if (pass != null) {
                         prop.setProperty("password", pass);
                     }
-                    Connection conn = driver.connect(url, prop);
-                    if (conn != null) {
-                        conn_ = conn;
-                        lastError_ = null;
-                        return true;
+                    try {
+                        Connection conn = driver.connect(url, prop);
+                        if (conn != null) {
+                            conn_ = conn;
+                            lastError_ = null;
+                            return true;
+                        }
+                    } catch (SQLException ex) {
+                        if (firstSqlEx == null) {
+                            firstSqlEx = ex;
+                        } else {
+                            firstSqlEx.addSuppressed(ex);
+                        }
+                    } catch (RuntimeException ex) {
+                        if (firstRuntimeEx == null) {
+                            firstRuntimeEx = ex;
+                        } else {
+                            firstRuntimeEx.addSuppressed(ex);
+                        }
                     }
                 }
             } catch (ServiceConfigurationError ex) {
@@ -312,14 +330,23 @@ public class Db extends PluginSupport {
                 logException(ex);
                 closeConnection();
                 return null;
-            } catch (SQLException | RuntimeException ex) {
+            } catch (RuntimeException ex) {
                 closeConnection();
                 throw ex;
             } finally {
                 Thread.currentThread().setContextClassLoader(previousTccl);
             }
-            // no driver of the library answers the url of the database
+            // no driver of the library answered the url of the database; report any driver error
             closeConnection();
+            if (firstSqlEx != null) {
+                if (firstRuntimeEx != null) {
+                    firstSqlEx.addSuppressed(firstRuntimeEx);
+                }
+                throw firstSqlEx;
+            }
+            if (firstRuntimeEx != null) {
+                throw firstRuntimeEx;
+            }
             return false;
         }
     }

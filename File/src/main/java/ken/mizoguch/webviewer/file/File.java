@@ -184,7 +184,8 @@ public class File extends PluginSupport {
         // the list of the directory is closed when it is read : the handle of the directory is
         // not left open by the plug-in
         try (Stream<Path> list = Files.list(directory_)) {
-            list.forEach(file -> files.add(file.getFileName().toString()));
+            list.filter(entry -> !isProtectedPluginsPath(entry))
+                    .forEach(file -> files.add(file.getFileName().toString()));
         }
         return gson_.toJson(files);
     }
@@ -202,7 +203,8 @@ public class File extends PluginSupport {
         }
         List<String> files = new ArrayList<>();
         try (Stream<Path> list = Files.list(dir)) {
-            list.forEach(file -> files.add(file.getFileName().toString()));
+            list.filter(entry -> !isProtectedPluginsPath(entry))
+                    .forEach(file -> files.add(file.getFileName().toString()));
         }
         return gson_.toJson(files);
     }
@@ -222,7 +224,7 @@ public class File extends PluginSupport {
         }
         JsonArray entries = new JsonArray();
         try (Stream<Path> list = Files.list(dir)) {
-            list.forEach(entry -> {
+            list.filter(entry -> !isProtectedPluginsPath(entry)).forEach(entry -> {
                 JsonObject obj = new JsonObject();
                 boolean isFile = Files.isRegularFile(entry);
                 boolean isDirectory = Files.isDirectory(entry);
@@ -922,23 +924,50 @@ public class File extends PluginSupport {
                 && (((webRoot != null) && normalized.equals(webRoot)) || approvedDirs_.contains(normalized))) {
             return true;
         }
-        if (webRoot != null) {
-            Path pluginsDir = webRoot.resolve("plugins").normalize();
-            if (normalized.equals(pluginsDir) || normalized.startsWith(pluginsDir)) {
-                return true;
-            }
-            if (Files.exists(pluginsDir, LinkOption.NOFOLLOW_LINKS) && Files.exists(normalized)) {
-                try {
-                    Path realPlugins = pluginsDir.toRealPath();
-                    Path realTarget = normalized.toRealPath();
-                    if (realTarget.equals(realPlugins) || realTarget.startsWith(realPlugins)) {
-                        return true;
-                    }
-                } catch (IOException ignored) {
+        return isProtectedPluginsPath(normalized);
+    }
+
+    private boolean isProtectedPluginsPath(Path file) {
+        if ((file == null) || (webPath_ == null)) {
+            return false;
+        }
+        Path normalized = file.toAbsolutePath().normalize();
+        Path pluginsDir = webPath_.toAbsolutePath().normalize().resolve("plugins").normalize();
+        if (normalized.equals(pluginsDir) || normalized.startsWith(pluginsDir)) {
+            return true;
+        }
+        if (Files.exists(pluginsDir, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                Path realPlugins = pluginsDir.toRealPath();
+                Path realTarget = resolveRealAgainstExistingAncestor(normalized);
+                if ((realTarget == null) || realTarget.equals(realPlugins) || realTarget.startsWith(realPlugins)) {
+                    return true;
                 }
+            } catch (IOException ex) {
+                return true;
             }
         }
         return false;
+    }
+
+    private static Path resolveRealAgainstExistingAncestor(Path target) throws IOException {
+        Path current = target;
+        List<Path> tail = new ArrayList<>();
+        while ((current != null) && !Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
+            Path fileName = current.getFileName();
+            if (fileName != null) {
+                tail.add(fileName);
+            }
+            current = current.getParent();
+        }
+        if (current == null) {
+            return null;
+        }
+        Path resolved = current.toRealPath();
+        for (int i = tail.size() - 1; i >= 0; i--) {
+            resolved = resolved.resolve(tail.get(i));
+        }
+        return resolved.normalize();
     }
 
     /**
@@ -995,7 +1024,8 @@ public class File extends PluginSupport {
         }
         String trimmed = path.trim();
         if (trimmed.startsWith("~")) {
-            return SandboxPath.resolve(webPath_, webPath_, trimmed);
+            Path sandboxed = SandboxPath.resolve(webPath_, webPath_, trimmed);
+            return ((sandboxed == null) || isProtectedPluginsPath(sandboxed)) ? null : sandboxed;
         }
         if (directory_ == null) {
             return null;
@@ -1007,7 +1037,8 @@ public class File extends PluginSupport {
         try {
             Path candidate = Paths.get(trimmed);
             if (candidate.isAbsolute()) {
-                return SandboxPath.resolve(root, webPath_, trimmed);
+                Path sandboxed = SandboxPath.resolve(root, webPath_, trimmed);
+                return ((sandboxed == null) || isProtectedPluginsPath(sandboxed)) ? null : sandboxed;
             }
             resolved = currentDir.resolve(candidate).normalize();
         } catch (InvalidPathException ex) {
@@ -1017,7 +1048,8 @@ public class File extends PluginSupport {
             return null;
         }
         String relative = root.equals(resolved) ? "." : root.relativize(resolved).toString();
-        return SandboxPath.resolve(root, webPath_, relative);
+        Path sandboxed = SandboxPath.resolve(root, webPath_, relative);
+        return ((sandboxed == null) || isProtectedPluginsPath(sandboxed)) ? null : sandboxed;
     }
 
     private Path resolveApprovedPath(String path) {
@@ -1034,14 +1066,14 @@ public class File extends PluginSupport {
             if (candidate.isAbsolute()) {
                 Path normalized = candidate.toAbsolutePath().normalize();
                 if (approvedPaths_.contains(normalized)) {
-                    return normalized;
+                    return isProtectedPluginsPath(normalized) ? null : normalized;
                 }
                 for (Path dir : approvedDirs_) {
                     if (normalized.startsWith(dir)) {
                         String rel = dir.equals(normalized) ? "." : dir.relativize(normalized).toString();
                         Path checked = SandboxPath.resolve(dir, dir, rel);
                         if (checked != null) {
-                            return checked;
+                            return isProtectedPluginsPath(checked) ? null : checked;
                         }
                     }
                 }
@@ -1056,7 +1088,7 @@ public class File extends PluginSupport {
                             String rel = dir.equals(target) ? "." : dir.relativize(target).toString();
                             Path checked = SandboxPath.resolve(dir, dir, rel);
                             if (checked != null) {
-                                return checked;
+                                return isProtectedPluginsPath(checked) ? null : checked;
                             }
                         }
                     }

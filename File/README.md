@@ -11,7 +11,7 @@ Sandboxed local file system, Base64/streaming I/O, and OS file/directory chooser
 * **Sandboxing & Write Protection (`SandboxPath`)**:
   * All path operations resolve inside `webPath()` (`~/` resolves to `webPath()` regardless of `cd()`). Escaping `..` traversals and escaping symlinks are rejected.
   * Exact files/directories chosen by the user via `openDialog`, `openMultiDialog`, `saveDialog`, or `directoryDialog` are temporarily approved for that window session (cleared on `close()`).
-  * Write/delete operations refuse targets inside **`web/plugins/`** (including symlinked targets) as well as `webRoot` / approved roots when moving/deleting/copying.
+  * All read, list, metadata, copy, move, write, and delete operations refuse targets inside **`web/plugins/`** (including symlinked targets); write, move, and delete operations also refuse `webRoot` / approved roots.
 
 ---
 
@@ -67,7 +67,7 @@ function setup() {
 | `Boolean file.createNewFile(String path)` *(throws `IOException`)* | Creates empty file (write-protected targets rejected). / 空ファイルを新規作成します。 |
 | `String file.mkdir(String path)` *(throws `IOException`)* | Creates directory including missing parents; returns resolved path string. / 親ディレクトリ含め作成します。 |
 | `String file.mv(src, dst)` / `cp(src, dst)` *(throws `IOException`)* | `mv` moves without overwrite; `cp` copies **regular files only** with overwrite.<br>ファイル・ディレクトリ移動および通常ファイルコピーを行います。 |
-| `Boolean file.rm(String path)` *(throws `IOException`)* | Deletes file or empty dir (refuses protected/`webPath()`/`plugins/`). Resets `pwd` if current dir removed.<br>ファイルまたは空ディレクトリを削除します。 |
+| `Boolean file.rm(String path)` *(throws `IOException`)* | Deletes file or empty dir (`plugins/` is blocked as outside the accessible sandbox; refuses deleting `webPath()` / approved roots). Resets `pwd` if current dir removed.<br>ファイルまたは空ディレクトリを削除します。 |
 | `String file.touch(String path, long time)` *(throws `IOException`)* | Updates `lastModifiedTime` (epoch ms) on existing file/dir. / 更新日時（ms）を変更します。 |
 | `Boolean exists(p)`, `isDirectory(p)`, `isFile(p)` | Query path existence and type (`false` if missing/disallowed). / 存在・種別を判定します。 |
 | `Long lastModifiedDate(p)`, `Long size(p)`, `String type(p)`, `String name(p)`, `String path(p)` | Query timestamp, size, MIME guess (extension only), filename, or resolved absolute path.<br>更新日時・サイズ・推定 MIME・名前・解決済み絶対パスを返します。 |

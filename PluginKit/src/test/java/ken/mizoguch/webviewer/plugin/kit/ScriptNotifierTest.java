@@ -105,11 +105,13 @@ public class ScriptNotifierTest {
         notifier.setFunction("onData");
         notifier.setState(State.READY);
         notifier.keep("'a'");
-        notifier.sendToPage("'a'");
+        notifier.sendToPage(true);
+        notifier.sendToPage(false);
         assertEquals(1, notifier.pending(), "the page is not executed yet, the notification is kept");
 
         notifier.setState(State.SUCCEEDED);
-        notifier.sendToPage("'a'");
+        notifier.sendToPage(true);
+        notifier.sendToPage(false);
         assertEquals(1, notifier.pending(), "the page has no engine, the notification is kept");
     }
 
@@ -120,7 +122,8 @@ public class ScriptNotifierTest {
 
         notifier.setFunction("onData");
         notifier.setState(State.SUCCEEDED);
-        assertDoesNotThrow(() -> notifier.sendToPage("'a'"));
+        assertDoesNotThrow(() -> notifier.sendToPage(true));
+        assertDoesNotThrow(() -> notifier.sendToPage(false));
         assertEquals(0, notifier.pending());
     }
 

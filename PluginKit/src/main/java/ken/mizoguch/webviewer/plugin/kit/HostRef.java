@@ -55,7 +55,8 @@ public class HostRef {
     }
 
     /**
-     * nothing is done when the state of the task of the page changes
+     * Default lifecycle hook invoked when the page load worker state changes.
+     * Subclasses that retain page-scoped resources or notifiers must override {@code state(Worker.State)}.
      *
      * @param state the state of the task
      */
@@ -63,7 +64,8 @@ public class HostRef {
     }
 
     /**
-     * nothing is closed when the WebViewer closes the plug-in
+     * Default lifecycle hook invoked when the host closes the plug-in.
+     * Subclasses that hold native or external resources must override {@code close()}.
      */
     public void close() {
     }
@@ -114,13 +116,14 @@ public class HostRef {
 
     /**
      * Returns whether the host currently displays a local trusted {@code file://} page under
-     * {@link #webPath()}.
+     * {@link #webPath()}. Fails closed ({@code false}) when detached ({@code webViewer_ == null})
+     * or when the host reports a non-local origin.
      *
-     * @return {@code true} when local or unknown, {@code false} for remote HTTP(S) origins
+     * @return {@code true} when attached and the host reports a local origin, {@code false} otherwise
      */
     public boolean isLocalOrigin() {
         WebViewerPlugin viewer = webViewer_;
-        return (viewer == null) || viewer.isLocalOrigin();
+        return (viewer != null) && viewer.isLocalOrigin();
     }
 
     /**

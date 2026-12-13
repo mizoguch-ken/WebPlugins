@@ -60,7 +60,10 @@ public abstract class PluginSupport implements WebViewerPlugin {
     public abstract String functionName();
 
     /**
-     * nothing is done when the state of the task of the page changes
+     * Forwards the page load worker state to {@link HostRef#state(Worker.State)} (a default no-op).
+     * Subclasses that hold page-scoped state, {@link ScriptNotifier} instances, open connections or
+     * approvals, or an {@link InstanceRegistry} must override this method to reset or forward
+     * page transitions ({@code SCHEDULED}, {@code RUNNING}, {@code CANCELLED}, {@code SUCCEEDED}).
      *
      * @param state the state of the task
      */

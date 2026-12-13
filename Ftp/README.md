@@ -40,9 +40,9 @@ Each instance maintains its own FTP/FTPS client connection, passive/active prefe
    - Closing or disposing a context via `close()` cleans up only that instance's connection without disturbing other windows.
    - ポップアップウィンドウごとに専用の `Ftp.JsApi` インスタンスが生成され、`close()` でそのインスタンスの接続のみを安全に破棄できます。
 2. **Local Path Sandboxing (`SandboxPath`) / ローカルパスサンドボックス**
-   - Local file paths used in `get(from, to)` and `put(from, to)` are validated through `SandboxPath` and restricted to `webPath()`.
+   - Local file paths used in `get(from, to)` and `put(from, to)` are validated through `SandboxPath` and restricted to `webPath()`, and paths targeting or resolving inside `web/plugins/` (including via symbolic links) are rejected for both `get` and `put`.
    - Path traversal outside `webPath()` is rejected and recorded in `lastError()`.
-   - `get(from, to)` と `put(from, to)` が扱うローカル側パスは `SandboxPath` によって `webPath()` 配下へ制限されます。
+   - `get(from, to)` と `put(from, to)` が扱うローカル側パスは `SandboxPath` によって `webPath()` 配下へ制限され、`web/plugins/` 配下（シンボリックリンク経由を含む）へのアクセスも `get`・`put` の双方で拒否されます。
 
 ---
 

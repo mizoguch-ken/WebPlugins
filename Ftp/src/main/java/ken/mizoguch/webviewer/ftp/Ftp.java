@@ -16,10 +16,13 @@ import java.nio.charset.IllegalCharsetNameException;
 import java.nio.charset.StandardCharsets;
 import java.nio.charset.UnsupportedCharsetException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.List;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import ken.mizoguch.webviewer.plugin.kit.PluginSupport;
@@ -361,7 +364,9 @@ public class Ftp extends PluginSupport {
      * @return
      */
     public String getNewLineCharacter() {
-        return newLineCharacter_;
+        synchronized (ftpLock_) {
+            return newLineCharacter_;
+        }
     }
 
     /**
@@ -369,7 +374,9 @@ public class Ftp extends PluginSupport {
      * @param c
      */
     public void setNewLineCharacter(String c) {
-        newLineCharacter_ = (c != null) ? c : "\n";
+        synchronized (ftpLock_) {
+            newLineCharacter_ = (c != null) ? c : "\n";
+        }
     }
 
     /**
@@ -735,7 +742,7 @@ public class Ftp extends PluginSupport {
             // leaves the directory is refused, so the page can not read an other file
             Path file = SandboxPath.resolve(webPath_, null, from);
 
-            if (file == null) {
+            if ((file == null) || isProtectedPluginsPath(file)) {
                 logError(I18N.get(this, "ftp.path.incorrect", from));
                 return null;
             }
@@ -767,6 +774,7 @@ public class Ftp extends PluginSupport {
                 return null;
             }
             Charset resolvedCharset = resolveCharset(charset);
+            String newLine = newLineCharacter_;
             InputStream stream = ftpClient_.retrieveFileStream(path);
             if (stream == null) {
                 logError(I18N.get(this, "ftp.get.failed"));
@@ -780,7 +788,7 @@ public class Ftp extends PluginSupport {
                 String line;
                 boolean first = true;
                 while ((line = bufferedReader.readLine()) != null) {
-                    int added = (first ? 0 : newLineCharacter_.length()) + line.length();
+                    int added = (first ? 0 : newLine.length()) + line.length();
                     if ((stringBuilder.length() + added) > TEXT_MAX_LENGTH) {
                         logError(I18N.get(this, "ftp.file.tooLarge", path));
                         aborted = true;
@@ -789,7 +797,7 @@ public class Ftp extends PluginSupport {
                     if (!first) {
                         // the lines are separated by the character of the page : the reader is
                         // not asked if it is ready, which does not tell where a line ends
-                        stringBuilder.append(newLineCharacter_);
+                        stringBuilder.append(newLine);
                     }
                     first = false;
                     stringBuilder.append(line);
@@ -837,8 +845,9 @@ public class Ftp extends PluginSupport {
                 logError(I18N.get(this, "ftp.arg.incorrect"));
                 return false;
             }
+            String newLine = newLineCharacter_;
             if ((text.length() > TEXT_MAX_LENGTH)
-                    || (computeExpandedTextLength(text, newLineCharacter_, TEXT_MAX_LENGTH) < 0)) {
+                    || (computeExpandedTextLength(text, newLine, TEXT_MAX_LENGTH) < 0)) {
                 logError(I18N.get(this, "ftp.file.tooLarge", path));
                 return false;
             }
@@ -860,7 +869,7 @@ public class Ftp extends PluginSupport {
                         if (!first) {
                             // the lines are separated by the character of the page : the reader is
                             // not asked if it is ready, which does not tell where a line ends
-                            outputStreamWriter.write(newLineCharacter_);
+                            outputStreamWriter.write(newLine);
                         }
                         first = false;
                         outputStreamWriter.write(line);
@@ -888,12 +897,47 @@ public class Ftp extends PluginSupport {
         }
     }
 
-    private boolean isProtectedPluginsPath(Path normalizedTarget) {
-        if (webPath_ == null) {
+    private boolean isProtectedPluginsPath(Path target) {
+        if ((target == null) || (webPath_ == null)) {
             return false;
         }
+        Path normalizedTarget = target.toAbsolutePath().normalize();
         Path pluginsDir = webPath_.toAbsolutePath().normalize().resolve("plugins").normalize();
-        return normalizedTarget.equals(pluginsDir) || normalizedTarget.startsWith(pluginsDir);
+        if (normalizedTarget.equals(pluginsDir) || normalizedTarget.startsWith(pluginsDir)) {
+            return true;
+        }
+        if (Files.exists(pluginsDir, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                Path realPlugins = pluginsDir.toRealPath();
+                Path realTarget = resolveRealAgainstExistingAncestor(normalizedTarget);
+                if ((realTarget == null) || realTarget.equals(realPlugins) || realTarget.startsWith(realPlugins)) {
+                    return true;
+                }
+            } catch (IOException ex) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Path resolveRealAgainstExistingAncestor(Path target) throws IOException {
+        Path current = target;
+        List<Path> tail = new ArrayList<>();
+        while ((current != null) && !Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
+            Path fileName = current.getFileName();
+            if (fileName != null) {
+                tail.add(fileName);
+            }
+            current = current.getParent();
+        }
+        if (current == null) {
+            return null;
+        }
+        Path resolved = current.toRealPath();
+        for (int i = tail.size() - 1; i >= 0; i--) {
+            resolved = resolved.resolve(tail.get(i));
+        }
+        return resolved.normalize();
     }
 
     private static int computeExpandedTextLength(String text, String newLine, int maxLength) throws IOException {

@@ -10,10 +10,16 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import ken.mizoguch.webviewer.plugin.kit.InstanceRegistry;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
@@ -334,6 +340,90 @@ class SerialTest {
             assertEquals("[]", api.list());
         } finally {
             root.close();
+        }
+    }
+
+    @Test
+    void readLineHandlesOverlappingDelimitersEmptyLinesAndConcurrentProducer() throws Exception {
+        Serial serial = new Serial();
+        try {
+            LinkedBlockingQueue<Integer> rx = new LinkedBlockingQueue<>();
+            setField(serial, "data_", rx);
+
+            // Empty line followed by payload with \r\n
+            assertTrue(serial.setNewLineCharacter("\r\n"));
+            for (byte b : "\r\nhello\r\nrest".getBytes(StandardCharsets.UTF_8)) {
+                rx.add(b & 0xFF);
+            }
+            assertEquals("", serial.readLine());
+            assertEquals("hello", serial.readLine());
+            assertNull(serial.readLine());
+            assertEquals("rest", serial.readString(null));
+
+            // Overlapping multi-byte delimiter "\r\r\n" and "aab"
+            assertTrue(serial.setNewLineCharacter("\r\r\n"));
+            for (byte b : "\r\r\r\n".getBytes(StandardCharsets.UTF_8)) {
+                rx.add(b & 0xFF);
+            }
+            assertEquals("\r", serial.readLine());
+            assertEquals(0, serial.available());
+
+            assertTrue(serial.setNewLineCharacter("aab"));
+            for (byte b : "aaabnext".getBytes(StandardCharsets.UTF_8)) {
+                rx.add(b & 0xFF);
+            }
+            assertEquals("a", serial.readLine());
+            assertEquals("next", serial.readString(null));
+
+            // Concurrent producer and consumer preserve every line in order
+            assertTrue(serial.setNewLineCharacter("\n"));
+            int lineCount = 500;
+            ExecutorService exec = Executors.newFixedThreadPool(2);
+            try {
+                CountDownLatch start = new CountDownLatch(1);
+                Future<?> producer = exec.submit(() -> {
+                    try {
+                        start.await();
+                        for (int i = 0; i < lineCount; i++) {
+                            byte[] line = ("msg-" + i + "\n").getBytes(StandardCharsets.UTF_8);
+                            for (byte b : line) {
+                                while (!rx.offer(b & 0xFF)) {
+                                    Thread.yield();
+                                }
+                            }
+                        }
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new RuntimeException(ex);
+                    }
+                });
+                Future<List<String>> consumer = exec.submit(() -> {
+                    start.await();
+                    List<String> lines = new ArrayList<>(lineCount);
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    while ((lines.size() < lineCount) && (System.nanoTime() < deadline)) {
+                        String line = serial.readLine();
+                        if (line != null) {
+                            lines.add(line);
+                        } else {
+                            Thread.yield();
+                        }
+                    }
+                    return lines;
+                });
+                start.countDown();
+                producer.get(10, TimeUnit.SECONDS);
+                List<String> received = consumer.get(10, TimeUnit.SECONDS);
+                assertEquals(lineCount, received.size());
+                for (int i = 0; i < lineCount; i++) {
+                    assertEquals("msg-" + i, received.get(i));
+                }
+                assertEquals(0, serial.available());
+            } finally {
+                exec.shutdownNow();
+            }
+        } finally {
+            serial.close();
         }
     }
 

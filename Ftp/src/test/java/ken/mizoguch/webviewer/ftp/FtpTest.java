@@ -15,6 +15,7 @@ import java.lang.reflect.Modifier;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -32,6 +33,7 @@ import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import org.apache.commons.net.ftp.FTPClient;
 import org.apache.commons.net.ftp.FTPSClient;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -384,6 +386,46 @@ public class FtpTest {
         for (String write : recorder_.writes()) {
             assertTrue(write.startsWith("Incorrect file path"), write);
         }
+    }
+
+    @Test
+    @DisplayName("plugins directory is blocked for both get and put")
+    void pluginsDirectoryIsBlockedForGetAndPut() throws IOException {
+        Path pluginsDir = Files.createDirectories(work_.resolve("plugins"));
+        Files.writeString(pluginsDir.resolve("Secret.jar"), "secret");
+
+        assertTrue(ftp_.open("127.0.0.1", "user", "pass"));
+
+        assertNull(ftp_.get("remote", "plugins/Secret.jar"));
+        assertNull(ftp_.put("plugins/Secret.jar", "remote"));
+        assertNull(ftp_.put("plugins", "remote"));
+        assertEquals(3, recorder_.writes().size());
+        for (String write : recorder_.writes()) {
+            assertTrue(write.startsWith("Incorrect file path"), write);
+        }
+        assertFalse(server_.commands().stream().anyMatch(c -> c.startsWith("STOR") || c.startsWith("RETR")));
+    }
+
+    @Test
+    @DisplayName("symlink pointing into plugins directory is blocked for get and put")
+    void symlinkToPluginsDirectoryIsBlockedForGetAndPut() throws IOException {
+        Path pluginsDir = Files.createDirectories(work_.resolve("plugins"));
+        Files.writeString(pluginsDir.resolve("Secret.jar"), "secret");
+        Path link = work_.resolve("plugins-link");
+        try {
+            Files.createSymbolicLink(link, pluginsDir);
+        } catch (UnsupportedOperationException | IOException ex) {
+            Assumptions.assumeTrue(false, "symbolic links are not permitted: " + ex.getMessage());
+        }
+
+        assertTrue(ftp_.open("127.0.0.1", "user", "pass"));
+        assertNull(ftp_.get("remote", "plugins-link/Secret.jar"));
+        assertNull(ftp_.put("plugins-link/Secret.jar", "remote"));
+        assertEquals(2, recorder_.writes().size());
+        for (String write : recorder_.writes()) {
+            assertTrue(write.startsWith("Incorrect file path"), write);
+        }
+        assertFalse(server_.commands().stream().anyMatch(c -> c.startsWith("STOR") || c.startsWith("RETR")));
     }
 
     @Test

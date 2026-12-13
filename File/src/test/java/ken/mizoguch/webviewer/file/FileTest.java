@@ -22,6 +22,7 @@ import javafx.scene.web.WebEngine;
 import javafx.stage.Stage;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -389,11 +390,27 @@ class FileTest {
 
             Files.createDirectories(tempDir.resolve("plugins"));
             Files.writeString(tempDir.resolve("plugins").resolve("Secret.jar"), "x");
+            assertFalse(plugin.exists("plugins/Secret.jar"));
+            assertFalse(plugin.isFile("plugins/Secret.jar"));
+            assertFalse(plugin.isDirectory("plugins"));
+            assertNull(plugin.stat("plugins/Secret.jar"));
+            assertEquals(tempDir.toString(), plugin.cd("plugins"));
+            assertFalse(plugin.ls().contains("plugins"));
+            assertThrows(IOException.class, () -> plugin.lsDir("plugins"));
+            assertThrows(IOException.class, () -> plugin.lsDetail("plugins"));
+            assertThrows(IOException.class, () -> plugin.readAsText("plugins/Secret.jar", null));
+            assertThrows(IOException.class, () -> plugin.readAsBase64("plugins/Secret.jar"));
+            assertThrows(IOException.class, () -> plugin.reader("plugins/Secret.jar", null));
+            assertThrows(IOException.class, () -> plugin.cp("plugins/Secret.jar", "copied.jar"));
+
+            plugin.approvePath(tempDir.resolve("plugins").resolve("Secret.jar"));
+            assertFalse(plugin.exists(tempDir.resolve("plugins").resolve("Secret.jar").toString()));
+
             assertThrows(IOException.class, () -> plugin.writeAsText("plugins/Secret.jar", "bad", null));
             assertThrows(IOException.class, () -> plugin.mv("plugins/Secret.jar", "moved.jar"));
             Files.writeString(tempDir.resolve("plain.txt"), "ok");
             assertThrows(IOException.class, () -> plugin.mv("plain.txt", "plugins/Here.jar"));
-            assertFalse(plugin.rm("plugins/Secret.jar"));
+            assertThrows(IOException.class, () -> plugin.rm("plugins/Secret.jar"));
             String oversizedBase64 = "A".repeat((16 * 1024 * 1024 * 2) + 8);
             assertFalse(plugin.writeAsBase64("too-big.bin", oversizedBase64));
         } finally {
@@ -406,5 +423,21 @@ class FileTest {
                 });
             }
         }
+    }
+
+    @Test
+    void symlinkToPluginsDirectoryIsBlocked() throws IOException {
+        Path pluginsDir = Files.createDirectories(tempDir.resolve("plugins"));
+        Files.writeString(pluginsDir.resolve("Secret.jar"), "x");
+        Path pluginsLink = tempDir.resolve("plugins-link");
+        try {
+            Files.createSymbolicLink(pluginsLink, pluginsDir);
+        } catch (UnsupportedOperationException | IOException ex) {
+            Assumptions.assumeTrue(false, "symbolic links are not permitted: " + ex.getMessage());
+        }
+        assertFalse(plugin.ls().contains("plugins-link"));
+        assertFalse(plugin.exists("plugins-link/Secret.jar"));
+        assertThrows(IOException.class, () -> plugin.readAsText("plugins-link/Secret.jar", null));
+        assertThrows(IOException.class, () -> plugin.writeAsText("plugins-link/Secret.jar", "bad", null));
     }
 }

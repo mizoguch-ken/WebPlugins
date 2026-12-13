@@ -8,8 +8,12 @@ package ken.mizoguch.webviewer.plugin.kit;
 import java.util.regex.Pattern;
 
 /**
- * name of a function of the page given to a plug-in : the plug-in writes the name in the
- * javascript it executes in the page, so a name which is not a name of function is refused
+ * Validates JavaScript callback function names passed from a page to a plug-in.
+ *
+ * <p>Checks ASCII identifier and dotted property-path syntax only (rejecting calls, quotes,
+ * operators, semicolons, whitespace, etc.) to prevent script injection when building invocations;
+ * it does not evaluate whether an existing global property (such as {@code window.alert}) is
+ * semantically safe to call.
  *
  * @author mizoguch-ken
  */
@@ -23,10 +27,11 @@ public final class ScriptFunction {
             "[A-Za-z_$][A-Za-z0-9_$]*(?:\\.[A-Za-z_$][A-Za-z0-9_$]*)*");
 
     /**
-     * the name of a function of the page can be used in the javascript of the plug-in
+     * Checks whether {@code name} is a syntactically valid ASCII JavaScript identifier or
+     * dotted property path (not whether the target function on the page is safe to invoke).
      *
      * @param name name of the function given by the page
-     * @return true when the name is a name of function
+     * @return {@code true} when {@code name} matches the identifier / dotted-path syntax
      */
     public static boolean isValid(String name) {
         return (name != null) && IDENTIFIER.matcher(name).matches();

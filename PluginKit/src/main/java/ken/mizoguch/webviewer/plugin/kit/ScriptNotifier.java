@@ -250,11 +250,9 @@ public final class ScriptNotifier {
     }
 
     /**
-     * keep the values of a notification for the page : the queue has a limit, so a page which
-     * does not read the notifications can not fill the memory of the WebViewer, and the
-     * notification which does not fit the queue is written in the console of the WebViewer.<br>
-     * The method is kept out of Platform.runLater, so a plug-in checks its queue of
-     * notifications without the thread of the page of javafx.
+     * Package-private test helper for headless verification without {@code Platform.runLater}:
+     * validates callback registration and enqueues non-null {@code arguments} without scheduling
+     * a JavaFX drain.
      *
      * @param arguments the values of the notification, already written in the javascript of the page
      * by ScriptValue, null when the notification has no value
@@ -287,13 +285,13 @@ public final class ScriptNotifier {
     }
 
     /**
-     * write the notification of the page : the method is kept out of Platform.runLater, so a
-     * plug-in checks its queue of notifications without the thread of the page of javafx.
+     * Package-private test helper invoking the page callback synchronously when ready, without
+     * {@code Platform.runLater}.
      *
-     * @param arguments the values of the notification, already written in the javascript of the page
-     * by ScriptValue, null when the notification has no value
+     * @param fromQueue {@code true} to poll one queued argument string from {@code queue_},
+     * {@code false} to invoke {@code function();} with no arguments
      */
-    void sendToPage(String arguments) {
+    void sendToPage(boolean fromQueue) {
         String function = function_;
         WebEngine engine = engine_;
 
@@ -308,7 +306,7 @@ public final class ScriptNotifier {
         }
 
         String value = "";
-        if (arguments != null) {
+        if (fromQueue) {
             value = queue_.poll();
             if (value == null) {
                 return;

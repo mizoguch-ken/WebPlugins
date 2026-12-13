@@ -53,6 +53,7 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
     private static final int MAX_BUFFER_SIZE = 65536;
     private static final char[] HEX_CHARS = "0123456789ABCDEF".toCharArray();
 
+    private final Object lifecycleLock_ = new Object();
     private final Object readLock_ = new Object();
     private final Object writeLock_ = new Object();
 
@@ -275,47 +276,54 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
      * @return
      */
     public SerialPort getSerialPort() {
-        SerialPort port = port_;
-        if (port != null) {
-            port.notifyOnDataAvailable(false);
-            port.notifyOnOutputEmpty(false);
-            port.notifyOnBreakInterrupt(false);
-            port.notifyOnCarrierDetect(false);
-            port.notifyOnCTS(false);
-            port.notifyOnDSR(false);
-            port.notifyOnFramingError(false);
-            port.notifyOnOverrunError(false);
-            port.notifyOnParityError(false);
-            port.notifyOnRingIndicator(false);
-            port.removeEventListener();
-        }
-
-        OutputStream writer = outputStream_;
-        outputStream_ = null;
-        if (writer != null) {
-            try {
-                writer.close();
-            } catch (IOException ex) {
-                writeStackTrace(functionName(), ex);
+        synchronized (lifecycleLock_) {
+            SerialPort port = port_;
+            if (port != null) {
+                port.notifyOnDataAvailable(false);
+                port.notifyOnOutputEmpty(false);
+                port.notifyOnBreakInterrupt(false);
+                port.notifyOnCarrierDetect(false);
+                port.notifyOnCTS(false);
+                port.notifyOnDSR(false);
+                port.notifyOnFramingError(false);
+                port.notifyOnOverrunError(false);
+                port.notifyOnParityError(false);
+                port.notifyOnRingIndicator(false);
+                port.removeEventListener();
             }
-        }
 
-        InputStream reader = inputStream_;
-        inputStream_ = null;
-        if (reader != null) {
-            try {
-                reader.close();
-            } catch (IOException ex) {
-                writeStackTrace(functionName(), ex);
+            OutputStream writer;
+            synchronized (writeLock_) {
+                writer = outputStream_;
+                outputStream_ = null;
             }
-        }
+            if (writer != null) {
+                try {
+                    writer.close();
+                } catch (IOException ex) {
+                    writeStackTrace(functionName(), ex);
+                }
+            }
 
-        BlockingQueue<Integer> data = data_;
-        data_ = null;
-        if (data != null) {
-            data.clear();
+            InputStream reader = inputStream_;
+            inputStream_ = null;
+            if (reader != null) {
+                try {
+                    reader.close();
+                } catch (IOException ex) {
+                    writeStackTrace(functionName(), ex);
+                }
+            }
+
+            synchronized (readLock_) {
+                BlockingQueue<Integer> data = data_;
+                data_ = null;
+                if (data != null) {
+                    data.clear();
+                }
+            }
+            return port;
         }
-        return port;
     }
 
     /**
@@ -743,125 +751,134 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
     public Boolean open(String name, int baud, int databits, double stopbits, String parity)
             throws TooManyListenersException, IOException, NoSuchPortException, PortInUseException,
             UnsupportedCommOperationException {
-        if (owner_) {
-            logError(I18N.get(this, "serial.alreadyOpen"));
-            return false;
-        }
-        if ((name == null) || name.trim().isEmpty() || (baud <= 0) || !Double.isFinite(stopbits)
-                || (parity == null)) {
-            logError(I18N.get(this, "serial.arg.incorrect"));
-            return false;
-        }
-
-        int dataBitsParam;
-        switch (databits) {
-            case 5:
-                dataBitsParam = SerialPort.DATABITS_5;
-                break;
-            case 6:
-                dataBitsParam = SerialPort.DATABITS_6;
-                break;
-            case 7:
-                dataBitsParam = SerialPort.DATABITS_7;
-                break;
-            case 8:
-                dataBitsParam = SerialPort.DATABITS_8;
-                break;
-            default:
-                logError(I18N.get(this, "serial.arg.incorrect"));
+        synchronized (lifecycleLock_) {
+            if (owner_) {
+                logError(I18N.get(this, "serial.alreadyOpen"));
                 return false;
-        }
-
-        long scaledStop = Math.round(stopbits * 10.0);
-        if (Math.abs((stopbits * 10.0) - scaledStop) >= 1e-6) {
-            logError(I18N.get(this, "serial.arg.incorrect"));
-            return false;
-        }
-        int stopBitsParam;
-        switch ((int) scaledStop) {
-            case 10:
-                stopBitsParam = SerialPort.STOPBITS_1;
-                break;
-            case 15:
-                stopBitsParam = SerialPort.STOPBITS_1_5;
-                break;
-            case 20:
-                stopBitsParam = SerialPort.STOPBITS_2;
-                break;
-            default:
-                logError(I18N.get(this, "serial.arg.incorrect"));
-                return false;
-        }
-
-        int parityParam;
-        switch (parity.trim().toUpperCase(Locale.ROOT)) {
-            case "NONE":
-                parityParam = SerialPort.PARITY_NONE;
-                break;
-            case "ODD":
-                parityParam = SerialPort.PARITY_ODD;
-                break;
-            case "EVEN":
-                parityParam = SerialPort.PARITY_EVEN;
-                break;
-            case "MARK":
-                parityParam = SerialPort.PARITY_MARK;
-                break;
-            case "SPACE":
-                parityParam = SerialPort.PARITY_SPACE;
-                break;
-            default:
-                logError(I18N.get(this, "serial.arg.incorrect"));
-                return false;
-        }
-
-        CommPortIdentifier id = CommPortIdentifier.getPortIdentifier(name.trim());
-        CommPort com = id.open(portOwnerName(), -1);
-        if (!(com instanceof SerialPort)) {
-            if (com != null) {
-                com.close();
             }
-            logError(I18N.get(this, "serial.unsupported"));
-            return false;
-        }
-        port_ = (SerialPort) com;
+            if ((name == null) || name.trim().isEmpty() || (baud <= 0) || !Double.isFinite(stopbits)
+                    || (parity == null)) {
+                logError(I18N.get(this, "serial.arg.incorrect"));
+                return false;
+            }
 
-        boolean configured = false;
-        try {
-            port_.setSerialPortParams(baud, dataBitsParam, stopBitsParam, parityParam);
-            port_.setFlowControlMode(SerialPort.FLOWCONTROL_NONE);
-            inputStream_ = port_.getInputStream();
-            outputStream_ = port_.getOutputStream();
-
-            // input buffer clear
-            byte[] drain = new byte[256];
-            while (inputStream_.available() > 0) {
-                int n = inputStream_.read(drain, 0, Math.min(drain.length, inputStream_.available()));
-                if (n <= 0) {
+            int dataBitsParam;
+            switch (databits) {
+                case 5:
+                    dataBitsParam = SerialPort.DATABITS_5;
                     break;
-                }
+                case 6:
+                    dataBitsParam = SerialPort.DATABITS_6;
+                    break;
+                case 7:
+                    dataBitsParam = SerialPort.DATABITS_7;
+                    break;
+                case 8:
+                    dataBitsParam = SerialPort.DATABITS_8;
+                    break;
+                default:
+                    logError(I18N.get(this, "serial.arg.incorrect"));
+                    return false;
             }
 
-            data_ = new LinkedBlockingQueue<>(MAX_BUFFER_SIZE);
+            long scaledStop = Math.round(stopbits * 10.0);
+            if (Math.abs((stopbits * 10.0) - scaledStop) >= 1e-6) {
+                logError(I18N.get(this, "serial.arg.incorrect"));
+                return false;
+            }
+            int stopBitsParam;
+            switch ((int) scaledStop) {
+                case 10:
+                    stopBitsParam = SerialPort.STOPBITS_1;
+                    break;
+                case 15:
+                    stopBitsParam = SerialPort.STOPBITS_1_5;
+                    break;
+                case 20:
+                    stopBitsParam = SerialPort.STOPBITS_2;
+                    break;
+                default:
+                    logError(I18N.get(this, "serial.arg.incorrect"));
+                    return false;
+            }
 
-            port_.addEventListener(this);
-            port_.notifyOnDataAvailable(true);
-            port_.notifyOnOutputEmpty(notifyOutputEmpty_.function() != null);
-            port_.notifyOnBreakInterrupt(notifyBreakInterrupt_.function() != null);
-            port_.notifyOnCarrierDetect(notifyCarrierDetect_.function() != null);
-            port_.notifyOnCTS(notifyCTS_.function() != null);
-            port_.notifyOnDSR(notifyDSR_.function() != null);
-            port_.notifyOnFramingError(notifyFramingError_.function() != null);
-            port_.notifyOnOverrunError(notifyOverrunError_.function() != null);
-            port_.notifyOnParityError(notifyParityError_.function() != null);
-            port_.notifyOnRingIndicator(notifyRingIndicator_.function() != null);
+            int parityParam;
+            switch (parity.trim().toUpperCase(Locale.ROOT)) {
+                case "NONE":
+                    parityParam = SerialPort.PARITY_NONE;
+                    break;
+                case "ODD":
+                    parityParam = SerialPort.PARITY_ODD;
+                    break;
+                case "EVEN":
+                    parityParam = SerialPort.PARITY_EVEN;
+                    break;
+                case "MARK":
+                    parityParam = SerialPort.PARITY_MARK;
+                    break;
+                case "SPACE":
+                    parityParam = SerialPort.PARITY_SPACE;
+                    break;
+                default:
+                    logError(I18N.get(this, "serial.arg.incorrect"));
+                    return false;
+            }
 
-            owner_ = true;
-            configured = true;
-            return true;
-        } finally {
-            if (!configured) {
-                closeSelf();
+            CommPortIdentifier id = CommPortIdentifier.getPortIdentifier(name.trim());
+            CommPort com = id.open(portOwnerName(), -1);
+            if (!(com instanceof SerialPort)) {
+                if (com != null) {
+                    com.close();
+                }
+                logError(I18N.get(this, "serial.unsupported"));
+                return false;
+            }
+            port_ = (SerialPort) com;
+
+            boolean configured = false;
+            try {
+                port_.setSerialPortParams(baud, dataBitsParam, stopBitsParam, parityParam);
+                port_.setFlowControlMode(SerialPort.FLOWCONTROL_NONE);
+                InputStream in = port_.getInputStream();
+                OutputStream out = port_.getOutputStream();
+                inputStream_ = in;
+                synchronized (writeLock_) {
+                    outputStream_ = out;
+                }
+
+                // input buffer clear
+                byte[] drain = new byte[256];
+                while (in.available() > 0) {
+                    int n = in.read(drain, 0, Math.min(drain.length, in.available()));
+                    if (n <= 0) {
+                        break;
+                    }
+                }
+
+                BlockingQueue<Integer> queue = new LinkedBlockingQueue<>(MAX_BUFFER_SIZE);
+                synchronized (readLock_) {
+                    data_ = queue;
+                }
+
+                port_.addEventListener(this);
+                port_.notifyOnDataAvailable(true);
+                port_.notifyOnOutputEmpty(notifyOutputEmpty_.function() != null);
+                port_.notifyOnBreakInterrupt(notifyBreakInterrupt_.function() != null);
+                port_.notifyOnCarrierDetect(notifyCarrierDetect_.function() != null);
+                port_.notifyOnCTS(notifyCTS_.function() != null);
+                port_.notifyOnDSR(notifyDSR_.function() != null);
+                port_.notifyOnFramingError(notifyFramingError_.function() != null);
+                port_.notifyOnOverrunError(notifyOverrunError_.function() != null);
+                port_.notifyOnParityError(notifyParityError_.function() != null);
+                port_.notifyOnRingIndicator(notifyRingIndicator_.function() != null);
+
+                owner_ = true;
+                configured = true;
+                return true;
+            } finally {
+                if (!configured) {
+                    closeSelf();
+                }
             }
         }
     }
@@ -1153,36 +1170,52 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
             if (delim.length == 0) {
                 return null;
             }
+            int[] lps = buildKmpPrefix(delim);
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            int matched = 0;
+            int totalSeen = 0;
+            boolean found = false;
             for (Integer b : data) {
-                if (b != null) {
-                    baos.write(b & 0xFF);
+                if (b == null) {
+                    continue;
                 }
-            }
-            byte[] buf = baos.toByteArray();
-            int matchPos = -1;
-            for (int i = 0; i <= buf.length - delim.length; i++) {
-                boolean matched = true;
-                for (int j = 0; j < delim.length; j++) {
-                    if (buf[i + j] != delim[j]) {
-                        matched = false;
+                byte val = (byte) (b & 0xFF);
+                baos.write(val);
+                totalSeen++;
+                while ((matched > 0) && (val != delim[matched])) {
+                    matched = lps[matched - 1];
+                }
+                if (val == delim[matched]) {
+                    matched++;
+                    if (matched == delim.length) {
+                        found = true;
                         break;
                     }
                 }
-                if (matched) {
-                    matchPos = i;
-                    break;
-                }
             }
-            if (matchPos < 0) {
+            if (!found) {
                 return null;
             }
-            int consume = matchPos + delim.length;
-            for (int i = 0; i < consume; i++) {
+            for (int i = 0; i < totalSeen; i++) {
                 data.poll();
             }
-            return new String(buf, 0, matchPos, cs);
+            return new String(baos.toByteArray(), 0, totalSeen - delim.length, cs);
         }
+    }
+
+    private static int[] buildKmpPrefix(byte[] pattern) {
+        int[] lps = new int[pattern.length];
+        int len = 0;
+        for (int i = 1; i < pattern.length; ) {
+            if (pattern[i] == pattern[len]) {
+                lps[i++] = ++len;
+            } else if (len > 0) {
+                len = lps[len - 1];
+            } else {
+                lps[i++] = 0;
+            }
+        }
+        return lps;
     }
 
     /**
@@ -1454,65 +1487,67 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
     }
 
     private void closeSelf() {
-        owner_ = false;
+        synchronized (lifecycleLock_) {
+            owner_ = false;
 
-        synchronized (readLock_) {
-            BlockingQueue<Integer> data = data_;
-            data_ = null;
-            if (data != null) {
-                data.clear();
-            }
-        }
-
-        SerialPort port = port_;
-        port_ = null;
-        try {
-            if (port != null) {
-                port.setRTS(false);
-                port.setDTR(false);
-
-                port.notifyOnDataAvailable(false);
-                port.notifyOnOutputEmpty(false);
-                port.notifyOnBreakInterrupt(false);
-                port.notifyOnCarrierDetect(false);
-                port.notifyOnCTS(false);
-                port.notifyOnDSR(false);
-                port.notifyOnFramingError(false);
-                port.notifyOnOverrunError(false);
-                port.notifyOnParityError(false);
-                port.notifyOnRingIndicator(false);
-                port.removeEventListener();
-            }
-
-            OutputStream writer;
-            synchronized (writeLock_) {
-                writer = outputStream_;
-                outputStream_ = null;
-            }
-            if (writer != null) {
-                try {
-                    writer.close();
-                } catch (IOException ex) {
-                    logException(ex);
+            synchronized (readLock_) {
+                BlockingQueue<Integer> data = data_;
+                data_ = null;
+                if (data != null) {
+                    data.clear();
                 }
             }
 
-            InputStream reader = inputStream_;
-            inputStream_ = null;
-            if (reader != null) {
-                try {
-                    reader.close();
-                } catch (IOException ex) {
-                    logException(ex);
-                }
-            }
+            SerialPort port = port_;
+            port_ = null;
+            try {
+                if (port != null) {
+                    port.setRTS(false);
+                    port.setDTR(false);
 
-            for (ScriptNotifier notifier : notifiers_) {
-                notifier.clear();
-            }
-        } finally {
-            if (port != null) {
-                port.close();
+                    port.notifyOnDataAvailable(false);
+                    port.notifyOnOutputEmpty(false);
+                    port.notifyOnBreakInterrupt(false);
+                    port.notifyOnCarrierDetect(false);
+                    port.notifyOnCTS(false);
+                    port.notifyOnDSR(false);
+                    port.notifyOnFramingError(false);
+                    port.notifyOnOverrunError(false);
+                    port.notifyOnParityError(false);
+                    port.notifyOnRingIndicator(false);
+                    port.removeEventListener();
+                }
+
+                OutputStream writer;
+                synchronized (writeLock_) {
+                    writer = outputStream_;
+                    outputStream_ = null;
+                }
+                if (writer != null) {
+                    try {
+                        writer.close();
+                    } catch (IOException ex) {
+                        logException(ex);
+                    }
+                }
+
+                InputStream reader = inputStream_;
+                inputStream_ = null;
+                if (reader != null) {
+                    try {
+                        reader.close();
+                    } catch (IOException ex) {
+                        logException(ex);
+                    }
+                }
+
+                for (ScriptNotifier notifier : notifiers_) {
+                    notifier.clear();
+                }
+            } finally {
+                if (port != null) {
+                    port.close();
+                }
             }
         }
     }

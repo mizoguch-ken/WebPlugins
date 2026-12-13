@@ -105,7 +105,11 @@ public final class InstanceRegistry<T extends WebViewerPlugin> {
     /**
      * Creates and registers a new child instance with an automatically generated unique ID.
      *
-     * @return created child instance, or {@code null} when the instance limit is exceeded
+     * <p>If the factory or child lifecycle propagation ({@code initialize} / {@code state}) throws,
+     * any partially initialized child is closed, nothing is registered, and the exception
+     * propagates to the caller.
+     *
+     * @return created child instance, or {@code null} when the instance limit is exceeded or factory returns {@code null}
      */
     public T create() {
         T created = null;
@@ -132,8 +136,12 @@ public final class InstanceRegistry<T extends WebViewerPlugin> {
     /**
      * Returns an existing child instance for {@code id}, or creates and registers a new one.
      *
+     * <p>If the factory or child lifecycle propagation ({@code initialize} / {@code state}) throws,
+     * any partially initialized child is closed, nothing is registered, and the exception
+     * propagates to the caller.
+     *
      * @param id instance identifier
-     * @return existing or newly created child instance, or {@code null} on invalid ID or limit overflow
+     * @return existing or newly created child instance, or {@code null} on invalid ID, limit overflow, or {@code null} factory result
      */
     public T create(String id) {
         String key = normalizeId(id);
@@ -166,11 +174,16 @@ public final class InstanceRegistry<T extends WebViewerPlugin> {
         if (child == null) {
             return null;
         }
-        if (host_ != null) {
-            child.initialize(host_);
-        }
-        if (state_ != null) {
-            child.state(state_);
+        try {
+            if (host_ != null) {
+                child.initialize(host_);
+            }
+            if (state_ != null) {
+                child.state(state_);
+            }
+        } catch (RuntimeException | Error ex) {
+            safeClose(child);
+            throw ex;
         }
         instances_.put(key, child);
         return child;

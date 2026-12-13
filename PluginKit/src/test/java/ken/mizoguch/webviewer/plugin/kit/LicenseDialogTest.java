@@ -193,7 +193,7 @@ public class LicenseDialogTest {
         assertNotEquals(k1, k2, "Popup host dialog key must not collide with parent host dialog key");
 
         HostRef ref = new HostRef();
-        assertTrue(ref.isLocalOrigin(), "Detached HostRef defaults to local origin");
+        assertFalse(ref.isLocalOrigin(), "Detached HostRef must fail closed");
         ref.setWebViewer(secondHost);
         assertTrue(ref.isLocalOrigin());
 

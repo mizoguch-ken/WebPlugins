@@ -21,6 +21,7 @@ import java.net.URISyntaxException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.CodeSource;
 import java.util.ArrayList;
@@ -37,10 +38,12 @@ import javax.print.PrintService;
 import javax.print.PrintServiceLookup;
 import javax.print.attribute.HashPrintServiceAttributeSet;
 import javax.print.attribute.standard.PrinterName;
+import javax.xml.XMLConstants;
 import javax.xml.stream.XMLInputFactory;
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
+import com.fasterxml.jackson.dataformat.xml.XmlMapper;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import ken.mizoguch.webviewer.plugin.kit.PluginSupport;
@@ -69,6 +72,7 @@ import net.sf.jasperreports.export.SimpleOutputStreamExporterOutput;
 import net.sf.jasperreports.export.SimplePrintServiceExporterConfiguration;
 import net.sf.jasperreports.export.SimpleTextReportConfiguration;
 import net.sf.jasperreports.export.SimpleWriterExporterOutput;
+import net.sf.jasperreports.jackson.util.JacksonUtil;
 import net.sf.jasperreports.json.data.JsonDataSource;
 
 /**
@@ -281,8 +285,9 @@ public class Jasper extends PluginSupport {
             return;
         }
         report_ = withPluginClassLoader(() -> {
-            JasperDesign design = loadSafeJrxml(file);
-            return JasperCompileManager.getInstance(buildCompilerContext()).compile(design);
+            SimpleJasperReportsContext ctx = buildCompilerContext();
+            JasperDesign design = loadSafeJrxml(file, ctx);
+            return JasperCompileManager.getInstance(ctx).compile(design);
         });
     }
 
@@ -312,8 +317,9 @@ public class Jasper extends PluginSupport {
             return false;
         }
         withPluginClassLoader(() -> {
-            JasperDesign design = loadSafeJrxml(src);
-            JasperCompileManager.getInstance(buildCompilerContext())
+            SimpleJasperReportsContext ctx = buildCompilerContext();
+            JasperDesign design = loadSafeJrxml(src, ctx);
+            JasperCompileManager.getInstance(ctx)
                     .compileToFile(design, dst.toString());
             return null;
         });
@@ -345,7 +351,7 @@ public class Jasper extends PluginSupport {
         }
     }
 
-    private JasperDesign loadSafeJrxml(Path file) throws JRException {
+    private JasperDesign loadSafeJrxml(Path file, SimpleJasperReportsContext ctx) throws JRException {
         if (!Files.isRegularFile(file)) {
             String msg = I18N.get(this, "jasper.path.incorrect", file.getFileName());
             logError(msg);
@@ -369,14 +375,15 @@ public class Jasper extends PluginSupport {
             throw new JRException(msg);
         }
         validateJrxmlXml(xmlBytes);
-        return JRXmlLoader.load(new ByteArrayInputStream(xmlBytes));
+        XmlMapper xmlMapper = JacksonUtil.getInstance(ctx).getXmlMapper();
+        XMLInputFactory xmlInputFactory = xmlMapper.getFactory().getXMLInputFactory();
+        configureSafeXmlInputFactory(xmlInputFactory, true);
+        return JRXmlLoader.load(ctx, new ByteArrayInputStream(xmlBytes));
     }
 
     private void validateJrxmlXml(byte[] xmlBytes) throws JRException {
         XMLInputFactory factory = XMLInputFactory.newFactory();
-        factory.setProperty(XMLInputFactory.SUPPORT_DTD, Boolean.FALSE);
-        factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, Boolean.FALSE);
-        factory.setProperty(XMLInputFactory.IS_REPLACING_ENTITY_REFERENCES, Boolean.FALSE);
+        configureSafeXmlInputFactory(factory, true);
         XMLStreamReader reader = null;
         try {
             reader = factory.createXMLStreamReader(new ByteArrayInputStream(xmlBytes));
@@ -403,6 +410,20 @@ public class Jasper extends PluginSupport {
                 } catch (XMLStreamException ignored) {
                 }
             }
+        }
+    }
+
+    private static void configureSafeXmlInputFactory(XMLInputFactory factory, boolean disableEntityReplacement) {
+        factory.setProperty(XMLInputFactory.SUPPORT_DTD, Boolean.FALSE);
+        factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, Boolean.FALSE);
+        if (disableEntityReplacement) {
+            factory.setProperty(XMLInputFactory.IS_REPLACING_ENTITY_REFERENCES, Boolean.FALSE);
+        }
+        if (factory.isPropertySupported(XMLConstants.ACCESS_EXTERNAL_DTD)) {
+            factory.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        }
+        if (factory.isPropertySupported(XMLConstants.ACCESS_EXTERNAL_SCHEMA)) {
+            factory.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
         }
     }
 
@@ -523,16 +544,55 @@ public class Jasper extends PluginSupport {
             logError(I18N.get(this, "jasper.path.incorrect", path));
             return null;
         }
-        if (root != null) {
-            Path normalizedRoot = root.toAbsolutePath().normalize();
-            Path pluginsDir = normalizedRoot.resolve("plugins").normalize();
-            Path normalizedFile = file.toAbsolutePath().normalize();
-            if (normalizedFile.equals(pluginsDir) || normalizedFile.startsWith(pluginsDir)) {
-                logError(I18N.get(this, "jasper.path.incorrect", path));
-                return null;
-            }
+        if (isProtectedPluginsPath(root, file)) {
+            logError(I18N.get(this, "jasper.path.incorrect", path));
+            return null;
         }
         return file;
+    }
+
+    private static boolean isProtectedPluginsPath(Path root, Path file) {
+        if (root == null) {
+            return false;
+        }
+        Path normalizedRoot = root.toAbsolutePath().normalize();
+        Path pluginsDir = normalizedRoot.resolve("plugins").normalize();
+        Path normalizedFile = file.toAbsolutePath().normalize();
+        if (normalizedFile.equals(pluginsDir) || normalizedFile.startsWith(pluginsDir)) {
+            return true;
+        }
+        if (Files.exists(pluginsDir, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                Path realPlugins = pluginsDir.toRealPath();
+                Path realTarget = resolveRealAgainstExistingAncestor(normalizedFile);
+                if ((realTarget == null) || realTarget.equals(realPlugins) || realTarget.startsWith(realPlugins)) {
+                    return true;
+                }
+            } catch (IOException ex) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Path resolveRealAgainstExistingAncestor(Path target) throws IOException {
+        Path current = target;
+        List<Path> tail = new ArrayList<>();
+        while ((current != null) && !Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
+            Path fileName = current.getFileName();
+            if (fileName != null) {
+                tail.add(fileName);
+            }
+            current = current.getParent();
+        }
+        if (current == null) {
+            return null;
+        }
+        Path resolved = current.toRealPath();
+        for (int i = tail.size() - 1; i >= 0; i--) {
+            resolved = resolved.resolve(tail.get(i));
+        }
+        return resolved.normalize();
     }
 
     /**

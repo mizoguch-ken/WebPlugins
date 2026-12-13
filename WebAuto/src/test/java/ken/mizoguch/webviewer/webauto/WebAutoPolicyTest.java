@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import org.junit.jupiter.api.Test;
 
 class WebAutoPolicyTest {
@@ -104,5 +106,41 @@ class WebAutoPolicyTest {
         assertThrows(WebAutoException.class,
                 () -> policy.validateNavigationUrl("file://fileserver/share/x.html"));
         assertNotNull(policy.toJson());
+    }
+
+    @Test
+    void loopbackSubdomainsAndAbnormalHostFormsFailClosed() {
+        WebAutoPolicy policy = new WebAutoPolicy();
+
+        assertFalse(WebAutoPolicy.isLoopbackHost("sub.localhost", host -> {
+            throw new UnknownHostException(host);
+        }));
+        assertFalse(WebAutoPolicy.isLoopbackHost("sub.localhost", host -> new InetAddress[0]));
+        assertTrue(WebAutoPolicy.isLoopbackHost("sub.localhost",
+                host -> new InetAddress[] { InetAddress.getByAddress(new byte[] { 127, 0, 0, 1 }) }));
+        assertTrue(WebAutoPolicy.isLoopbackHost("sub.localhost",
+                host -> new InetAddress[] {
+                    InetAddress.getByAddress(new byte[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 })
+                }));
+        assertFalse(WebAutoPolicy.isLoopbackHost("sub.localhost",
+                host -> new InetAddress[] {
+                    InetAddress.getByAddress(new byte[] { 127, 0, 0, 1 }),
+                    InetAddress.getByAddress(new byte[] { (byte) 192, (byte) 168, 1, 10 })
+                }));
+        assertFalse(WebAutoPolicy.isLoopbackHost("sub.localhost",
+                host -> new InetAddress[] { InetAddress.getByAddress(new byte[] { 10, 0, 0, 1 }) }));
+
+        assertFalse(WebAutoPolicy.isLoopbackHost("*.localhost"));
+        assertFalse(WebAutoPolicy.isLoopbackHost("*.example.com"));
+        assertThrows(WebAutoException.class, () -> policy.validateCdpUrl("ws://*.localhost:9222/"));
+        assertThrows(WebAutoException.class, () -> policy.validateCdpUrl("ws://2130706433:9222/"));
+        assertThrows(WebAutoException.class, () -> policy.validateCdpUrl("ws://127.1:9222/"));
+        assertThrows(WebAutoException.class, () -> policy.validateCdpUrl("ws://0177.0.0.1:9222/"));
+        assertThrows(WebAutoException.class, () -> policy.validateCdpUrl("ws://0x7f000001:9222/"));
+        assertThrows(WebAutoException.class, () -> policy.validateCdpUrl("ws://999.0.0.1:9222/"));
+        assertThrows(WebAutoException.class, () -> policy.validateNavigationUrl("http://2130706433/"));
+        assertThrows(WebAutoException.class, () -> policy.validateNavigationUrl("http://127.1/"));
+        assertThrows(WebAutoException.class, () -> policy.validateNavigationUrl("http://999.0.0.1/"));
+        assertThrows(WebAutoException.class, () -> policy.validateNavigationUrl("https://*.example.com/"));
     }
 }

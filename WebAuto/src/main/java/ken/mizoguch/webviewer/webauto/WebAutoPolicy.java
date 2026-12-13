@@ -384,7 +384,16 @@ final class WebAutoPolicy {
         return host.equals(pattern);
     }
 
+    @FunctionalInterface
+    interface HostResolver {
+        InetAddress[] resolve(String host) throws UnknownHostException;
+    }
+
     static boolean isLoopbackHost(String rawHost) {
+        return isLoopbackHost(rawHost, InetAddress::getAllByName);
+    }
+
+    static boolean isLoopbackHost(String rawHost, HostResolver resolver) {
         String normalizedHost = normalizeHost(rawHost);
         if ((normalizedHost == null) || normalizedHost.isEmpty()) {
             return false;
@@ -401,11 +410,22 @@ final class WebAutoPolicy {
             }
         }
         if (normalizedHost.endsWith(".localhost")) {
+            if (resolver == null) {
+                return false;
+            }
             try {
-                InetAddress addr = InetAddress.getByName(normalizedHost);
-                return addr.isLoopbackAddress();
-            } catch (UnknownHostException ex) {
+                InetAddress[] addrs = resolver.resolve(normalizedHost);
+                if ((addrs == null) || (addrs.length == 0)) {
+                    return false;
+                }
+                for (InetAddress addr : addrs) {
+                    if ((addr == null) || !addr.isLoopbackAddress()) {
+                        return false;
+                    }
+                }
                 return true;
+            } catch (UnknownHostException ex) {
+                return false;
             }
         }
         return false;

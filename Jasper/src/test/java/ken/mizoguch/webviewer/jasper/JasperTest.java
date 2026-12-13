@@ -317,15 +317,31 @@ public class JasperTest {
 
         String validJrxml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                 + "<jasperReport name=\"policycheck\" pageWidth=\"300\" pageHeight=\"200\" "
-                + "columnWidth=\"260\" leftMargin=\"20\" rightMargin=\"20\" topMargin=\"20\" bottomMargin=\"20\">\n"
-                + "  <property name=\"com.example.label\" value=\"A &amp; B\"/>\n"
-                + "  <detail><band height=\"20\"><element kind=\"textField\" x=\"0\" y=\"0\" width=\"240\" height=\"20\">"
-                + "<expression><![CDATA[\"OK\"]]></expression></element></band></detail>\n"
+                + "columnWidth=\"260\" leftMargin=\"20\" rightMargin=\"20\" topMargin=\"20\" bottomMargin=\"20\" "
+                + "whenNoDataType=\"AllSectionsNoDetail\">\n"
+                + "  <property name=\"com.example.label\" value=\"A &amp; B &lt; C &gt; D\"/>\n"
+                + "  <title height=\"30\">"
+                + "<element kind=\"staticText\" x=\"0\" y=\"0\" width=\"240\" height=\"20\">"
+                + "<text>A &amp; B &lt; C &gt; D</text></element>"
+                + "</title>\n"
                 + "</jasperReport>\n";
         Files.writeString(tempDir.resolve("valid.jrxml"), validJrxml);
         assertTrue(jasper_.compile("valid.jrxml", "valid.jasper"));
         jasper_.jrxml("valid.jrxml");
         assertTrue(jasper_.hasReport());
+        jasper_.html("entities.html");
+        String entitiesHtml = Files.readString(tempDir.resolve("entities.html"));
+        assertTrue(entitiesHtml.contains("A &amp; B &lt; C &gt; D"), entitiesHtml);
+        jasper_.xml("entities.xml");
+        String entitiesXml = Files.readString(tempDir.resolve("entities.xml"));
+        assertTrue(entitiesXml.contains("A & B < C > D"), entitiesXml);
+
+        // Detached Jasper fails closed for local-origin check
+        Jasper detached = new Jasper();
+        assertFalse(detached.isLocalOrigin());
+        assertThrows(JRException.class, () -> detached.jrxml("valid.jrxml"));
+        assertThrows(JRException.class, () -> detached.jasper("valid.jasper"));
+        assertFalse(detached.compile("valid.jrxml", "detached.jasper"));
 
         // Remote origin is blocked by default for jasper, jrxml, and compile
         recorder_.localOrigin_ = false;
