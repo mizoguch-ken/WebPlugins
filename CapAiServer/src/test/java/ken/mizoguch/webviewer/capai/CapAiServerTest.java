@@ -177,7 +177,8 @@ public class CapAiServerTest {
                     .map(java.lang.reflect.Method::getName)
                     .collect(java.util.stream.Collectors.toSet());
             assertEquals(
-                    java.util.Set.of("licenses", "lastError", "status",
+                    java.util.Set.of("create", "get", "has", "list", "remove", "closeAll",
+                            "licenses", "lastError", "status",
                             "setNotifyServerStart", "setNotifyServerStop", "setNotifyServerRequest",
                             "setNotifyServerResponse", "setNotifyServerError",
                             "isLinkBoxServerRunning", "getListenPort", "setListenPort",
@@ -188,5 +189,83 @@ public class CapAiServerTest {
             server.close();
         }
         assertNull(server.stage());
+    }
+
+    @Test
+    @DisplayName("multi-instance create/get/has/list/remove/closeAll manages isolated child servers")
+    public void testMultiInstanceServers() {
+        CapAiServer root = new CapAiServer();
+        CapAiServer.JsApi api = (CapAiServer.JsApi) root.jsApi();
+
+        try {
+            CapAiServer.InstanceJsApi s1 = api.create("srv1");
+            CapAiServer.InstanceJsApi s2 = api.create("srv2");
+            CapAiServer.InstanceJsApi auto = api.create();
+            assertNotNull(s1);
+            assertNotNull(s2);
+            assertNotNull(auto);
+            assertEquals("srv1", s1.id());
+            assertEquals("srv2", s2.id());
+            assertEquals("server-1", auto.id());
+            assertSame(s1, api.create("  srv1 "));
+            assertSame(s1, api.get("srv1"));
+            assertTrue(api.has("srv1"));
+            assertNotSame(s1, s2);
+            assertEquals("[\"srv1\",\"srv2\",\"server-1\"]", api.list());
+
+            // Invalid IDs return null and record lastError on root
+            assertNull(api.create(null));
+            assertNotNull(api.lastError());
+            assertNull(api.create(""));
+            assertNull(api.create("bad\nid"));
+
+            // Independent listen port configuration and status JSON per server
+            assertEquals(50021, api.getListenPort());
+            assertTrue(s1.setListenPort(50022));
+            assertTrue(s2.setListenPort(50023));
+            assertEquals(50021, api.getListenPort());
+            assertEquals(50022, s1.getListenPort());
+            assertEquals(50023, s2.getListenPort());
+            assertEquals(50021, auto.getListenPort());
+
+            com.google.gson.JsonObject childStatus = com.google.gson.JsonParser.parseString(s1.status())
+                    .getAsJsonObject();
+            assertEquals("srv1", childStatus.get("id").getAsString());
+            assertEquals(50022, childStatus.get("listenPort").getAsInt());
+            assertFalse(childStatus.has("instances"));
+
+            com.google.gson.JsonObject rootStatus = com.google.gson.JsonParser.parseString(api.status())
+                    .getAsJsonObject();
+            assertFalse(rootStatus.has("id"));
+            assertEquals(3, rootStatus.getAsJsonArray("instances").size());
+
+            // InstanceJsApi exposes 16 methods (id + 15 server APIs) and hides factory/host APIs
+            java.util.Set<String> childExposed = java.util.Arrays.stream(s1.getClass().getMethods())
+                    .filter(m -> m.getDeclaringClass() == s1.getClass())
+                    .map(java.lang.reflect.Method::getName)
+                    .collect(java.util.stream.Collectors.toSet());
+            assertEquals(
+                    java.util.Set.of("id", "licenses", "lastError", "status",
+                            "setNotifyServerStart", "setNotifyServerStop", "setNotifyServerRequest",
+                            "setNotifyServerResponse", "setNotifyServerError",
+                            "isLinkBoxServerRunning", "getListenPort", "setListenPort",
+                            "openLinkBoxServer", "closeLinkBoxServer", "getLocalAddress", "close"),
+                    childExposed);
+
+            // JsApi.close() leaves registered children intact; remove & closeAll clean them up
+            api.close();
+            assertTrue(api.has("srv1"));
+            assertTrue(api.has("srv2"));
+            assertTrue(api.remove("srv1"));
+            assertFalse(api.has("srv1"));
+            assertFalse(api.remove("srv1"));
+
+            api.closeAll();
+            assertFalse(api.has("srv2"));
+            assertFalse(api.has("server-1"));
+            assertEquals("[]", api.list());
+        } finally {
+            root.close();
+        }
     }
 }

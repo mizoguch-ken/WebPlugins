@@ -22,6 +22,8 @@ import ken.mizoguch.webviewer.capai.common.LinkBoxEnums;
  */
 public final class LinkBoxServer extends Service<Void> {
 
+    private static final int WORKER_THREADS = 2;
+
     private final LinkBoxServer self_;
     private final EventListenerList eventListenerList_;
 
@@ -103,7 +105,7 @@ public final class LinkBoxServer extends Service<Void> {
                 try {
                     if (!isCancelled() && (serverPort_ > 50000)) {
                         bossGroup_ = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
-                        workerGroup_ = new MultiThreadIoEventLoopGroup(NioIoHandler.newFactory());
+                        workerGroup_ = new MultiThreadIoEventLoopGroup(WORKER_THREADS, NioIoHandler.newFactory());
                         ServerBootstrap b = new ServerBootstrap();
                         b.group(bossGroup_, workerGroup_)
                                 .channel(NioServerSocketChannel.class)

@@ -32,12 +32,17 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import javafx.concurrent.Worker;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
+import ken.mizoguch.webviewer.plugin.kit.InstanceRegistry;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import ken.mizoguch.webviewer.plugin.kit.PluginSupport;
 import ken.mizoguch.webviewer.plugin.kit.ScriptFunction;
 import ken.mizoguch.webviewer.plugin.kit.ScriptNotifier;
 
 /**
+ * Serial communication plug-in exposed to the page under {@code "serial"}.
+ *
+ * <p>Provides a default serial instance directly on {@code serial} as well as named child serial
+ * instances managed via {@code serial.create(id)} / {@code serial.create()}.
  *
  * @author mizoguch-ken
  */
@@ -59,6 +64,10 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
     private volatile Charset charset_;
     private volatile String newLineCharacter_;
 
+    private final String instanceId_;
+    private final Serial root_;
+    private final InstanceRegistry<Serial> registry_;
+
     private final ScriptNotifier notifyDataAvailable_;
     private final ScriptNotifier notifyOutputEmpty_;
     private final ScriptNotifier notifyBreakInterrupt_;
@@ -73,12 +82,26 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
 
     private final Gson gson_ = new Gson();
     private volatile String lastError_;
-    private final JsApi jsApi_ = new JsApi();
+    private final JsApi jsApi_;
+    private final InstanceJsApi instanceJsApi_;
 
     /**
-     *
+     * Creates the root {@link Serial} plug-in instance.
      */
     public Serial() {
+        this(null, null);
+    }
+
+    @SuppressWarnings("this-escape")
+    private Serial(Serial root, String instanceId) {
+        root_ = root;
+        instanceId_ = instanceId;
+        registry_ = (root == null)
+                ? new InstanceRegistry<>(this, "serial-", id -> new Serial(this, id), this::logError)
+                : null;
+        jsApi_ = (root == null) ? new JsApi() : null;
+        instanceJsApi_ = (root == null) ? null : new InstanceJsApi();
+
         port_ = null;
         owner_ = false;
         data_ = null;
@@ -114,10 +137,93 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
     }
 
     /**
+     * Returns the identifier of a named child serial instance, or {@code null} on the default instance.
      *
+     * @return child instance ID or {@code null}
+     */
+    public String id() {
+        return instanceId_;
+    }
+
+    /**
+     * Opens the bundled third-party license dialog.
      */
     public void licenses() {
+        if (root_ != null) {
+            root_.licenses();
+            return;
+        }
         new Licenses().show(this);
+    }
+
+    /**
+     * Creates and registers a new named serial port instance with an auto-generated ID.
+     *
+     * @return JS API handle for the new serial instance, or {@code null} when the limit is reached
+     */
+    public InstanceJsApi create() {
+        if (registry_ == null) {
+            return null;
+        }
+        Serial serial = registry_.create();
+        return (serial != null) ? serial.instanceJsApi_ : null;
+    }
+
+    /**
+     * Returns an existing serial port instance for {@code id}, or creates and registers a new one.
+     *
+     * @param id instance identifier (1..128 characters, trimmed, no control characters)
+     * @return JS API handle for the serial instance, or {@code null} on invalid ID or limit overflow
+     */
+    public InstanceJsApi create(String id) {
+        if (registry_ == null) {
+            return null;
+        }
+        Serial serial = registry_.create(id);
+        return (serial != null) ? serial.instanceJsApi_ : null;
+    }
+
+    /**
+     * Looks up a registered serial port instance by ID.
+     *
+     * @param id instance identifier
+     * @return JS API handle, or {@code null} if not registered or invalid ID
+     */
+    public InstanceJsApi get(String id) {
+        if (registry_ == null) {
+            return null;
+        }
+        Serial serial = registry_.get(id);
+        return (serial != null) ? serial.instanceJsApi_ : null;
+    }
+
+    /**
+     * Checks whether a named serial port instance with {@code id} exists.
+     *
+     * @param id instance identifier
+     * @return {@code true} if registered
+     */
+    public Boolean has(String id) {
+        return (registry_ != null) && registry_.has(id);
+    }
+
+    /**
+     * Returns registered serial port instance IDs as a JSON string array.
+     *
+     * @return JSON array of instance IDs
+     */
+    public String list() {
+        return gson_.toJson((registry_ != null) ? registry_.listIds() : List.of());
+    }
+
+    /**
+     * Closes and removes the named serial port instance identified by {@code id}.
+     *
+     * @param id instance identifier
+     * @return {@code true} if the instance existed and was closed
+     */
+    public Boolean remove(String id) {
+        return (registry_ != null) && registry_.remove(id);
     }
 
     /**
@@ -136,6 +242,9 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
      */
     public String status() {
         JsonObject status = new JsonObject();
+        if (instanceId_ != null) {
+            status.addProperty("id", instanceId_);
+        }
         status.addProperty("opened", isOpen());
         status.addProperty("portName", getName());
         status.addProperty("baudRate", getBaudRate());
@@ -143,6 +252,13 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
         status.addProperty("newLine", getNewLineCharacter());
         status.addProperty("available", available());
         status.addProperty("lastError", lastError_);
+        if (registry_ != null) {
+            JsonArray instances = new JsonArray();
+            for (String id : registry_.listIds()) {
+                instances.add(id);
+            }
+            status.add("instances", instances);
+        }
         return gson_.toJson(status);
     }
 
@@ -180,7 +296,7 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
             try {
                 writer.close();
             } catch (IOException ex) {
-                writeStackTrace(FUNCTION_NAME, ex);
+                writeStackTrace(functionName(), ex);
             }
         }
 
@@ -190,7 +306,7 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
             try {
                 reader.close();
             } catch (IOException ex) {
-                writeStackTrace(FUNCTION_NAME, ex);
+                writeStackTrace(functionName(), ex);
             }
         }
 
@@ -700,7 +816,7 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
         }
 
         CommPortIdentifier id = CommPortIdentifier.getPortIdentifier(name.trim());
-        CommPort com = id.open("WebSerial", -1);
+        CommPort com = id.open(portOwnerName(), -1);
         if (!(com instanceof SerialPort)) {
             if (com != null) {
                 com.close();
@@ -745,9 +861,13 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
             return true;
         } finally {
             if (!configured) {
-                close();
+                closeSelf();
             }
         }
+    }
+
+    private String portOwnerName() {
+        return (instanceId_ == null) ? "WebSerial" : ("WebSerial:" + instanceId_);
     }
 
     /**
@@ -1172,7 +1292,7 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
                     }
                 }
             } catch (IOException ex) {
-                writeStackTrace(FUNCTION_NAME, ex);
+                writeStackTrace(functionName(), ex);
             }
         }
         if (received) {
@@ -1283,23 +1403,26 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
         for (ScriptNotifier notifier : notifiers_) {
             notifier.setEngine(webEngine());
         }
+        if (registry_ != null) {
+            registry_.initialize(webViewer);
+        }
     }
 
     private void logError(String message) {
         lastError_ = message;
-        write(FUNCTION_NAME, message, true);
+        write(functionName(), message, true);
     }
 
     private void logException(Throwable ex) {
         lastError_ = ((ex.getMessage() != null) && !ex.getMessage().isEmpty())
                 ? ex.getMessage()
                 : ex.getClass().getSimpleName();
-        writeStackTrace(FUNCTION_NAME, ex);
+        writeStackTrace(functionName(), ex);
     }
 
     @Override
     public Object jsApi() {
-        return jsApi_;
+        return (jsApi_ != null) ? jsApi_ : instanceJsApi_;
     }
 
     @Override
@@ -1313,7 +1436,7 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
      */
     @Override
     public String functionName() {
-        return FUNCTION_NAME;
+        return (instanceId_ == null) ? FUNCTION_NAME : (FUNCTION_NAME + "[" + instanceId_ + "]");
     }
 
     /**
@@ -1325,13 +1448,12 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
         for (ScriptNotifier notifier : notifiers_) {
             notifier.setState(state);
         }
+        if (registry_ != null) {
+            registry_.state(state);
+        }
     }
 
-    /**
-     *
-     */
-    @Override
-    public void close() {
+    private void closeSelf() {
         owner_ = false;
 
         synchronized (readLock_) {
@@ -1389,13 +1511,31 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
                 notifier.clear();
             }
         } finally {
-            try {
-                if (port != null) {
-                    port.close();
-                }
-            } finally {
-                super.close();
+            if (port != null) {
+                port.close();
             }
+        }
+    }
+
+    /**
+     * Closes all named child serial instances as well as the default serial instance.
+     */
+    public void closeAll() {
+        if (registry_ != null) {
+            registry_.closeAll();
+        }
+        closeSelf();
+    }
+
+    /**
+     *
+     */
+    @Override
+    public void close() {
+        try {
+            closeAll();
+        } finally {
+            super.close();
         }
     }
 
@@ -1403,6 +1543,254 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
      * Minimal JavaScript-facing facade hiding {@code SerialPortEventListener} and plug-in lifecycle internals.
      */
     public final class JsApi {
+
+        public void licenses() {
+            Serial.this.licenses();
+        }
+
+        public InstanceJsApi create() {
+            return Serial.this.create();
+        }
+
+        public InstanceJsApi create(String id) {
+            return Serial.this.create(id);
+        }
+
+        public InstanceJsApi get(String id) {
+            return Serial.this.get(id);
+        }
+
+        public Boolean has(String id) {
+            return Serial.this.has(id);
+        }
+
+        public String list() {
+            return Serial.this.list();
+        }
+
+        public Boolean remove(String id) {
+            return Serial.this.remove(id);
+        }
+
+        public void closeAll() {
+            Serial.this.closeAll();
+        }
+
+        public String lastError() {
+            return Serial.this.lastError();
+        }
+
+        public String status() {
+            return Serial.this.status();
+        }
+
+        public SerialPort getSerialPort() {
+            return Serial.this.getSerialPort();
+        }
+
+        public String getPortNames() {
+            return Serial.this.getPortNames();
+        }
+
+        public String getPortDetails() {
+            return Serial.this.getPortDetails();
+        }
+
+        public String getName() {
+            return Serial.this.getName();
+        }
+
+        public Integer getBaudRate() {
+            return Serial.this.getBaudRate();
+        }
+
+        public Integer getDataBits() {
+            return Serial.this.getDataBits();
+        }
+
+        public Double getStopBits() {
+            return Serial.this.getStopBits();
+        }
+
+        public String getParity() {
+            return Serial.this.getParity();
+        }
+
+        public void setFlowControlMode(boolean rtsctsIn, boolean rtsctsOut, boolean xonxoffIn,
+                boolean xonxoffOut) throws UnsupportedCommOperationException {
+            Serial.this.setFlowControlMode(rtsctsIn, rtsctsOut, xonxoffIn, xonxoffOut);
+        }
+
+        public String getFlowControlMode() {
+            return Serial.this.getFlowControlMode();
+        }
+
+        public Boolean isDTR() {
+            return Serial.this.isDTR();
+        }
+
+        public void setDTR(boolean state) {
+            Serial.this.setDTR(state);
+        }
+
+        public Boolean isRTS() {
+            return Serial.this.isRTS();
+        }
+
+        public void setRTS(boolean state) {
+            Serial.this.setRTS(state);
+        }
+
+        public Boolean isCTS() {
+            return Serial.this.isCTS();
+        }
+
+        public Boolean isDSR() {
+            return Serial.this.isDSR();
+        }
+
+        public Boolean isCD() {
+            return Serial.this.isCD();
+        }
+
+        public Boolean isRI() {
+            return Serial.this.isRI();
+        }
+
+        public void sendBreak(int duration) {
+            Serial.this.sendBreak(duration);
+        }
+
+        public void setNotifyDataAvailable(String func) {
+            Serial.this.setNotifyDataAvailable(func);
+        }
+
+        public void setNotifyOutputEmpty(String func) {
+            Serial.this.setNotifyOutputEmpty(func);
+        }
+
+        public void setNotifyBreakInterrupt(String func) {
+            Serial.this.setNotifyBreakInterrupt(func);
+        }
+
+        public void setNotifyCarrierDetect(String func) {
+            Serial.this.setNotifyCarrierDetect(func);
+        }
+
+        public void setNotifyCTS(String func) {
+            Serial.this.setNotifyCTS(func);
+        }
+
+        public void setNotifyDSR(String func) {
+            Serial.this.setNotifyDSR(func);
+        }
+
+        public void setNotifyFramingError(String func) {
+            Serial.this.setNotifyFramingError(func);
+        }
+
+        public void setNotifyOverrunError(String func) {
+            Serial.this.setNotifyOverrunError(func);
+        }
+
+        public void setNotifyParityError(String func) {
+            Serial.this.setNotifyParityError(func);
+        }
+
+        public void setNotifyRingIndicator(String func) {
+            Serial.this.setNotifyRingIndicator(func);
+        }
+
+        public Boolean open(String name, int baud, int databits, double stopbits, String parity)
+                throws TooManyListenersException, IOException, NoSuchPortException, PortInUseException,
+                UnsupportedCommOperationException {
+            return Serial.this.open(name, baud, databits, stopbits, parity);
+        }
+
+        public Boolean isOpen() {
+            return Serial.this.isOpen();
+        }
+
+        public Boolean setCharset(String charsetName) {
+            return Serial.this.setCharset(charsetName);
+        }
+
+        public String getCharset() {
+            return Serial.this.getCharset();
+        }
+
+        public Boolean setNewLineCharacter(String nl) {
+            return Serial.this.setNewLineCharacter(nl);
+        }
+
+        public String getNewLineCharacter() {
+            return Serial.this.getNewLineCharacter();
+        }
+
+        public void clear() {
+            Serial.this.clear();
+        }
+
+        public Integer available() {
+            return Serial.this.available();
+        }
+
+        public Integer read() {
+            return Serial.this.read();
+        }
+
+        public String readBytes(Integer maxBytes) {
+            return Serial.this.readBytes(maxBytes);
+        }
+
+        public Boolean writeBytes(String jsonArray) throws IOException {
+            return Serial.this.writeBytes(jsonArray);
+        }
+
+        public String readHex(Integer maxBytes) {
+            return Serial.this.readHex(maxBytes);
+        }
+
+        public Boolean writeHex(String hex) throws IOException {
+            return Serial.this.writeHex(hex);
+        }
+
+        public String readString(Integer maxBytes) {
+            return Serial.this.readString(maxBytes);
+        }
+
+        public String readLine() {
+            return Serial.this.readLine();
+        }
+
+        public Boolean write(String text) throws IOException {
+            return Serial.this.write(text);
+        }
+
+        public Boolean writeLine(String text) throws IOException {
+            return Serial.this.writeLine(text);
+        }
+
+        public Boolean isOwned() {
+            return Serial.this.isOwned();
+        }
+
+        public void close() {
+            Serial.this.closeSelf();
+        }
+    }
+
+    /**
+     * Minimal JavaScript-facing facade for a named child serial port instance.
+     */
+    public final class InstanceJsApi {
+
+        private InstanceJsApi() {
+        }
+
+        public String id() {
+            return Serial.this.id();
+        }
 
         public void licenses() {
             Serial.this.licenses();
@@ -1608,7 +1996,7 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
         }
 
         public void close() {
-            Serial.this.close();
+            Serial.this.closeSelf();
         }
     }
 

@@ -19,25 +19,23 @@ Modular plug-ins and shared libraries for the `WebViewer` in [DecoTofu](https://
 
 ## Overview / 概要
 
-* **WebPlugins** comprises **15 shaded plug-in modules** and **4 unshaded support libraries** built cleanly as Maven submodules ([pom.xml](pom.xml)).
-* **WebPlugins** は **15 個の shaded プラグインモジュール** と **4 個の共通サポートライブラリ** で構成されています（[pom.xml](pom.xml)）。
-* Every plug-in exposes a dedicated **`JsApi` facade** to trusted page JavaScript under `window.<objectName>`, keeping host lifecycle callbacks (`initialize`, `state`, `close`, `stage`, etc.) isolated from scripts, participating explicitly in popup windows via **`WebViewerPlugin.PopupPolicy`**, and providing **`<plugin>.licenses()`** (plus **`lastError()`** / **`status()`** diagnostics across the plug-in suite).
-* 各プラグインは専用の **`JsApi` ファサード** を通じて信頼済みページの `window.<オブジェクト名>` へ安全に API を公開し、ホスト用メソッドをスクリプトから隔離します。また **`PopupPolicy`** によるポップアップ分離・共有制御および **`licenses()`**（さらに **`lastError()`** / **`status()`** 診断）を備えています。
+* **WebPlugins** comprises **13 shaded plug-in modules** and **4 unshaded support libraries** built cleanly as Maven submodules ([pom.xml](pom.xml)).
+* **WebPlugins** は **13 個の shaded プラグインモジュール** と **4 個の共通サポートライブラリ** で構成されています（[pom.xml](pom.xml)）。
+* Every plug-in exposes a dedicated **`JsApi` facade** to trusted page JavaScript under `window.<objectName>`, keeping host lifecycle callbacks (`initialize`, `state`, `close`, `stage`, etc.) isolated from scripts, participating explicitly in popup windows via **`WebViewerPlugin.PopupPolicy`**, and providing **`<plugin>.licenses()`** (plus **`lastError()`** / **`status()`** diagnostics across the plug-in suite; `CapAiClient`, `CapAiServer`, and `Serial` additionally support arbitrary named instances via **`create(id)` / `create()` / `get(id)` / `has(id)` / `list()` / `remove(id)` / `closeAll()`**).
+* 各プラグインは専用の **`JsApi` ファサード** を通じて信頼済みページの `window.<オブジェクト名>` へ安全に API を公開し、ホスト用メソッドをスクリプトから隔離します。また **`PopupPolicy`** によるポップアップ分離・共有制御および **`licenses()`**（さらに **`lastError()`** / **`status()`** 診断）を備えています（`CapAiClient`・`CapAiServer`・`Serial` は **`create(id)` / `create()` / `get(id)` / `has(id)` / `list()` / `remove(id)` / `closeAll()`** による複数インスタンス生成にも対応しています）。
 
 ---
 
 ## Modules / モジュール一覧
 
-### Plug-ins / プラグイン (15 Shaded Modules)
+### Plug-ins / プラグイン (13 Shaded Modules)
 
 Built as self-contained shaded JARs (`<Module>/target/<Module>.jar`, no version suffix in filename) and deployed into `DecoTofu`'s `web/plugins/` folder.
 
 | Module / モジュール | Deliverable JAR / 成果物 JAR | JS Object / JS オブジェクト | `PopupPolicy` | Capabilities / 概要 | README |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **CapAiClient** | `CapAiClient.jar` | `capaiclient` | `SHARED` | CAP-AI Link Box III TCP client #1 / 1 台目の Link Box クライアント | [CapAiClient](CapAiClient/README.md) |
-| **CapAiClient2** | `CapAiClient2.jar` | `capaiclient2` | `SHARED` | CAP-AI Link Box III TCP client #2 / 2 台目の Link Box クライアント | [CapAiClient2](CapAiClient2/README.md) |
-| **CapAiClient3** | `CapAiClient3.jar` | `capaiclient3` | `SHARED` | CAP-AI Link Box III TCP client #3 / 3 台目の Link Box クライアント | [CapAiClient3](CapAiClient3/README.md) |
-| **CapAiServer** | `CapAiServer.jar` | `capaiserver` | `SHARED` | CAP-AI Link Box TCP server (Netty `4.2.18.Final`) / Link Box サーバー | [CapAiServer](CapAiServer/README.md) |
+| **CapAiClient** | `CapAiClient.jar` | `capaiclient` | `SHARED` | CAP-AI Link Box III TCP client (multi-instance via `create(id)`) / Link Box クライアント（複数台接続対応） | [CapAiClient](CapAiClient/README.md) |
+| **CapAiServer** | `CapAiServer.jar` | `capaiserver` | `SHARED` | CAP-AI Link Box TCP server (Netty `4.2.18.Final`, multi-instance via `create(id)`) / Link Box サーバー（複数待受対応） | [CapAiServer](CapAiServer/README.md) |
 | **Db** | `Db.jar` | `db` | `ISOLATED` | Local-origin-gated JDBC database client & parameterized queries / JDBC 接続・SQL 実行 | [Db](Db/README.md) |
 | **Dbg** | `Dbg.jar` | `dbg` | `ISOLATED` | Light/Dark DevTools debugger window, Console/Network journal & legacy Firebug Lite / 開発者ツールパネル・デバッガー | [Dbg](Dbg/README.md) |
 | **File** | `File.jar` | `file` | `ISOLATED` | Sandboxed local file, directory, Base64, streaming reader/writer & file dialogs / Web 配下ファイル操作 | [File](File/README.md) |
@@ -46,7 +44,7 @@ Built as self-contained shaded JARs (`<Module>/target/<Module>.jar`, no version 
 | **Llm** | `Llm.jar` | `llm` | `ISOLATED` | Local `LlmCore` Transformer, 3-tier CLS continual learning & memory, multi-provider SSE remote APIs, sessions, RAG & tasks / ローカル LLM・継続学習・RAG・外部 API | [Llm](Llm/README.md) |
 | **OnlineArt** | `OnlineArt.jar` | `onlineArt` | `SHARED` | Online Art RS-232/485 relay & register serial link (`nrjavaserial`) / オンラインアート通信リンク | [OnlineArt](OnlineArt/README.md) |
 | **Printer** | `Printer.jar` | `printer` | `ISOLATED` | Multi-page JavaFX Print API controller for text, files, images & WebView pages / テキスト・画像・Web 印刷 | [Printer](Printer/README.md) |
-| **Serial** | `Serial.jar` | `serial` | `SHARED` | Serial port communication (`nrjavaserial`, shareable with `OnlineArt`) / シリアルポート通信 | [Serial](Serial/README.md) |
+| **Serial** | `Serial.jar` | `serial` | `SHARED` | Serial port communication (`nrjavaserial`, multi-instance via `create(id)`, shareable with `OnlineArt`) / シリアルポート通信（複数ポート対応） | [Serial](Serial/README.md) |
 | **WebAuto** | `WebAuto.jar` | `webauto` | `ISOLATED` | Dual-backend browser automation (`WebView` + Chrome/Edge CDP), workflows & LLM agent / Web 自動操作・定型フロー・自律エージェント | [WebAuto](WebAuto/README.md) |
 | **WebCam** | `WebCam.jar` | `webcam` | `SHARED` | Camera capture, Base64/DataURL/Blob conversion & theme-aware preview window (`JavaCV`) / カメラ撮影・プレビュー | [WebCam](WebCam/README.md) |
 
@@ -57,8 +55,8 @@ Unshaded plain JARs. `PluginApi` is supplied by the host `WebViewer` (`<scope>pr
 | Module / モジュール | Artifact JAR / 成果物 JAR | Used By / 使用先 | Description / 概要 | README |
 | :--- | :--- | :--- | :--- | :--- |
 | **PluginApi** | `webviewer-plugin-api-2026.10.11.jar` | Host `WebViewer` & all plug-ins | `WebViewerPlugin` interface (`jsApi()`, `PopupPolicy`, `isLocalOrigin()`, locale/theme hooks) / ホスト・プラグイン契約 | [PluginApi](PluginApi/README.md) |
-| **PluginKit** | `webviewer-plugin-kit-2026.10.11.jar` | All plug-ins (shaded) | 10 helpers: `PluginSupport`, `ServiceSupport`, `HostRef`, `SandboxPath`, `ScriptFunction`, `ScriptValue`, `ScriptNotifier`, `LicenseDialog`, `PluginI18n`, `PluginTheme` / 共通基底・セキュリティ・UI・通知キット | [PluginKit](PluginKit/README.md) |
-| **CapAiCommon** | `capai-common-2026.10.11.jar` | `CapAiClient*`, `CapAiServer` (shaded) | `LinkBoxClient`, `LinkBoxClientPlugin`, `LinkBoxClientListener`, `LinkBoxEnums`, `CapAiSystemEnums` / CAP-AI 共通クライアント | [CapAiCommon](CapAiCommon/README.md) |
+| **PluginKit** | `webviewer-plugin-kit-2026.10.11.jar` | All plug-ins (shaded) | 11 helpers: `PluginSupport`, `ServiceSupport`, `HostRef`, `InstanceRegistry`, `SandboxPath`, `ScriptFunction`, `ScriptValue`, `ScriptNotifier`, `LicenseDialog`, `PluginI18n`, `PluginTheme` / 共通基底・インスタンス管理・セキュリティ・UI・通知キット | [PluginKit](PluginKit/README.md) |
+| **CapAiCommon** | `capai-common-2026.10.11.jar` | `CapAiClient`, `CapAiServer` (shaded) | `LinkBoxClient`, `LinkBoxClientPlugin`, `LinkBoxClientListener`, `LinkBoxEnums`, `CapAiSystemEnums` / CAP-AI 共通クライアント | [CapAiCommon](CapAiCommon/README.md) |
 | **LlmCore** | `llm-core-2026.10.11.jar` | `Llm` (shaded) | Zero-dependency pure Java 21 Transformer, `MemoryBank`, `ContinualLearner`, `LMC2` weights / 純粋 Java 21 LLM コア | [LlmCore](LlmCore/README.md) |
 
 ---

@@ -1,15 +1,15 @@
 # WebPlugins CapAiClient
 
-CAP-AI Link Box III TCP client plug-in #1 for `WebViewer` (`window.capaiclient`).
-`WebViewer` 向け CAP-AI Link Box III TCP クライアントプラグイン 1 号機（JavaScript グローバル名: `window.capaiclient`）です。
+CAP-AI Link Box III TCP client plug-in for `WebViewer` (`window.capaiclient`), supporting multiple concurrent connections.
+`WebViewer` 向け CAP-AI Link Box III TCP クライアントプラグイン（JavaScript グローバル名: `window.capaiclient`、複数台同時接続対応）です。
 
 ---
 
 ## Overview / 概要
 
-* **CapAiClient** communicates with a Sekisui Jushi CAP-AI Link Box III controller over TCP/IP, exposing **40 methods** on `window.capaiclient` via a dedicated **`JsApi` facade** (`CapAiClient.jar` placed in `web/plugins/`).
-* **CapAiClient** は積水樹脂製 CAP-AI Link Box III と TCP/IP 通信を行うプラグインです。専用の **`JsApi` ファサード** を通じて `window.capaiclient` に **40 メソッド**を公開し、ライフサイクル管理用ホストメソッドはスクリプトから隔離されます。
-* To control up to three Link Box units simultaneously from one page, pair with [CapAiClient2](../CapAiClient2/README.md) (`capaiclient2`) and [CapAiClient3](../CapAiClient3/README.md) (`capaiclient3`). All three share the identical protocol implementation in [`CapAiCommon`](../CapAiCommon/README.md).
+* **CapAiClient** communicates with Sekisui Jushi CAP-AI Link Box III controllers over TCP/IP, exposing **47 methods** on `window.capaiclient` via a dedicated **`JsApi` facade** and **41 methods** on each named instance handle (`InstanceJsApi`) created via `capaiclient.create(id)` / `capaiclient.create()` (`CapAiClient.jar` placed in `web/plugins/`).
+* **CapAiClient** は積水樹脂製 CAP-AI Link Box III と TCP/IP 通信を行うプラグインです。専用の **`JsApi` ファサード** を通じて `window.capaiclient` に **47 メソッド**を公開し、`capaiclient.create(id)` / `capaiclient.create()` で生成した個別クライアントハンドル（`InstanceJsApi`・**41 メソッド**）により任意台数の Link Box を同時に制御できます。
+* **Migration from `CapAiClient2` / `CapAiClient3` / 旧 `CapAiClient2`・`CapAiClient3` からの移行**: Replace `capaiclient2` / `capaiclient3` with `var client2 = capaiclient.create("box2");` and `var client3 = capaiclient.create("box3");` (and remove old `CapAiClient2.jar` / `CapAiClient3.jar` files from `web/plugins/`).
 * *CAP-AI System is a product of Sekisui Jushi CAP-AI System Co., Ltd. / CAP-AI System は積水樹脂キャップアイシステム株式会社の製品です。*
 
 ---
@@ -17,8 +17,8 @@ CAP-AI Link Box III TCP client plug-in #1 for `WebViewer` (`window.capaiclient`)
 ## Installation & Host Lifecycle / 導入とライフサイクル
 
 1. Copy `CapAiClient/target/CapAiClient.jar` into `<appDir>/web/plugins/CapAiClient.jar` (`capai-common` and `webviewer-plugin-kit` are shaded; `Gson` and `PluginApi` are provided by host `WebViewer`).
-2. **`PopupPolicy.SHARED`**: Popup `WebViewer` windows share the parent plug-in instance without transferring close ownership.
-3. On `Worker.State.SUCCEEDED` for a trusted origin, `WebViewer` binds `window.capaiclient` (if undefined) and invokes global `setup()` if defined. On window close, the host calls Java `close()` to terminate active TCP sockets (pages should call `capaiclient.closeLinkBoxClient()` or `capaiclient.close()` when disconnecting explicitly).
+2. **`PopupPolicy.SHARED`**: Popup `WebViewer` windows share the parent plug-in and child instances without transferring close ownership.
+3. On `Worker.State.SUCCEEDED` for a trusted origin, `WebViewer` binds `window.capaiclient` (if undefined) and invokes global `setup()` if defined. On window close, the host calls Java `close()`, closing both the default instance and all named child instances (`closeAll()`).
 
 ---
 
@@ -65,17 +65,62 @@ function disconnectLinkBox() {
 }
 ```
 
+### Multi-Instance Usage / 複数台接続の使用例
+
+```javascript
+window.onBox2Response = function (command, response, jsonStr) {
+    console.log("Box2 response:", command, JSON.parse(jsonStr));
+};
+
+function setupMultipleBoxes() {
+    var box1 = capaiclient.create("box1");
+    var box2 = capaiclient.create("box2");
+
+    box1.setLinkBoxClientConfig("192.168.0.21", 3000);
+    box2.setLinkBoxClientConfig("192.168.0.22", 3000);
+    box2.setNotifyClientResponse("onBox2Response");
+
+    if (box1.openLinkBoxClient()) {
+        box1.initAK();
+    }
+    if (box2.openLinkBoxClient()) {
+        box2.initAK();
+    }
+    console.log("Active clients:", JSON.parse(capaiclient.list())); // ["box1","box2"]
+}
+
+function teardownMultipleBoxes() {
+    capaiclient.remove("box1"); // Closes and unregisters box1 only
+    capaiclient.closeAll();     // Closes all child clients and default capaiclient
+}
+```
+
 ---
 
-## Function Reference / 関数リファレンス (40 `JsApi` methods)
+## Function Reference / 関数リファレンス (47 `JsApi` methods / 41 `InstanceJsApi` methods)
+
+### 0. Multi-Instance Management (`capaiclient` only) / 複数インスタンス管理（`capaiclient` ルートのみ）
+
+| Signature / シグネチャ | Return & Behavior / 戻り値・仕様 |
+| :--- | :--- |
+| `InstanceJsApi capaiclient.create()` | Creates a named client with an auto-generated ID (`"client-1"`, ...; max `64` instances, `null` on limit).<br>自動採番 ID で新規クライアントを生成します（上限 64 台）。 |
+| `InstanceJsApi capaiclient.create(String id)` | Gets or creates a client by normalized ID (1..128 chars, trimmed, no control chars; `null` on invalid ID or limit). Idempotent across reloads.<br>指定 ID のクライアントを取得または新規生成します。 |
+| `InstanceJsApi capaiclient.get(String id)` | Looks up an active child handle by ID, or returns `null`. / ID で稼働中ハンドルを取得します。 |
+| `Boolean capaiclient.has(String id)` | Returns `true` if `id` is registered. / 指定 ID の登録有無を返します。 |
+| `String capaiclient.list()` | Returns registered child IDs as a JSON string array. / 登録済み ID 一覧を JSON 配列で返します。 |
+| `Boolean capaiclient.remove(String id)` | Closes and removes the child client for `id`. / 指定 ID のクライアントを閉じて削除します。 |
+| `void capaiclient.closeAll()` | Closes all child clients and the default `capaiclient` instance. / 全子インスタンスと既定インスタンスを閉じます。 |
+| `String <handle>.id()` | Available on child handles returned by `create()` / `get()`; returns its normalized ID.<br>子ハンドル（`InstanceJsApi`）でのみ利用でき、インスタンス ID を返します。 |
 
 ### 1. Diagnostics, Connection, State & Port Administration / 診断・接続・ポート管理
+
+All methods below exist on both `capaiclient` and child handles (`var c = capaiclient.create("box1")`).
 
 | Signature / シグネチャ | Return & Behavior / 戻り値・仕様 |
 | :--- | :--- |
 | `void capaiclient.licenses()` | Opens localized non-modal `LicenseDialog` displaying `licenses.txt`.<br>ライセンス一覧ダイアログを開きます。 |
 | `String capaiclient.lastError()` | Returns most recent logged error message, or `null` if none.<br>直近のエラーメッセージ（なければ `null`）を返します。 |
-| `String capaiclient.status()` | Returns JSON status snapshot `{"running", "localAddress", "serverAddress", "connectionPort", "timeout", "lastError"}`.<br>現在の接続・設定状態とエラーを JSON で返します。 |
+| `String capaiclient.status()` | Returns JSON status snapshot `{"running", "localAddress", "serverAddress", "connectionPort", "timeout", "lastError"}` (plus `"instances"` array on root `capaiclient`, and `"id"` on child handles).<br>現在の接続・設定状態とエラーを JSON で返します（ルートでは `instances`、子ハンドルでは `id` を含みます）。 |
 | `Boolean capaiclient.isLinkBoxClientRunning()` | Returns `true` or `false` (**never `null`**). / 接続中かどうか（常に真偽値）を返します。 |
 | `Boolean capaiclient.setLinkBoxClientConfig(String address, int timeout)` | Sets target Link Box IP/host (`null` defaults to `"192.168.10.51"`) and socket read timeout in ms (`0` = infinite, initially `0`). **Returns `null` if already running**, `true` on success, `false` on `UnknownHostException`.<br>IP（`null` 時 `"192.168.10.51"`）とタイムアウト（ms）を設定します（接続中は `null`）。 |
 | `String capaiclient.getServerAddress()` | Returns resolved server IP string, or `null` if unset. / 設定済み IP アドレスを返します。 |
@@ -83,7 +128,7 @@ function disconnectLinkBox() {
 | `Integer capaiclient.getConnectionPort()` | Returns negotiated work-order TCP port (initial `0`). / 作業指示ポート番号を返します。 |
 | `Boolean capaiclient.openLinkBoxClient()` | Connects to port `50001` (30 s connect timeout, 1,000 ms sleep), connects work-order port (30 s connect timeout), and **sleeps `3,000 ms`** for eco-mode. **Returns `null` if already running**.<br>ポート `50001` 交渉後に作業指示ポートへ接続します（約 4 秒以上ブロッキング、既接続時は `null`）。 |
 | `Boolean capaiclient.closeLinkBoxClient()` | Sends `"Disconnect\r"`, closes TCP resources, fires stop callback, returns `true` (**`null` if not running**).<br>切断してソケットを閉じます（未接続時は `null`）。 |
-| `void capaiclient.close()` | Stops the TCP client if running and clears all registered notification callbacks.<br>稼働中クライアントの停止および全通知コールバック解除を行います。 |
+| `void capaiclient.close()` | Stops only that client instance (default or child) and clears its callbacks without affecting other registered child instances (`capaiclient.closeAll()` closes everything).<br>そのクライアント自身のソケットとコールバックのみを停止・解除します（他の子インスタンスには影響しません）。 |
 | `String capaiclient.getLocalAddress()` | Returns JSON array of **uppercase hex-encoded byte strings** for local NICs (e.g. `["7F000001","C0A80A0A"]`), or `null` on `SocketException`.<br>ローカル NIC IP アドレス一覧を大文字 16 進文字列配列の JSON で返します。 |
 | `Boolean capaiclient.portClose()` | **Works even while stopped (never `null`).** Connects to port **`50099`** (5 s connect, `5000 + timeout` read timeout) and sends `"PortClose\r"`. Returns `false` (`0x101`) if server address unset.<br>未接続時でもポート `50099` 経由で作業ポート初期化（`PortClose`）を行います。 |
 | `Boolean capaiclient.portClose(int port)` | **Works even while stopped (never `null`).** Connects to port `50099` and sends `"PortClose" + port + "\r"` if `port > 50000` (else `"PortClose\r"`).<br>指定ポートの強制クローズをポート `50099` 経由で実行します。 |

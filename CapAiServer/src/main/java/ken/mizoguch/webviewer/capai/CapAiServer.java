@@ -7,14 +7,20 @@ import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.SocketException;
 import java.util.Enumeration;
+import java.util.List;
 import javafx.concurrent.Worker.State;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
+import ken.mizoguch.webviewer.plugin.kit.InstanceRegistry;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import ken.mizoguch.webviewer.plugin.kit.PluginSupport;
 import ken.mizoguch.webviewer.plugin.kit.ScriptNotifier;
 import ken.mizoguch.webviewer.plugin.kit.ScriptValue;
 
 /**
+ * CapAi Link Box III TCP server plug-in exposed to the page under {@code "capaiserver"}.
+ *
+ * <p>Supports a default server directly on {@code capaiserver} as well as named child servers
+ * managed via {@code capaiserver.create(id)} / {@code capaiserver.create()}.
  *
  * @author mizoguch-ken
  */
@@ -24,6 +30,9 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
     private static final PluginI18n.Bundle I18N = PluginI18n.bundle(CapAiServer.class);
 
     private final LinkBoxServer linkBoxServer_;
+    private final String instanceId_;
+    private final CapAiServer root_;
+    private final InstanceRegistry<CapAiServer> registry_;
 
     private final ScriptNotifier serverStart_;
     private final ScriptNotifier serverStop_;
@@ -31,13 +40,26 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
     private final ScriptNotifier serverResponse_;
     private final ScriptNotifier serverError_;
     private final Gson gson_;
-    private final JsApi jsApi_ = new JsApi();
+    private final JsApi jsApi_;
+    private final InstanceJsApi instanceJsApi_;
     private volatile String lastError_;
 
     /**
      * a CapAi server which reports the traffic of its Link Box to the page
      */
     public CapAiServer() {
+        this(null, null);
+    }
+
+    @SuppressWarnings("this-escape")
+    private CapAiServer(CapAiServer root, String instanceId) {
+        root_ = root;
+        instanceId_ = instanceId;
+        registry_ = (root == null)
+                ? new InstanceRegistry<>(this, "server-", id -> new CapAiServer(this, id), this::logError)
+                : null;
+        jsApi_ = (root == null) ? new JsApi() : null;
+        instanceJsApi_ = (root == null) ? null : new InstanceJsApi();
         linkBoxServer_ = new LinkBoxServer();
         serverStart_ = new ScriptNotifier(this, () -> I18N.get(this, "capai.notify.start.dropped"));
         serverStop_ = new ScriptNotifier(this, () -> I18N.get(this, "capai.notify.stop.dropped"));
@@ -48,10 +70,93 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
     }
 
     /**
+     * Returns the identifier of a named child server instance, or {@code null} on the default instance.
      *
+     * @return child instance ID or {@code null}
+     */
+    public String id() {
+        return instanceId_;
+    }
+
+    /**
+     * Opens the bundled third-party license dialog.
      */
     public void licenses() {
+        if (root_ != null) {
+            root_.licenses();
+            return;
+        }
         new Licenses().show(this);
+    }
+
+    /**
+     * Creates and registers a new named LinkBox server instance with an auto-generated ID.
+     *
+     * @return JS API handle for the new server, or {@code null} when the instance limit is reached
+     */
+    public InstanceJsApi create() {
+        if (registry_ == null) {
+            return null;
+        }
+        CapAiServer server = registry_.create();
+        return (server != null) ? server.instanceJsApi_ : null;
+    }
+
+    /**
+     * Returns an existing LinkBox server instance for {@code id}, or creates and registers a new one.
+     *
+     * @param id instance identifier (1..128 characters, trimmed, no control characters)
+     * @return JS API handle for the server, or {@code null} on invalid ID or limit overflow
+     */
+    public InstanceJsApi create(String id) {
+        if (registry_ == null) {
+            return null;
+        }
+        CapAiServer server = registry_.create(id);
+        return (server != null) ? server.instanceJsApi_ : null;
+    }
+
+    /**
+     * Looks up a registered LinkBox server instance by ID.
+     *
+     * @param id instance identifier
+     * @return JS API handle, or {@code null} if not registered or invalid ID
+     */
+    public InstanceJsApi get(String id) {
+        if (registry_ == null) {
+            return null;
+        }
+        CapAiServer server = registry_.get(id);
+        return (server != null) ? server.instanceJsApi_ : null;
+    }
+
+    /**
+     * Checks whether a named LinkBox server instance with {@code id} exists.
+     *
+     * @param id instance identifier
+     * @return {@code true} if registered
+     */
+    public Boolean has(String id) {
+        return (registry_ != null) && registry_.has(id);
+    }
+
+    /**
+     * Returns registered LinkBox server instance IDs as a JSON string array.
+     *
+     * @return JSON array of instance IDs
+     */
+    public String list() {
+        return gson_.toJson((registry_ != null) ? registry_.listIds() : List.of());
+    }
+
+    /**
+     * Stops and removes the named LinkBox server instance identified by {@code id}.
+     *
+     * @param id instance identifier
+     * @return {@code true} if the instance existed and was closed
+     */
+    public Boolean remove(String id) {
+        return (registry_ != null) && registry_.remove(id);
     }
 
     /**
@@ -70,11 +175,21 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
      */
     public String status() {
         JsonObject info = new JsonObject();
+        if (instanceId_ != null) {
+            info.addProperty("id", instanceId_);
+        }
         info.addProperty("running", linkBoxServer_.isServerRunning());
         info.addProperty("listenPort", linkBoxServer_.getListenPort());
         String local = getLocalAddress();
         info.add("localAddress", (local != null) ? gson_.fromJson(local, JsonArray.class) : null);
         info.addProperty("lastError", lastError_);
+        if (registry_ != null) {
+            JsonArray instances = new JsonArray();
+            for (String id : registry_.listIds()) {
+                instances.add(id);
+            }
+            info.add("instances", instances);
+        }
         return gson_.toJson(info);
     }
 
@@ -233,10 +348,15 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
         return null;
     }
 
+    private void logError(String message) {
+        lastError_ = message;
+        write(functionName(), message, true);
+    }
+
     private void logException(Throwable ex) {
         String msg = ex.getMessage();
         lastError_ = ((msg != null) && !msg.isBlank()) ? msg : ex.getClass().getSimpleName();
-        writeStackTrace(FUNCTION_NAME, ex);
+        writeStackTrace(functionName(), ex);
     }
 
     @Override
@@ -276,7 +396,7 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
 
     @Override
     public Object jsApi() {
-        return jsApi_;
+        return (jsApi_ != null) ? jsApi_ : instanceJsApi_;
     }
 
     @Override
@@ -293,11 +413,14 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
         serverRequest_.setEngine(webEngine());
         serverResponse_.setEngine(webEngine());
         serverError_.setEngine(webEngine());
+        if (registry_ != null) {
+            registry_.initialize(webViewer);
+        }
     }
 
     @Override
     public String functionName() {
-        return FUNCTION_NAME;
+        return (instanceId_ == null) ? FUNCTION_NAME : (FUNCTION_NAME + "[" + instanceId_ + "]");
     }
 
     @Override
@@ -307,10 +430,12 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
         serverRequest_.setState(state);
         serverResponse_.setState(state);
         serverError_.setState(state);
+        if (registry_ != null) {
+            registry_.state(state);
+        }
     }
 
-    @Override
-    public void close() {
+    private void closeSelf() {
         linkBoxServer_.stop();
         linkBoxServer_.removeLinkBoxServerListener(this);
 
@@ -319,13 +444,132 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
         serverRequest_.clear();
         serverResponse_.clear();
         serverError_.clear();
-        super.close();
+    }
+
+    /**
+     * Stops and removes all named child LinkBox server instances as well as the default server instance.
+     */
+    public void closeAll() {
+        if (registry_ != null) {
+            registry_.closeAll();
+        }
+        closeSelf();
+    }
+
+    @Override
+    public void close() {
+        try {
+            closeAll();
+        } finally {
+            super.close();
+        }
     }
 
     /**
      * Restricted JavaScript bridge exposing only script-facing APIs.
      */
     public final class JsApi {
+
+        public void licenses() {
+            CapAiServer.this.licenses();
+        }
+
+        public InstanceJsApi create() {
+            return CapAiServer.this.create();
+        }
+
+        public InstanceJsApi create(String id) {
+            return CapAiServer.this.create(id);
+        }
+
+        public InstanceJsApi get(String id) {
+            return CapAiServer.this.get(id);
+        }
+
+        public Boolean has(String id) {
+            return CapAiServer.this.has(id);
+        }
+
+        public String list() {
+            return CapAiServer.this.list();
+        }
+
+        public Boolean remove(String id) {
+            return CapAiServer.this.remove(id);
+        }
+
+        public void closeAll() {
+            CapAiServer.this.closeAll();
+        }
+
+        public String lastError() {
+            return CapAiServer.this.lastError();
+        }
+
+        public String status() {
+            return CapAiServer.this.status();
+        }
+
+        public void setNotifyServerStart(String func) {
+            CapAiServer.this.setNotifyServerStart(func);
+        }
+
+        public void setNotifyServerStop(String func) {
+            CapAiServer.this.setNotifyServerStop(func);
+        }
+
+        public void setNotifyServerRequest(String func) {
+            CapAiServer.this.setNotifyServerRequest(func);
+        }
+
+        public void setNotifyServerResponse(String func) {
+            CapAiServer.this.setNotifyServerResponse(func);
+        }
+
+        public void setNotifyServerError(String func) {
+            CapAiServer.this.setNotifyServerError(func);
+        }
+
+        public Boolean isLinkBoxServerRunning() {
+            return CapAiServer.this.isLinkBoxServerRunning();
+        }
+
+        public Integer getListenPort() {
+            return CapAiServer.this.getListenPort();
+        }
+
+        public Boolean setListenPort(int port) {
+            return CapAiServer.this.setListenPort(port);
+        }
+
+        public Boolean openLinkBoxServer() {
+            return CapAiServer.this.openLinkBoxServer();
+        }
+
+        public Boolean closeLinkBoxServer() {
+            return CapAiServer.this.closeLinkBoxServer();
+        }
+
+        public String getLocalAddress() {
+            return CapAiServer.this.getLocalAddress();
+        }
+
+        public void close() {
+            CapAiServer.this.closeSelf();
+        }
+    }
+
+    /**
+     * Restricted JavaScript bridge for a named child LinkBox server instance.
+     */
+    public final class InstanceJsApi {
+
+        private InstanceJsApi() {
+        }
+
+        public String id() {
+            return CapAiServer.this.id();
+        }
 
         public void licenses() {
             CapAiServer.this.licenses();
@@ -384,7 +628,7 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
         }
 
         public void close() {
-            CapAiServer.this.close();
+            CapAiServer.this.closeSelf();
         }
     }
 

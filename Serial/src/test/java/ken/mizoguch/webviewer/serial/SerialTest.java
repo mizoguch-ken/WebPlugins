@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.stream.Collectors;
+import ken.mizoguch.webviewer.plugin.kit.InstanceRegistry;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import org.junit.jupiter.api.Test;
 
@@ -22,7 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -200,6 +203,12 @@ class SerialTest {
                     .collect(Collectors.toSet());
             assertTrue(exposed.contains("open"));
             assertTrue(exposed.contains("close"));
+            assertTrue(exposed.contains("create"));
+            assertTrue(exposed.contains("get"));
+            assertTrue(exposed.contains("has"));
+            assertTrue(exposed.contains("list"));
+            assertTrue(exposed.contains("remove"));
+            assertTrue(exposed.contains("closeAll"));
             assertTrue(exposed.contains("getPortDetails"));
             assertTrue(exposed.contains("status"));
             assertTrue(exposed.contains("lastError"));
@@ -211,6 +220,128 @@ class SerialTest {
             serial.close();
         }
         assertNull(serial.stage());
+    }
+
+    @Test
+    void multiInstanceSerialSupportsIndependentStreamsFacadesAndCleanup() throws Exception {
+        Serial root = new Serial();
+        Serial.JsApi api = (Serial.JsApi) root.jsApi();
+
+        try {
+            Serial.InstanceJsApi p1 = api.create("com3");
+            Serial.InstanceJsApi p2 = api.create("com4");
+            Serial.InstanceJsApi manualAuto = api.create("serial-1");
+            Serial.InstanceJsApi auto = api.create();
+            assertNotNull(p1);
+            assertNotNull(p2);
+            assertNotNull(manualAuto);
+            assertNotNull(auto);
+
+            assertEquals("com3", p1.id());
+            assertEquals("com4", p2.id());
+            // Auto ID skips colliding manual "serial-1"
+            assertEquals("serial-2", auto.id());
+            assertSame(p1, api.create("  com3 "));
+            assertSame(p1, api.get("com3"));
+            assertNotSame(p1, p2);
+            assertTrue(api.has("com3"));
+            assertEquals("[\"com3\",\"com4\",\"serial-1\",\"serial-2\"]", api.list());
+
+            // Invalid IDs are rejected safely without breaking registered instances
+            assertNull(api.create(null));
+            assertNotNull(api.lastError());
+            assertNull(api.create(""));
+            assertNull(api.create("bad\nid"));
+
+            // Independent charset, newline, RX/TX streams, and error tracking
+            assertTrue(p1.setCharset("Shift_JIS"));
+            assertTrue(p1.setNewLineCharacter("\r\n"));
+            assertEquals("UTF-8", p2.getCharset());
+            assertEquals("\n", p2.getNewLineCharacter());
+            assertEquals("UTF-8", api.getCharset());
+
+            assertFalse(p2.setNewLineCharacter(""));
+            assertNotNull(p2.lastError());
+
+            Serial c1 = getChildSerial(root, "com3");
+            Serial c2 = getChildSerial(root, "com4");
+            assertEquals("serial[com3]", c1.functionName());
+            assertEquals("serial[com4]", c2.functionName());
+
+            LinkedBlockingQueue<Integer> rx1 = new LinkedBlockingQueue<>();
+            ByteArrayOutputStream tx1 = new ByteArrayOutputStream();
+            setField(c1, "data_", rx1);
+            setField(c1, "outputStream_", tx1);
+
+            LinkedBlockingQueue<Integer> rx2 = new LinkedBlockingQueue<>();
+            ByteArrayOutputStream tx2 = new ByteArrayOutputStream();
+            setField(c2, "data_", rx2);
+            setField(c2, "outputStream_", tx2);
+
+            assertTrue(p1.writeLine("A"));
+            assertTrue(p2.writeLine("B"));
+            assertArrayEquals("A\r\n".getBytes(Charset.forName("Shift_JIS")), tx1.toByteArray());
+            assertArrayEquals("B\n".getBytes(StandardCharsets.UTF_8), tx2.toByteArray());
+
+            rx1.add((int) 'X');
+            rx2.add((int) 'Y');
+            assertEquals("X", p1.readString(null));
+            assertEquals("Y", p2.readString(null));
+
+            JsonObject childStatus = JsonParser.parseString(p1.status()).getAsJsonObject();
+            assertEquals("com3", childStatus.get("id").getAsString());
+            assertEquals("\r\n", childStatus.get("newLine").getAsString());
+            assertFalse(childStatus.has("instances"));
+
+            JsonObject rootStatus = JsonParser.parseString(api.status()).getAsJsonObject();
+            assertFalse(rootStatus.has("id"));
+            assertEquals(4, rootStatus.getAsJsonArray("instances").size());
+
+            // InstanceJsApi exposes id() + serial APIs and hides lifecycle & factory methods
+            Set<String> childExposed = Arrays.stream(p1.getClass().getMethods())
+                    .filter(m -> m.getDeclaringClass() != Object.class && Modifier.isPublic(m.getModifiers()))
+                    .map(Method::getName)
+                    .collect(Collectors.toSet());
+            for (String required : List.of("id", "open", "getSerialPort", "readLine", "writeLine", "close",
+                    "status", "lastError", "licenses")) {
+                assertTrue(childExposed.contains(required), "Missing child method: " + required);
+            }
+            for (String hidden : List.of("serialEvent", "setState", "initialize", "functionName", "state",
+                    "onLanguageChanged", "onThemeChanged", "jsApi",
+                    "create", "get", "has", "list", "remove", "closeAll")) {
+                assertFalse(childExposed.contains(hidden), "Hidden child method exposed: " + hidden);
+            }
+
+            // Failed open() or JsApi.close() on default does not close child instances
+            assertFalse(api.open(null, 9600, 8, 1.0, "NONE"));
+            api.close();
+            assertTrue(api.has("com3"));
+            assertNotNull(p1.available());
+            assertNotNull(p2.available());
+
+            // Closing p1 frees only p1's queue while leaving p2 intact
+            p1.close();
+            assertNull(p1.available());
+            assertNotNull(p2.available());
+
+            assertTrue(api.remove("com3"));
+            assertFalse(api.has("com3"));
+            assertNull(api.get("com3"));
+            assertFalse(api.remove("com3"));
+
+            api.closeAll();
+            assertNull(p2.available());
+            assertEquals("[]", api.list());
+        } finally {
+            root.close();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Serial getChildSerial(Serial root, String id) throws Exception {
+        Field field = Serial.class.getDeclaredField("registry_");
+        field.setAccessible(true);
+        return ((InstanceRegistry<Serial>) field.get(root)).get(id);
     }
 
     private static void setField(Object target, String name, Object value) throws Exception {

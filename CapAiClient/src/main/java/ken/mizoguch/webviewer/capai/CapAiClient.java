@@ -3,10 +3,11 @@ package ken.mizoguch.webviewer.capai;
 import ken.mizoguch.webviewer.capai.common.LinkBoxClientPlugin;
 
 /**
- * the CapAi client of the first LinkBox : the page uses it under the name "capaiclient".
+ * CapAi client plug-in exposed to the page under {@code "capaiclient"}.
  *
- * The LinkBox protocol and the notifications of the client are held by the common module, so the
- * plug-in only gives the name of its object in the javascript of the page.
+ * <p>The default client is available directly on {@code capaiclient}, and additional independent
+ * LinkBox client instances can be created via {@code capaiclient.create(id)} /
+ * {@code capaiclient.create()}.
  *
  * @author mizoguch-ken
  */
@@ -17,6 +18,7 @@ public class CapAiClient extends LinkBoxClientPlugin {
     /**
      * show the licenses of the libraries the plug-in ships with
      */
+    @Override
     public void licenses() {
         new Licenses().show(this);
     }

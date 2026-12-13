@@ -1,7 +1,7 @@
 # WebPlugins CapAiCommon (`capai-common`)
 
-Shared Link Box III TCP protocol client, enums, and `LinkBoxClientPlugin` base class for the CAP-AI plug-in suite (`CapAiClient`, `CapAiClient2`, `CapAiClient3`, `CapAiServer`).
-CAP-AI プラグイン群（`CapAiClient` / `CapAiClient2` / `CapAiClient3` / `CapAiServer`）共通の Link Box III TCP ソケット通信クライアント・プロトコル定数・`LinkBoxClientPlugin` 基底クラスを提供するライブラリです。
+Shared Link Box III TCP protocol client, enums, and `LinkBoxClientPlugin` base class for the CAP-AI plug-in suite (`CapAiClient`, `CapAiServer`).
+CAP-AI プラグイン群（`CapAiClient` / `CapAiServer`）共通の Link Box III TCP ソケット通信クライアント・プロトコル定数・`LinkBoxClientPlugin` 基底クラスを提供するライブラリです。
 
 ---
 
@@ -53,7 +53,7 @@ TCP/UTF-8 CR-delimited (`\r`) protocol client for CAP-AI Link Box III.
 * `startLinkBoxClient()`, `stopLinkBoxClient()`, `requestLinkBoxClient(command, request)`, `responseLinkBoxClient(command, response, errorCode, ipAddress, unitNumber, portNumber, ipAddress1, status)`, `errorLinkBoxClient(errorCode, message)`.
 
 ### 3. `LinkBoxClientPlugin` (`public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkBoxClientListener`)
-Reusable `WebViewerPlugin` base class for Link Box clients with `PopupPolicy.SHARED`, bilingual `PluginI18n` error reporting, `lastError()`/`status()` diagnostics, and a nested **`JsApi` facade** (40 public JS methods). Concrete subclasses ([`CapAiClient`](../CapAiClient/README.md), [`CapAiClient2`](../CapAiClient2/README.md), [`CapAiClient3`](../CapAiClient3/README.md)) supply `functionName()` (`"capaiclient"`, `"capaiclient2"`, `"capaiclient3"`) and `licenses()`. See [`CapAiClient`](../CapAiClient/README.md) for the complete 40-method JS reference.
+Reusable `WebViewerPlugin` base class for Link Box clients with `PopupPolicy.SHARED`, bilingual `PluginI18n` error reporting, `lastError()`/`status()` diagnostics, multi-instance registry management via `InstanceRegistry` (`create()`, `create(id)`, `get(id)`, `has(id)`, `list()`, `remove(id)`, `closeAll()`), a nested **`JsApi` facade** (47 public JS methods), and a child **`InstanceJsApi` facade** (41 public JS methods including `id()`). Concrete subclass [`CapAiClient`](../CapAiClient/README.md) supplies `functionName()` (`"capaiclient"`) and `licenses()`. See [`CapAiClient`](../CapAiClient/README.md) for the complete JS reference.
 
 ### 4. `LinkBoxEnums` (`public enum LinkBoxEnums`)
 Protocol/client error codes (`0x00`, `0x21..0xFB`, `0x100..0x105`) and LED/display hex constants (`DIRECTION_*`, composite `LED_*`, discrete `LEDR_*`/`LEDG_*`/`LEDB_*`, `SEG_*`, `BUZ_*`). Methods: `int getNumber()`, `String getString()`.

@@ -14,15 +14,17 @@ import java.util.Enumeration;
 import java.util.List;
 import javafx.concurrent.Worker.State;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
+import ken.mizoguch.webviewer.plugin.kit.InstanceRegistry;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import ken.mizoguch.webviewer.plugin.kit.PluginSupport;
 import ken.mizoguch.webviewer.plugin.kit.ScriptNotifier;
 import ken.mizoguch.webviewer.plugin.kit.ScriptValue;
 
 /**
- * Base class of a CapAi client plug-in : it holds one LinkBox client and reports the traffic
- * of that client to the javascript of the page, so a plug-in has only to give the name the
- * page uses for it.
+ * Base class of a CapAi client plug-in : it holds a default LinkBox client as well as a registry of
+ * named child client instances ({@link #create(String)}, {@link #get(String)}, {@link #list()},
+ * {@link #remove(String)}, {@link #closeAll()}) and reports each client's traffic to the javascript
+ * of the page.
  *
  * The notifications are kept in a queue and executed in the page when the task of the page has
  * succeeded, so a page which does not read them can not fill the memory of the WebViewer.
@@ -34,6 +36,9 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     private static final PluginI18n.Bundle I18N = PluginI18n.bundle(LinkBoxClientPlugin.class);
 
     private final LinkBoxClient linkBoxClient_;
+    private final String instanceId_;
+    private final LinkBoxClientPlugin root_;
+    private final InstanceRegistry<LinkBoxClientPlugin> registry_;
 
     private final ScriptNotifier clientStart_;
     private final ScriptNotifier clientStop_;
@@ -42,7 +47,10 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     private final ScriptNotifier clientError_;
     private final Gson gson_;
     private final Object jsApiLock_ = new Object();
+    private final Object instanceJsApiLock_ = new Object();
     private JsApi jsApi_;
+    private InstanceJsApi instanceJsApi_;
+    private volatile Runnable licensesAction_;
     private volatile String lastError_;
 
     /**
@@ -52,8 +60,17 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
      * this which would escape before the class is built is kept quiet : the class is abstract and a
      * subclass reads its own notifications after its own construction.
      */
-    @SuppressWarnings("this-escape")
     protected LinkBoxClientPlugin() {
+        this(null, null);
+    }
+
+    @SuppressWarnings("this-escape")
+    private LinkBoxClientPlugin(LinkBoxClientPlugin root, String instanceId) {
+        root_ = root;
+        instanceId_ = instanceId;
+        registry_ = (root == null)
+                ? new InstanceRegistry<>(this, "client-", id -> new ChildClient(this, id), this::logError)
+                : null;
         linkBoxClient_ = new LinkBoxClient();
         clientStart_ = new ScriptNotifier(this, () -> I18N.get(this, "capai.notify.start.dropped"));
         clientStop_ = new ScriptNotifier(this, () -> I18N.get(this, "capai.notify.stop.dropped"));
@@ -61,6 +78,128 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         clientResponse_ = new ScriptNotifier(this, () -> I18N.get(this, "capai.notify.response.dropped"));
         clientError_ = new ScriptNotifier(this, () -> I18N.get(this, "capai.notify.error.dropped"));
         gson_ = new Gson();
+    }
+
+    private static final class ChildClient extends LinkBoxClientPlugin {
+
+        private ChildClient(LinkBoxClientPlugin root, String instanceId) {
+            super(root, instanceId);
+        }
+
+        @Override
+        public String functionName() {
+            return rootFunctionName() + "[" + id() + "]";
+        }
+
+        @Override
+        public Object jsApi() {
+            return super.instanceJsApi();
+        }
+    }
+
+    final String rootFunctionName() {
+        return (root_ != null) ? root_.functionName() : functionName();
+    }
+
+    /**
+     * Returns the identifier of a named child client instance, or {@code null} on the default instance.
+     *
+     * @return child instance ID or {@code null}
+     */
+    public String id() {
+        return instanceId_;
+    }
+
+    /**
+     * Opens the bundled third-party license dialog when implemented by the concrete plug-in.
+     */
+    public void licenses() {
+        if (root_ != null) {
+            root_.invokeLicenses();
+        }
+    }
+
+    private void invokeLicenses() {
+        if (root_ != null) {
+            root_.invokeLicenses();
+            return;
+        }
+        Runnable action = licensesAction_;
+        if (action != null) {
+            action.run();
+        } else {
+            licenses();
+        }
+    }
+
+    /**
+     * Creates and registers a new named LinkBox client instance with an auto-generated ID.
+     *
+     * @return JS API handle for the new client, or {@code null} when the instance limit is reached
+     */
+    public InstanceJsApi create() {
+        if (registry_ == null) {
+            return null;
+        }
+        LinkBoxClientPlugin client = registry_.create();
+        return (client != null) ? client.instanceJsApi() : null;
+    }
+
+    /**
+     * Returns an existing LinkBox client instance for {@code id}, or creates and registers a new one.
+     *
+     * @param id instance identifier (1..128 characters, trimmed, no control characters)
+     * @return JS API handle for the client, or {@code null} on invalid ID or limit overflow
+     */
+    public InstanceJsApi create(String id) {
+        if (registry_ == null) {
+            return null;
+        }
+        LinkBoxClientPlugin client = registry_.create(id);
+        return (client != null) ? client.instanceJsApi() : null;
+    }
+
+    /**
+     * Looks up a registered LinkBox client instance by ID.
+     *
+     * @param id instance identifier
+     * @return JS API handle, or {@code null} if not registered or invalid ID
+     */
+    public InstanceJsApi get(String id) {
+        if (registry_ == null) {
+            return null;
+        }
+        LinkBoxClientPlugin client = registry_.get(id);
+        return (client != null) ? client.instanceJsApi() : null;
+    }
+
+    /**
+     * Checks whether a named LinkBox client instance with {@code id} exists.
+     *
+     * @param id instance identifier
+     * @return {@code true} if registered
+     */
+    public Boolean has(String id) {
+        return (registry_ != null) && registry_.has(id);
+    }
+
+    /**
+     * Returns registered LinkBox client instance IDs as a JSON string array.
+     *
+     * @return JSON array of instance IDs
+     */
+    public String list() {
+        return gson_.toJson((registry_ != null) ? registry_.listIds() : List.of());
+    }
+
+    /**
+     * Closes and removes the named LinkBox client instance identified by {@code id}.
+     *
+     * @param id instance identifier
+     * @return {@code true} if the instance existed and was closed
+     */
+    public Boolean remove(String id) {
+        return (registry_ != null) && registry_.remove(id);
     }
 
     /**
@@ -748,6 +887,9 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         clientRequest_.setEngine(webEngine());
         clientResponse_.setEngine(webEngine());
         clientError_.setEngine(webEngine());
+        if (registry_ != null) {
+            registry_.initialize(webViewer);
+        }
     }
 
     @Override
@@ -760,10 +902,12 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         clientRequest_.setState(state);
         clientResponse_.setState(state);
         clientError_.setState(state);
+        if (registry_ != null) {
+            registry_.state(state);
+        }
     }
 
-    @Override
-    public void close() {
+    private void closeSelf() {
         if (linkBoxClient_.isRunning()) {
             linkBoxClient_.stop();
         }
@@ -774,7 +918,25 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         clientRequest_.clear();
         clientResponse_.clear();
         clientError_.clear();
-        super.close();
+    }
+
+    /**
+     * Closes all named child LinkBox client instances as well as the default client instance.
+     */
+    public void closeAll() {
+        if (registry_ != null) {
+            registry_.closeAll();
+        }
+        closeSelf();
+    }
+
+    @Override
+    public void close() {
+        try {
+            closeAll();
+        } finally {
+            super.close();
+        }
     }
 
     /**
@@ -793,6 +955,9 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
      */
     public String status() {
         JsonObject info = new JsonObject();
+        if (instanceId_ != null) {
+            info.addProperty("id", instanceId_);
+        }
         info.addProperty("running", linkBoxClient_.isRunning());
         String local = getLocalAddress();
         info.add("localAddress", (local != null) ? gson_.fromJson(local, JsonArray.class) : null);
@@ -800,6 +965,13 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         info.addProperty("connectionPort", linkBoxClient_.getConnectionPort());
         info.addProperty("timeout", linkBoxClient_.getTimeout());
         info.addProperty("lastError", lastError_);
+        if (registry_ != null) {
+            JsonArray instances = new JsonArray();
+            for (String id : registry_.listIds()) {
+                instances.add(id);
+            }
+            info.add("instances", instances);
+        }
         return gson_.toJson(info);
     }
 
@@ -820,11 +992,21 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     }
 
     protected Object buildJsApi(Runnable licensesAction) {
+        licensesAction_ = licensesAction;
         synchronized (jsApiLock_) {
             if (jsApi_ == null) {
                 jsApi_ = new JsApi(licensesAction);
             }
             return jsApi_;
+        }
+    }
+
+    final InstanceJsApi instanceJsApi() {
+        synchronized (instanceJsApiLock_) {
+            if (instanceJsApi_ == null) {
+                instanceJsApi_ = new InstanceJsApi();
+            }
+            return instanceJsApi_;
         }
     }
 
@@ -843,6 +1025,34 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
             if (licensesAction_ != null) {
                 licensesAction_.run();
             }
+        }
+
+        public InstanceJsApi create() {
+            return LinkBoxClientPlugin.this.create();
+        }
+
+        public InstanceJsApi create(String id) {
+            return LinkBoxClientPlugin.this.create(id);
+        }
+
+        public InstanceJsApi get(String id) {
+            return LinkBoxClientPlugin.this.get(id);
+        }
+
+        public Boolean has(String id) {
+            return LinkBoxClientPlugin.this.has(id);
+        }
+
+        public String list() {
+            return LinkBoxClientPlugin.this.list();
+        }
+
+        public Boolean remove(String id) {
+            return LinkBoxClientPlugin.this.remove(id);
+        }
+
+        public void closeAll() {
+            LinkBoxClientPlugin.this.closeAll();
         }
 
         public String lastError() {
@@ -1001,7 +1211,183 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         }
 
         public void close() {
-            LinkBoxClientPlugin.this.close();
+            LinkBoxClientPlugin.this.closeSelf();
+        }
+    }
+
+    /**
+     * Restricted JavaScript bridge for a named child LinkBox client instance.
+     */
+    public final class InstanceJsApi {
+
+        private InstanceJsApi() {
+        }
+
+        public String id() {
+            return LinkBoxClientPlugin.this.id();
+        }
+
+        public void licenses() {
+            LinkBoxClientPlugin.this.invokeLicenses();
+        }
+
+        public String lastError() {
+            return LinkBoxClientPlugin.this.lastError();
+        }
+
+        public String status() {
+            return LinkBoxClientPlugin.this.status();
+        }
+
+        public Boolean isLinkBoxClientRunning() {
+            return LinkBoxClientPlugin.this.isLinkBoxClientRunning();
+        }
+
+        public void setNotifyClientStart(String func) {
+            LinkBoxClientPlugin.this.setNotifyClientStart(func);
+        }
+
+        public void setNotifyClientStop(String func) {
+            LinkBoxClientPlugin.this.setNotifyClientStop(func);
+        }
+
+        public void setNotifyClientRequest(String func) {
+            LinkBoxClientPlugin.this.setNotifyClientRequest(func);
+        }
+
+        public void setNotifyClientResponse(String func) {
+            LinkBoxClientPlugin.this.setNotifyClientResponse(func);
+        }
+
+        public void setNotifyClientError(String func) {
+            LinkBoxClientPlugin.this.setNotifyClientError(func);
+        }
+
+        public Boolean setLinkBoxClientConfig(String address, int timeout) {
+            return LinkBoxClientPlugin.this.setLinkBoxClientConfig(address, timeout);
+        }
+
+        public Boolean openLinkBoxClient() {
+            return LinkBoxClientPlugin.this.openLinkBoxClient();
+        }
+
+        public Boolean closeLinkBoxClient() {
+            return LinkBoxClientPlugin.this.closeLinkBoxClient();
+        }
+
+        public String getLocalAddress() {
+            return LinkBoxClientPlugin.this.getLocalAddress();
+        }
+
+        public String getServerAddress() {
+            return LinkBoxClientPlugin.this.getServerAddress();
+        }
+
+        public Integer getTimeout() {
+            return LinkBoxClientPlugin.this.getTimeout();
+        }
+
+        public Integer getConnectionPort() {
+            return LinkBoxClientPlugin.this.getConnectionPort();
+        }
+
+        public Boolean portClose() {
+            return LinkBoxClientPlugin.this.portClose();
+        }
+
+        public Boolean portClose(int port) {
+            return LinkBoxClientPlugin.this.portClose(port);
+        }
+
+        public Boolean getPortInfo(int port) {
+            return LinkBoxClientPlugin.this.getPortInfo(port);
+        }
+
+        public Boolean initAK() {
+            return LinkBoxClientPlugin.this.initAK();
+        }
+
+        public Boolean mnt() {
+            return LinkBoxClientPlugin.this.mnt();
+        }
+
+        public Boolean mnt(int ch) {
+            return LinkBoxClientPlugin.this.mnt(ch);
+        }
+
+        public Boolean addrAK(int unit) {
+            return LinkBoxClientPlugin.this.addrAK(unit);
+        }
+
+        public Boolean setAutoATT() {
+            return LinkBoxClientPlugin.this.setAutoATT();
+        }
+
+        public Boolean clearAutoATT() {
+            return LinkBoxClientPlugin.this.clearAutoATT();
+        }
+
+        public Boolean setL1(int accNum, String normalDirection, String normalLed, String normalSeg,
+                String normalBuz, String answerDirection, String answerLed, String answerSeg,
+                String answerBuz, String jsonElement) {
+            return LinkBoxClientPlugin.this.setL1(accNum, normalDirection, normalLed, normalSeg, normalBuz,
+                    answerDirection, answerLed, answerSeg, answerBuz, jsonElement);
+        }
+
+        public Boolean getAK() {
+            return LinkBoxClientPlugin.this.getAK();
+        }
+
+        public Boolean startDev(String jsonElement) {
+            return LinkBoxClientPlugin.this.startDev(jsonElement);
+        }
+
+        public Boolean demoAK(int unit, String view) {
+            return LinkBoxClientPlugin.this.demoAK(unit, view);
+        }
+
+        public Boolean clearAK(String jsonElement) {
+            return LinkBoxClientPlugin.this.clearAK(jsonElement);
+        }
+
+        public Boolean lock(int unit) {
+            return LinkBoxClientPlugin.this.lock(unit);
+        }
+
+        public Boolean unLock(int unit) {
+            return LinkBoxClientPlugin.this.unLock(unit);
+        }
+
+        public Boolean getLock(int unit) {
+            return LinkBoxClientPlugin.this.getLock(unit);
+        }
+
+        public Boolean clearLock(int unit) {
+            return LinkBoxClientPlugin.this.clearLock(unit);
+        }
+
+        public Boolean getErrorCode() {
+            return LinkBoxClientPlugin.this.getErrorCode();
+        }
+
+        public Boolean clearErrorCode() {
+            return LinkBoxClientPlugin.this.clearErrorCode();
+        }
+
+        public Boolean setIPAddr(String address, String mask, String gateway) {
+            return LinkBoxClientPlugin.this.setIPAddr(address, mask, gateway);
+        }
+
+        public Boolean setHostAddr(String jsonElement) {
+            return LinkBoxClientPlugin.this.setHostAddr(jsonElement);
+        }
+
+        public Boolean reboot() {
+            return LinkBoxClientPlugin.this.reboot();
+        }
+
+        public void close() {
+            LinkBoxClientPlugin.this.closeSelf();
         }
     }
 

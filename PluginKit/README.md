@@ -20,7 +20,7 @@ Common base classes, thread-safe host holder, path sandboxing, JS escaping, call
 
 ---
 
-## API Reference / API リファレンス (All 10 Public Classes)
+## API Reference / API リファレンス (All 11 Public Classes)
 
 Package: `ken.mizoguch.webviewer.plugin.kit`
 
@@ -91,6 +91,12 @@ UTF-8 `messages.properties` (EN fallback) / `messages_ja.properties` (JA) bundle
 Light/Dark theme resolution and stylesheet helper bundling `plugin-light.css` and `plugin-dark.css`.
 * **Constants**: `PROPERTY_THEME = "decotofu.theme"`, `THEME_LIGHT = "light"`, `THEME_DARK = "dark"`.
 * **Static Methods**: `normalize(String)`, `resolve()`, `resolve(WebViewerPlugin)`, `isDark(String)`, `isDark(WebViewerPlugin)`, `Color backgroundColor(String)`, `String stylesheetUrl(String)`, `applyToScene(Scene, WebViewerPlugin)`, `applyToScene(Scene, WebViewerPlugin, String overrideTheme)`, `String id(boolean dark)`.
+
+### 11. `InstanceRegistry<T extends WebViewerPlugin>` (`public final class InstanceRegistry<T>`)
+Thread-safe manager for named child plug-in instances (`CapAiClient`, `CapAiServer`, `Serial`) propagating `initialize`, `state`, and `closeAll` lifecycle events.
+* **Constants**: `MAX_INSTANCES = 64`, `MAX_ID_LENGTH = 128`.
+* **Constructors**: `InstanceRegistry(owner, autoPrefix, factory, errorReporter)` and `InstanceRegistry(owner, autoPrefix, factory, errorReporter, maxInstances)`.
+* **Methods**: `static String normalizeId(String)`, `T create()`, `T create(String id)`, `T get(String id)`, `boolean has(String id)`, `List<String> listIds()`, `int size()`, `boolean remove(String id)`, `void initialize(WebViewerPlugin)`, `void state(Worker.State)`, `void closeAll()`.
 
 ---
 

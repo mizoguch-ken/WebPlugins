@@ -318,6 +318,7 @@ public class LinkBoxClientPluginTest {
                     .collect(java.util.stream.Collectors.toSet());
             assertEquals(
                     java.util.Set.of(
+                            "create", "get", "has", "list", "remove", "closeAll",
                             "licenses", "lastError", "status", "isLinkBoxClientRunning",
                             "setNotifyClientStart", "setNotifyClientStop", "setNotifyClientRequest",
                             "setNotifyClientResponse", "setNotifyClientError",
@@ -336,6 +337,120 @@ public class LinkBoxClientPluginTest {
             concrete.close();
         }
         assertNull(concrete.stage());
+    }
+
+    @Test
+    @DisplayName("multi-instance create/get/has/list/remove/closeAll manages isolated child clients")
+    public void testMultiInstanceClients() {
+        int[] licenseCalls = {0};
+        LinkBoxClientPlugin root = new LinkBoxClientPlugin() {
+            @Override
+            public String functionName() {
+                return "capaiclient";
+            }
+
+            @Override
+            public Object jsApi() {
+                return buildJsApi(() -> licenseCalls[0]++);
+            }
+        };
+        LinkBoxClientPlugin.JsApi api = (LinkBoxClientPlugin.JsApi) root.jsApi();
+
+        try {
+            // Child created before initialize/state receives lifecycle when root initializes later
+            LinkBoxClientPlugin.InstanceJsApi preInit = api.create("box1");
+            assertNotNull(preInit);
+            assertEquals("box1", preInit.id());
+            org.junit.jupiter.api.Assertions.assertSame(preInit, api.create("  box1 "));
+            org.junit.jupiter.api.Assertions.assertSame(preInit, api.get("box1"));
+            assertTrue(api.has("box1"));
+
+            root.initialize(recorder_);
+            root.state(Worker.State.SUCCEEDED);
+
+            LinkBoxClientPlugin.InstanceJsApi postInit = api.create("box2");
+            assertNotNull(postInit);
+            assertEquals("box2", postInit.id());
+            org.junit.jupiter.api.Assertions.assertNotSame(preInit, postInit);
+
+            LinkBoxClientPlugin.InstanceJsApi auto = api.create();
+            assertNotNull(auto);
+            assertEquals("client-1", auto.id());
+            assertEquals(
+                    List.of("box1", "box2", "client-1"),
+                    com.google.gson.JsonParser.parseString(api.list()).getAsJsonArray().asList().stream()
+                            .map(com.google.gson.JsonElement::getAsString).toList());
+
+            // Invalid IDs are rejected with root lastError without disturbing children
+            assertNull(api.create(null));
+            assertNotNull(api.lastError());
+            assertNull(api.create(""));
+            assertNull(api.create("bad\nid"));
+
+            // Children have independent config, error, status, and initialized host logging
+            assertTrue(preInit.setLinkBoxClientConfig("127.0.0.1", 100));
+            assertTrue(postInit.setLinkBoxClientConfig("127.0.0.2", 200));
+            assertTrue(api.setLinkBoxClientConfig("127.0.0.3", 300));
+            assertEquals("127.0.0.1", preInit.getServerAddress());
+            assertEquals(100, preInit.getTimeout());
+            assertEquals("127.0.0.2", postInit.getServerAddress());
+            assertEquals(200, postInit.getTimeout());
+            assertEquals("127.0.0.3", api.getServerAddress());
+            assertEquals(300, api.getTimeout());
+
+            assertFalse(preInit.setLinkBoxClientConfig("300.1.1.1", 100));
+            assertTrue(recorder_.traces().stream().anyMatch(s -> s.startsWith("capaiclient[box1] : ")));
+
+            com.google.gson.JsonObject childStatus = com.google.gson.JsonParser.parseString(postInit.status())
+                    .getAsJsonObject();
+            assertEquals("box2", childStatus.get("id").getAsString());
+            assertEquals("127.0.0.2", childStatus.get("serverAddress").getAsString());
+            assertFalse(childStatus.has("instances"));
+
+            com.google.gson.JsonObject rootStatus = com.google.gson.JsonParser.parseString(api.status())
+                    .getAsJsonObject();
+            assertFalse(rootStatus.has("id"));
+            assertEquals(3, rootStatus.getAsJsonArray("instances").size());
+
+            // InstanceJsApi exposes id() + 40 client methods (39 unique names) and hides factory/host APIs
+            java.util.Set<String> childExposed = java.util.Arrays.stream(preInit.getClass().getMethods())
+                    .filter(m -> m.getDeclaringClass() == preInit.getClass())
+                    .map(java.lang.reflect.Method::getName)
+                    .collect(java.util.stream.Collectors.toSet());
+            assertEquals(
+                    java.util.Set.of(
+                            "id", "licenses", "lastError", "status", "isLinkBoxClientRunning",
+                            "setNotifyClientStart", "setNotifyClientStop", "setNotifyClientRequest",
+                            "setNotifyClientResponse", "setNotifyClientError",
+                            "setLinkBoxClientConfig", "openLinkBoxClient", "closeLinkBoxClient",
+                            "getLocalAddress", "getServerAddress", "getTimeout", "getConnectionPort",
+                            "portClose", "getPortInfo", "initAK", "mnt", "addrAK",
+                            "setAutoATT", "clearAutoATT", "setL1", "getAK", "startDev",
+                            "demoAK", "clearAK", "lock", "unLock", "getLock", "clearLock",
+                            "getErrorCode", "clearErrorCode", "setIPAddr", "setHostAddr",
+                            "reboot", "close"),
+                    childExposed);
+
+            preInit.licenses();
+            assertEquals(1, licenseCalls[0]);
+
+            // JsApi.close() closes default instance only, keeping children alive
+            api.close();
+            assertTrue(api.has("box1"));
+            assertTrue(api.has("box2"));
+
+            assertTrue(api.remove("box1"));
+            assertFalse(api.has("box1"));
+            assertNull(api.get("box1"));
+            assertFalse(api.remove("box1"));
+
+            api.closeAll();
+            assertFalse(api.has("box2"));
+            assertFalse(api.has("client-1"));
+            assertEquals("[]", api.list());
+        } finally {
+            root.close();
+        }
     }
 }
 

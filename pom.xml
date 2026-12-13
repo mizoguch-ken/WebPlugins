@@ -51,8 +51,6 @@
         <module>PluginKit</module>
         <module>CapAiCommon</module>
         <module>CapAiClient</module>
-        <module>CapAiClient2</module>
-        <module>CapAiClient3</module>
         <module>CapAiServer</module>
         <module>Db</module>
         <module>Dbg</module>
