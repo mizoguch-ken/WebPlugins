@@ -10,8 +10,13 @@ import java.net.URI;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -37,8 +42,12 @@ import javafx.scene.web.WebView;
 import javafx.stage.Stage;
 import javafx.stage.StageStyle;
 import javax.imageio.ImageIO;
+import ken.mizoguch.webviewer.plugin.WebAutoDebugBridge;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
 import ken.mizoguch.webviewer.plugin.kit.PluginTheme;
+import ken.mizoguch.webviewer.plugin.kit.ScriptFunction;
+import ken.mizoguch.webviewer.plugin.kit.ScriptValue;
+import netscape.javascript.JSObject;
 
 /**
  * Isolated JavaFX {@link WebView} automation backend running in its own non-modal {@link Stage}
@@ -46,13 +55,133 @@ import ken.mizoguch.webviewer.plugin.kit.PluginTheme;
  */
 final class WebViewBackend implements BrowserBackend {
 
+    /**
+     * Minimal write-only bridge injected temporarily while loading {@code agent.js} onto an
+     * inspected target page so page scripts cannot access {@code window.dbg} or {@code window.webauto}.
+     */
+    public static final class AgentUploadBridge {
+
+        private static final Set<String> ALLOWED_KINDS = Set.of(
+                "log", "net", "result", "inspect", "notice", "record");
+        private static final int MAX_PAYLOAD_CHARS = 262_144;
+
+        private final WebAutoDebugBridge.DebugEventListener listener_;
+        private final AtomicBoolean detached_;
+
+        private AgentUploadBridge(
+                WebAutoDebugBridge.DebugEventListener listener,
+                AtomicBoolean detached) {
+            listener_ = listener;
+            detached_ = detached;
+        }
+
+        public void up(String kind, String json) {
+            if (detached_.get() || (kind == null) || !ALLOWED_KINDS.contains(kind)) {
+                return;
+            }
+            if ((json == null) || json.isEmpty() || (json.length() > MAX_PAYLOAD_CHARS)) {
+                return;
+            }
+            WebAutoDebugBridge.DebugEventListener listener = listener_;
+            if (listener != null) {
+                try {
+                    listener.onAgentMessage(kind, json);
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+    }
+
+    private final class DebugAttachment implements AutoCloseable {
+
+        final String agentSource_;
+        final WebAutoDebugBridge.DebugEventListener listener_;
+        final AtomicBoolean detached_ = new AtomicBoolean(false);
+        final AtomicBoolean recording_ = new AtomicBoolean(false);
+        final AgentUploadBridge uploadBridge_;
+        final ExecutorService notifyExecutor_ = Executors.newSingleThreadExecutor(
+                Thread.ofVirtual().name("webauto-wv-dbg-", 0).factory());
+
+        DebugAttachment(String agentSource, WebAutoDebugBridge.DebugEventListener listener) {
+            agentSource_ = agentSource;
+            listener_ = listener;
+            uploadBridge_ = new AgentUploadBridge(listener, detached_);
+        }
+
+        void notifyNavigated(String url, String title) {
+            if (detached_.get()) {
+                return;
+            }
+            try {
+                notifyExecutor_.execute(() -> {
+                    if (!detached_.get()) {
+                        try {
+                            listener_.onPageNavigated(url, title);
+                        } catch (RuntimeException ignored) {
+                        }
+                    }
+                });
+            } catch (RejectedExecutionException ignored) {
+            }
+        }
+
+        @Override
+        public void close() {
+            if (!detached_.compareAndSet(false, true)) {
+                return;
+            }
+            debugAttachment_.compareAndSet(this, null);
+            runOnFxQuietly(() -> {
+                WebEngine engine = engine_;
+                if (engine != null) {
+                    try {
+                        engine.executeScript(
+                                "if (window.__dbg) {"
+                                + " if (window.__dbg.record) { window.__dbg.record(false); }"
+                                + " if (window.__dbg.exec) { window.__dbg.exec('0', 'unhook', '{}'); }"
+                                + "}");
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            });
+            notifyExecutor_.shutdown();
+        }
+
+        void closeWithSessionClosed(String sessionId) {
+            if (!detached_.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                notifyExecutor_.execute(() -> {
+                    try {
+                        listener_.onSessionClosed(sessionId);
+                    } catch (RuntimeException ignored) {
+                    } finally {
+                        notifyExecutor_.shutdown();
+                    }
+                });
+            } catch (RejectedExecutionException ex) {
+                notifyExecutor_.shutdown();
+            }
+        }
+    }
+
+    private record DialogPolicy(boolean accept, String promptText, boolean once) {
+    }
+
+    private static final int MAX_DIALOG_HISTORY = 32;
+
     private final WebViewerPlugin host_;
     private final SessionConfig config_;
     private final WebAutoPolicy policy_;
     private final Runnable onEmergencyStop_;
+    private final Runnable onOpenDevTools_;
     private final AtomicBoolean closed_ = new AtomicBoolean(false);
     private final AtomicBoolean internallyLoadingBlank_ = new AtomicBoolean(false);
     private final AtomicReference<WebAutoException> pendingPolicyError_ = new AtomicReference<>();
+    private final AtomicReference<DialogPolicy> defaultDialogPolicy_ = new AtomicReference<>();
+    private final AtomicReference<DialogPolicy> dialogPolicy_ = new AtomicReference<>();
+    private final java.util.ArrayDeque<JsonObject> dialogHistory_ = new java.util.ArrayDeque<>(MAX_DIALOG_HISTORY);
 
     private volatile Stage stage_;
     private volatile WebView webView_;
@@ -60,8 +189,10 @@ final class WebViewBackend implements BrowserBackend {
     private volatile Label lblBadge_;
     private volatile Label lblUrl_;
     private volatile Label lblStatus_;
+    private volatile Button btnDevTools_;
     private volatile Button btnStop_;
     private volatile CompletableFuture<Void> activeLoadFuture_;
+    private final AtomicReference<DebugAttachment> debugAttachment_ = new AtomicReference<>();
     private volatile boolean visible_;
     private volatile String themeOverride_;
     private volatile Locale locale_;
@@ -69,7 +200,7 @@ final class WebViewBackend implements BrowserBackend {
     private volatile int viewportHeight_;
 
     WebViewBackend(WebViewerPlugin host, SessionConfig config, Runnable onEmergencyStop) {
-        this(host, config, new WebAutoPolicy(), WebAutoPolicy.DEFAULT_TIMEOUT_MS, CancellationToken.NONE, onEmergencyStop);
+        this(host, config, new WebAutoPolicy(), WebAutoPolicy.DEFAULT_TIMEOUT_MS, CancellationToken.NONE, onEmergencyStop, null);
     }
 
     WebViewBackend(
@@ -79,14 +210,31 @@ final class WebViewBackend implements BrowserBackend {
             long timeoutMs,
             CancellationToken cancel,
             Runnable onEmergencyStop) {
+        this(host, config, policy, timeoutMs, cancel, onEmergencyStop, null);
+    }
+
+    WebViewBackend(
+            WebViewerPlugin host,
+            SessionConfig config,
+            WebAutoPolicy policy,
+            long timeoutMs,
+            CancellationToken cancel,
+            Runnable onEmergencyStop,
+            Runnable onOpenDevTools) {
         host_ = host;
         config_ = config;
         policy_ = (policy != null) ? policy : new WebAutoPolicy();
         onEmergencyStop_ = onEmergencyStop;
+        onOpenDevTools_ = onOpenDevTools;
         visible_ = config.visible();
         locale_ = (host != null) ? host.locale() : Locale.ENGLISH;
         viewportWidth_ = Math.clamp(config.width(), 320, 4096);
         viewportHeight_ = Math.clamp(config.height(), 240, 4096);
+        if (config.autoDismissDialogs()) {
+            DialogPolicy initial = new DialogPolicy(false, null, false);
+            defaultDialogPolicy_.set(initial);
+            dialogPolicy_.set(initial);
+        }
 
         runOnFxAndAwait(() -> initUi(config), timeoutMs, cancel);
     }
@@ -110,6 +258,15 @@ final class WebViewBackend implements BrowserBackend {
 
         Label statusLabel = new Label(WebAutoI18n.get(locale_, "webauto.window.status.ready"));
 
+        Button devToolsBtn = new Button(WebAutoI18n.get(locale_, "webauto.window.devtools"));
+        devToolsBtn.setFocusTraversable(false);
+        devToolsBtn.setTooltip(new Tooltip(WebAutoI18n.get(locale_, "webauto.window.devtoolsTooltip")));
+        devToolsBtn.setOnAction(e -> {
+            if (onOpenDevTools_ != null) {
+                onOpenDevTools_.run();
+            }
+        });
+
         Button stopBtn = new Button(WebAutoI18n.get(locale_, "webauto.window.stop"));
         stopBtn.setFocusTraversable(false);
         stopBtn.setTooltip(new Tooltip(WebAutoI18n.get(locale_, "webauto.window.stopTooltip")));
@@ -119,7 +276,7 @@ final class WebViewBackend implements BrowserBackend {
             }
         });
 
-        HBox topBar = new HBox(8.0, badge, urlLabel, statusLabel, stopBtn);
+        HBox topBar = new HBox(8.0, badge, urlLabel, statusLabel, devToolsBtn, stopBtn);
         topBar.setAlignment(Pos.CENTER_LEFT);
         topBar.setPadding(new Insets(6.0, 10.0, 6.0, 10.0));
         topBar.getStyleClass().add("tool-bar");
@@ -129,23 +286,22 @@ final class WebViewBackend implements BrowserBackend {
         VBox.setVgrow(view, Priority.ALWAYS);
         WebEngine engine = view.getEngine();
         engine.setJavaScriptEnabled(true);
+        if (config.profileDir() != null) {
+            try {
+                java.nio.file.Files.createDirectories(config.profileDir());
+                engine.setUserDataDirectory(config.profileDir().toFile());
+            } catch (IOException ex) {
+                throw new WebAutoException("io", ex.getMessage(), ex);
+            }
+        }
         String sanitizedUa = CdpBrowserLauncher.sanitizeUserAgent(config.userAgent());
         if (sanitizedUa != null) {
             engine.setUserAgent(sanitizedUa);
         }
 
         engine.setCreatePopupHandler(features -> null);
-        if (config.autoDismissDialogs()) {
-            engine.setOnAlert(ev -> logConsole(WebAutoI18n.get(locale_, "webauto.window.alertLogged", ev.getData())));
-            engine.setConfirmHandler(msg -> {
-                logConsole(WebAutoI18n.get(locale_, "webauto.window.confirmLogged", msg));
-                return Boolean.FALSE;
-            });
-            engine.setPromptHandler(data -> {
-                logConsole(WebAutoI18n.get(locale_, "webauto.window.promptLogged",
-                        (data != null) ? data.getMessage() : ""));
-                return null;
-            });
+        if (dialogPolicy_.get() != null) {
+            installDialogHandlers(engine);
         }
         engine.locationProperty().addListener((obs, oldLoc, newLoc) -> {
             String display = ((newLoc == null) || newLoc.isEmpty()) ? "about:blank" : newLoc;
@@ -169,6 +325,16 @@ final class WebViewBackend implements BrowserBackend {
                     } finally {
                         internallyLoadingBlank_.set(false);
                     }
+                    return;
+                }
+            }
+            DebugAttachment att = debugAttachment_.get();
+            if ((att != null) && !att.detached_.get() && !internallyLoadingBlank_.get()) {
+                Worker.State workerState = engine.getLoadWorker().getState();
+                if ((workerState != Worker.State.SCHEDULED)
+                        && (workerState != Worker.State.RUNNING)
+                        && !Objects.equals(oldLoc, newLoc)) {
+                    att.notifyNavigated(display, engine.getTitle());
                 }
             }
         });
@@ -179,6 +345,15 @@ final class WebViewBackend implements BrowserBackend {
                 statusLabel.setText(WebAutoI18n.get(locale_, "webauto.window.status.failed"));
             } else {
                 statusLabel.setText(WebAutoI18n.get(locale_, "webauto.window.status.ready"));
+            }
+            if ((newState == Worker.State.SUCCEEDED) && !internallyLoadingBlank_.get()) {
+                DebugAttachment att = debugAttachment_.get();
+                if ((att != null) && !att.detached_.get()) {
+                    injectAgentLocked(engine, att);
+                    String loc = engine.getLocation();
+                    String display = ((loc == null) || loc.isEmpty()) ? "about:blank" : loc;
+                    att.notifyNavigated(display, engine.getTitle());
+                }
             }
         });
 
@@ -200,6 +375,7 @@ final class WebViewBackend implements BrowserBackend {
         lblBadge_ = badge;
         lblUrl_ = urlLabel;
         lblStatus_ = statusLabel;
+        btnDevTools_ = devToolsBtn;
         btnStop_ = stopBtn;
 
         if (config.visible()) {
@@ -308,6 +484,31 @@ final class WebViewBackend implements BrowserBackend {
     @Override
     public byte[] captureScreenshotPng(boolean fullPage, long timeoutMs, CancellationToken cancel) {
         ensureOpen(cancel);
+        BufferedImage buffered = captureWebViewBufferedImage(timeoutMs, cancel);
+        return encodePng(buffered);
+    }
+
+    @Override
+    public byte[] captureElementScreenshotPng(
+            double x, double y, double width, double height, long timeoutMs, CancellationToken cancel) {
+        ensureOpen(cancel);
+        BufferedImage full = captureWebViewBufferedImage(timeoutMs, cancel);
+        int imgW = full.getWidth();
+        int imgH = full.getHeight();
+        int ix = Math.max(0, (int) Math.floor(x));
+        int iy = Math.max(0, (int) Math.floor(y));
+        int right = Math.min(imgW, (int) Math.ceil(x + width));
+        int bottom = Math.min(imgH, (int) Math.ceil(y + height));
+        int cw = right - ix;
+        int ch = bottom - iy;
+        if ((cw <= 0) || (ch <= 0)) {
+            throw new WebAutoException("dom",
+                    WebAutoI18n.get("webauto.dom.evalFailed", "Target element is outside the viewport bounds"));
+        }
+        return encodePng(full.getSubimage(ix, iy, cw, ch));
+    }
+
+    private BufferedImage captureWebViewBufferedImage(long timeoutMs, CancellationToken cancel) {
         BufferedImage buffered = runOnFxAndAwait(() -> {
             WebView view = webView_;
             Stage stage = stage_;
@@ -337,8 +538,12 @@ final class WebViewBackend implements BrowserBackend {
         if (buffered == null) {
             throw new WebAutoException("dom", WebAutoI18n.get("webauto.session.closed", config_.sessionId()));
         }
+        return buffered;
+    }
+
+    private static byte[] encodePng(BufferedImage image) {
         try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            ImageIO.write(buffered, "png", out);
+            ImageIO.write(image, "png", out);
             return out.toByteArray();
         } catch (IOException ex) {
             throw new WebAutoException("io", ex.getMessage(), ex);
@@ -475,6 +680,265 @@ final class WebViewBackend implements BrowserBackend {
     }
 
     @Override
+    public void setCookies(JsonArray cookies, long timeoutMs, CancellationToken cancel) {
+        ensureOpen(cancel);
+        if ((cookies == null) || cookies.isEmpty()) {
+            return;
+        }
+        JsonArray validatedForJs = new JsonArray();
+        CookieHandler handler = CookieHandler.getDefault();
+        for (int i = 0; i < cookies.size(); i++) {
+            var el = cookies.get(i);
+            if ((el == null) || !el.isJsonObject()) {
+                throw new WebAutoException("validation", WebAutoI18n.get("webauto.cookie.invalid", String.valueOf(el)));
+            }
+            JsonObject c = el.getAsJsonObject();
+            String name = validateCookieToken(JsonUtil.optString(c, "name"), false, "name");
+            String value = validateCookieToken(JsonUtil.optString(c, "value", ""), true, "value");
+            String url = JsonUtil.optString(c, "url");
+            String domain = JsonUtil.optString(c, "domain");
+            String path = JsonUtil.optString(c, "path", "/");
+            if (hasCookieControlChars(path) || path.contains(";")) {
+                throw new WebAutoException("validation", WebAutoI18n.get("webauto.cookie.invalid", "path"));
+            }
+            if ((url != null) && !url.isBlank()) {
+                policy_.validateNavigationUrl(url.trim());
+            }
+            if ((domain != null) && !domain.isBlank()) {
+                policy_.validateCookieDomain(domain.trim());
+            }
+            if ((handler != null) && (url != null) && !url.isBlank()) {
+                try {
+                    StringBuilder hdr = new StringBuilder();
+                    hdr.append(name).append('=').append(value).append("; Path=").append(path);
+                    if ((domain != null) && !domain.isBlank()) {
+                        hdr.append("; Domain=").append(domain.trim());
+                    }
+                    if (JsonUtil.optBoolean(c, "secure", false)) {
+                        hdr.append("; Secure");
+                    }
+                    handler.put(URI.create(url.trim()), Map.of("Set-Cookie", List.of(hdr.toString())));
+                } catch (IOException | RuntimeException ignored) {
+                }
+            }
+            JsonObject norm = new JsonObject();
+            norm.addProperty("name", name);
+            norm.addProperty("value", value);
+            norm.addProperty("path", path);
+            if ((domain != null) && !domain.isBlank()) {
+                norm.addProperty("domain", domain.trim());
+            }
+            if (c.has("secure")) {
+                norm.addProperty("secure", JsonUtil.optBoolean(c, "secure", false));
+            }
+            if (c.has("sameSite")) {
+                String ss = JsonUtil.optString(c, "sameSite");
+                if ((ss != null) && !hasCookieControlChars(ss) && !ss.contains(";")) {
+                    norm.addProperty("sameSite", ss);
+                }
+            }
+            if (c.has("expires")) {
+                Long exp = JsonUtil.optLong(c, "expires");
+                if (exp != null) {
+                    norm.addProperty("expires", exp.longValue());
+                }
+            }
+            validatedForJs.add(norm);
+        }
+        String script = "(function () {\n"
+                + "var LIST = " + WebAutoDomScript.toJsLiteral(validatedForJs) + ";\n"
+                + """
+                    for (var i = 0; i < LIST.length; i++) {
+                        var c = LIST[i];
+                        var line = c.name + '=' + c.value + ';path=' + (c.path || '/');
+                        if (c.domain) { line += ';domain=' + c.domain; }
+                        if (c.secure) { line += ';secure'; }
+                        if (c.sameSite) { line += ';samesite=' + c.sameSite; }
+                        if (typeof c.expires === 'number' && c.expires > 0) {
+                            line += ';expires=' + new Date(c.expires * 1000).toUTCString();
+                        }
+                        document.cookie = line;
+                    }
+                    return JSON.stringify({ ok: true, count: LIST.length });
+                })();
+                """;
+        evaluateJson(script, timeoutMs, cancel);
+    }
+
+    @Override
+    public void deleteCookie(
+            String name, String url, String domain, String path, long timeoutMs, CancellationToken cancel) {
+        ensureOpen(cancel);
+        String safeName = validateCookieToken(name, false, "name");
+        if ((url != null) && !url.isBlank()) {
+            policy_.validateNavigationUrl(url.trim());
+        }
+        if ((domain != null) && !domain.isBlank()) {
+            policy_.validateCookieDomain(domain.trim());
+        }
+        String safePath = ((path != null) && !path.isBlank()) ? path.trim() : "/";
+        if (hasCookieControlChars(safePath) || safePath.contains(";")) {
+            throw new WebAutoException("validation", WebAutoI18n.get("webauto.cookie.invalid", "path"));
+        }
+        String script = "(function () {\n"
+                + "var NAME = " + WebAutoDomScript.toJsLiteral(safeName) + ";\n"
+                + "var REQ_PATH = " + WebAutoDomScript.toJsLiteral(safePath) + ";\n"
+                + "var REQ_DOMAIN = " + WebAutoDomScript.toJsLiteral((domain != null) ? domain.trim() : "") + ";\n"
+                + """
+                    var paths = ['/', REQ_PATH];
+                    var curPath = String((window.location && window.location.pathname) || '/');
+                    if (paths.indexOf(curPath) < 0) { paths.push(curPath); }
+                    var host = String((window.location && window.location.hostname) || '');
+                    var domains = [''];
+                    if (REQ_DOMAIN) { domains.push(REQ_DOMAIN); }
+                    if (host) {
+                        if (domains.indexOf(host) < 0) { domains.push(host); }
+                        if (domains.indexOf('.' + host) < 0) { domains.push('.' + host); }
+                    }
+                    for (var pi = 0; pi < paths.length; pi++) {
+                        for (var di = 0; di < domains.length; di++) {
+                            var domAttr = domains[di] ? (';domain=' + domains[di]) : '';
+                            document.cookie = NAME + '=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=' + paths[pi] + domAttr;
+                        }
+                    }
+                    return JSON.stringify({ ok: true });
+                })();
+                """;
+        evaluateJson(script, timeoutMs, cancel);
+    }
+
+    @Override
+    public void setDialogPolicy(String action, String promptText, boolean once) {
+        String norm = (action != null) ? action.trim().toLowerCase(Locale.ROOT) : "dismiss";
+        if ("manual".equals(norm) || "none".equals(norm)) {
+            dialogPolicy_.set(null);
+            defaultDialogPolicy_.set(null);
+            runOnFxQuietly(() -> {
+                WebEngine engine = engine_;
+                if (engine != null) {
+                    engine.setOnAlert(null);
+                    engine.setConfirmHandler(null);
+                    engine.setPromptHandler(null);
+                }
+            });
+            return;
+        }
+        boolean accept;
+        if ("accept".equals(norm) || "ok".equals(norm) || "true".equals(norm)) {
+            accept = true;
+        } else if ("dismiss".equals(norm) || "cancel".equals(norm) || "false".equals(norm)) {
+            accept = false;
+        } else {
+            throw new WebAutoException("validation", WebAutoI18n.get("webauto.json.fieldString", "action"));
+        }
+        DialogPolicy policy = new DialogPolicy(accept, promptText, once);
+        if (!once) {
+            defaultDialogPolicy_.set(policy);
+        }
+        dialogPolicy_.set(policy);
+        runOnFxQuietly(() -> {
+            WebEngine engine = engine_;
+            if (engine != null) {
+                installDialogHandlers(engine);
+            }
+        });
+    }
+
+    @Override
+    public JsonArray getDialogsJson() {
+        JsonArray arr = new JsonArray();
+        synchronized (dialogHistory_) {
+            for (JsonObject entry : dialogHistory_) {
+                arr.add(entry.deepCopy());
+            }
+        }
+        return arr;
+    }
+
+    private void installDialogHandlers(WebEngine engine) {
+        if (engine == null) {
+            return;
+        }
+        engine.setOnAlert(ev -> {
+            String msg = (ev != null) ? ev.getData() : "";
+            consumeDialogPolicy();
+            recordDialog("alert", msg, "accept", null);
+            logConsole(WebAutoI18n.get(locale_, "webauto.window.alertLogged", msg));
+        });
+        engine.setConfirmHandler(msg -> {
+            DialogPolicy p = consumeDialogPolicy();
+            boolean accept = (p != null) && p.accept();
+            recordDialog("confirm", msg, accept ? "accept" : "dismiss", null);
+            logConsole(WebAutoI18n.get(locale_, "webauto.window.confirmLogged", msg));
+            return Boolean.valueOf(accept);
+        });
+        engine.setPromptHandler(data -> {
+            DialogPolicy p = consumeDialogPolicy();
+            String msg = (data != null) ? data.getMessage() : "";
+            boolean accept = (p != null) && p.accept();
+            String reply = null;
+            if (accept) {
+                reply = (p.promptText() != null)
+                        ? p.promptText()
+                        : ((data != null) ? data.getDefaultValue() : "");
+            }
+            recordDialog("prompt", msg, accept ? "accept" : "dismiss", reply);
+            logConsole(WebAutoI18n.get(locale_, "webauto.window.promptLogged", msg));
+            return reply;
+        });
+    }
+
+    private DialogPolicy consumeDialogPolicy() {
+        DialogPolicy cur = dialogPolicy_.getAndUpdate(
+                p -> ((p != null) && p.once()) ? defaultDialogPolicy_.get() : p);
+        return cur;
+    }
+
+    private void recordDialog(String type, String message, String handledAction, String promptText) {
+        JsonObject entry = new JsonObject();
+        entry.addProperty("type", (type != null) ? type : "alert");
+        entry.addProperty("message", (message != null) ? message : "");
+        entry.addProperty("handledAction", handledAction);
+        if (promptText != null) {
+            entry.addProperty("promptText", promptText);
+        }
+        entry.addProperty("timestamp", System.currentTimeMillis());
+        synchronized (dialogHistory_) {
+            while (dialogHistory_.size() >= MAX_DIALOG_HISTORY) {
+                dialogHistory_.removeFirst();
+            }
+            dialogHistory_.addLast(entry);
+        }
+    }
+
+    private static String validateCookieToken(String raw, boolean allowEmpty, String fieldName) {
+        if (raw == null) {
+            throw new WebAutoException("validation", WebAutoI18n.get("webauto.cookie.invalid", fieldName));
+        }
+        String s = allowEmpty ? raw : raw.trim();
+        if ((!allowEmpty && s.isEmpty()) || hasCookieControlChars(s) || s.contains(";")) {
+            throw new WebAutoException("validation", WebAutoI18n.get("webauto.cookie.invalid", fieldName));
+        }
+        if (!allowEmpty && (s.contains("=") || s.contains(",") || s.chars().anyMatch(Character::isWhitespace))) {
+            throw new WebAutoException("validation", WebAutoI18n.get("webauto.cookie.invalid", fieldName));
+        }
+        return s;
+    }
+
+    private static boolean hasCookieControlChars(String s) {
+        if (s == null) {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if ((ch == '\r') || (ch == '\n') || (ch == '\0')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
     public void show() {
         visible_ = true;
         runOnFxQuietly(() -> {
@@ -524,6 +988,13 @@ final class WebViewBackend implements BrowserBackend {
             if (lblBadge_ != null) {
                 lblBadge_.setText(WebAutoI18n.get(locale_, "webauto.window.badge"));
             }
+            if (btnDevTools_ != null) {
+                btnDevTools_.setText(WebAutoI18n.get(locale_, "webauto.window.devtools"));
+                Tooltip tip = btnDevTools_.getTooltip();
+                if (tip != null) {
+                    tip.setText(WebAutoI18n.get(locale_, "webauto.window.devtoolsTooltip"));
+                }
+            }
             if (btnStop_ != null) {
                 btnStop_.setText(WebAutoI18n.get(locale_, "webauto.window.stop"));
                 Tooltip tip = btnStop_.getTooltip();
@@ -538,9 +1009,114 @@ final class WebViewBackend implements BrowserBackend {
     }
 
     @Override
+    public AutoCloseable attachDebugger(String agentSource, WebAutoDebugBridge.DebugEventListener listener) {
+        if ((agentSource == null) || agentSource.isBlank() || (listener == null) || closed_.get()) {
+            return () -> {
+            };
+        }
+        DebugAttachment attachment = new DebugAttachment(agentSource, listener);
+        DebugAttachment previous = debugAttachment_.getAndSet(attachment);
+        if (previous != null) {
+            previous.close();
+        }
+        runOnFxQuietly(() -> {
+            if (!closed_.get() && !attachment.detached_.get()) {
+                injectAgentLocked(engine_, attachment);
+            }
+        });
+        return attachment;
+    }
+
+    @Override
+    public boolean dispatchAgentCommand(String id, String name, String argsJson) {
+        DebugAttachment att = debugAttachment_.get();
+        if (closed_.get() || (att == null) || att.detached_.get()
+                || (id == null) || !ScriptFunction.isValid(name)) {
+            return false;
+        }
+        String safeArgs = (argsJson != null) ? argsJson : "{}";
+        runOnFxQuietly(() -> {
+            WebEngine engine = engine_;
+            if (closed_.get() || att.detached_.get() || (engine == null)) {
+                return;
+            }
+            try {
+                Object alive = engine.executeScript("Boolean(window.__dbg && window.__dbg.alive)");
+                if (!Boolean.TRUE.equals(alive)) {
+                    injectAgentLocked(engine, att);
+                }
+                engine.executeScript(
+                        "if (window.__dbg && window.__dbg.exec) {"
+                        + " window.__dbg.exec(" + ScriptValue.literal(id, 256)
+                        + "," + ScriptValue.literal(name, 256)
+                        + "," + ScriptValue.literal(safeArgs, 262_144) + "); }");
+            } catch (RuntimeException ignored) {
+            }
+        });
+        return true;
+    }
+
+    @Override
+    public boolean setDebuggerRecording(boolean active) {
+        DebugAttachment att = debugAttachment_.get();
+        if (closed_.get() || (att == null) || att.detached_.get()) {
+            return false;
+        }
+        att.recording_.set(active);
+        runOnFxQuietly(() -> {
+            WebEngine engine = engine_;
+            if (closed_.get() || att.detached_.get() || (engine == null)) {
+                return;
+            }
+            try {
+                Object alive = engine.executeScript("Boolean(window.__dbg && window.__dbg.alive)");
+                if (!Boolean.TRUE.equals(alive)) {
+                    injectAgentLocked(engine, att);
+                } else {
+                    engine.executeScript(
+                            "if (window.__dbg && window.__dbg.record) { window.__dbg.record(" + active + "); }");
+                }
+            } catch (RuntimeException ignored) {
+            }
+        });
+        return true;
+    }
+
+    private static void injectAgentLocked(WebEngine engine, DebugAttachment att) {
+        if ((engine == null) || (att == null) || att.detached_.get()) {
+            return;
+        }
+        try {
+            Object window = engine.executeScript("window");
+            if (window instanceof JSObject obj) {
+                obj.setMember("__dbg_bridge_init", att.uploadBridge_);
+            }
+            try {
+                engine.executeScript(att.agentSource_);
+            } finally {
+                if (window instanceof JSObject obj) {
+                    try {
+                        obj.removeMember("__dbg_bridge_init");
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            }
+            engine.executeScript("if (window.__dbg) { window.__dbg.hook(true); }");
+            if (att.recording_.get()) {
+                engine.executeScript("if (window.__dbg && window.__dbg.record) { window.__dbg.record(true); }");
+            }
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    @Override
     public void close() {
         if (!closed_.compareAndSet(false, true)) {
             return;
+        }
+        DebugAttachment att = debugAttachment_.getAndSet(null);
+        if (att != null) {
+            att.closeWithSessionClosed(config_.sessionId());
         }
         Stage stage = stage_;
         WebEngine engine = engine_;
@@ -611,13 +1187,14 @@ final class WebViewBackend implements BrowserBackend {
                         sawActive[0] = true;
                         return;
                     }
-                    ChangeListener<Worker.State> self = listenerRef.get();
                     if (newVal == Worker.State.SUCCEEDED) {
+                        ChangeListener<Worker.State> self = listenerRef.getAndSet(null);
                         if (self != null) {
                             worker.stateProperty().removeListener(self);
                         }
                         loadFuture.complete(null);
                     } else if (newVal == Worker.State.FAILED) {
+                        ChangeListener<Worker.State> self = listenerRef.getAndSet(null);
                         if (self != null) {
                             worker.stateProperty().removeListener(self);
                         }
@@ -633,6 +1210,7 @@ final class WebViewBackend implements BrowserBackend {
                         loadFuture.completeExceptionally(new WebAutoException("navigation", msg, ex));
                     } else if (newVal == Worker.State.CANCELLED) {
                         if (sawActive[0] || !loadFuture.isDone()) {
+                            ChangeListener<Worker.State> self = listenerRef.getAndSet(null);
                             if (self != null) {
                                 worker.stateProperty().removeListener(self);
                             }
@@ -650,11 +1228,17 @@ final class WebViewBackend implements BrowserBackend {
                 try {
                     boolean sameDoc = fxAction.executeAndIsSameDoc();
                     if (sameDoc && !worker.isRunning()) {
-                        worker.stateProperty().removeListener(listener);
+                        ChangeListener<Worker.State> self = listenerRef.getAndSet(null);
+                        if (self != null) {
+                            worker.stateProperty().removeListener(self);
+                        }
                         loadFuture.complete(null);
                     }
                 } catch (RuntimeException ex) {
-                    worker.stateProperty().removeListener(listener);
+                    ChangeListener<Worker.State> self = listenerRef.getAndSet(null);
+                    if (self != null) {
+                        worker.stateProperty().removeListener(self);
+                    }
                     loadFuture.completeExceptionally(ex);
                 }
             });
@@ -692,7 +1276,7 @@ final class WebViewBackend implements BrowserBackend {
         } finally {
             activeLoadFuture_ = null;
             cancelHook.close();
-            ChangeListener<Worker.State> listener = listenerRef.get();
+            ChangeListener<Worker.State> listener = listenerRef.getAndSet(null);
             Worker<Void> worker = workerRef.get();
             if ((listener != null) && (worker != null)) {
                 runOnFxQuietly(() -> worker.stateProperty().removeListener(listener));

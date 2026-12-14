@@ -3,6 +3,7 @@ package ken.mizoguch.webviewer.webauto;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -32,6 +33,7 @@ final class LlmAgentRunner {
             When the goal is complete or confirmed impossible, call browser_done with your final answer and any extracted JSON data.""";
 
     private static final JsonArray CANONICAL_TOOLS = buildCanonicalTools();
+    private static final String CANONICAL_TOOLS_JSON = JsonUtil.GSON_COMPACT.toJson(CANONICAL_TOOLS);
 
     private final BrowserSessionManager sessions_;
     private final WebAutoPolicy policy_;
@@ -53,7 +55,7 @@ final class LlmAgentRunner {
     }
 
     String toolsSchemaJson() {
-        return JsonUtil.GSON_COMPACT.toJson(CANONICAL_TOOLS);
+        return CANONICAL_TOOLS_JSON;
     }
 
     String executeToolAsJson(
@@ -259,18 +261,37 @@ final class LlmAgentRunner {
                         timeoutMs, cancel);
                 case "browser_click" -> sessions_.click(
                         sessionId, JsonUtil.optString(safeArgs, "target", ""), timeoutMs, cancel);
+                case "browser_hover" -> sessions_.hover(
+                        sessionId, JsonUtil.optString(safeArgs, "target", ""), null, timeoutMs, cancel);
+                case "browser_double_click" -> sessions_.click(
+                        sessionId, JsonUtil.optString(safeArgs, "target", ""),
+                        "left", 2, List.of(), null, timeoutMs, cancel);
+                case "browser_right_click" -> sessions_.click(
+                        sessionId, JsonUtil.optString(safeArgs, "target", ""),
+                        "right", 1, List.of(), null, timeoutMs, cancel);
+                case "browser_drag_and_drop" -> sessions_.dragAndDrop(
+                        sessionId,
+                        JsonUtil.optString(safeArgs, "source", ""),
+                        JsonUtil.optString(safeArgs, "target", ""),
+                        5, null, timeoutMs, cancel);
                 case "browser_type" -> sessions_.type(
                         sessionId,
                         JsonUtil.optString(safeArgs, "target", ""),
                         JsonUtil.optString(safeArgs, "text", ""),
                         JsonUtil.optBoolean(safeArgs, "clear", true),
                         JsonUtil.optBoolean(safeArgs, "submit", false),
+                        JsonUtil.optLong(safeArgs, "delayMs", 0L),
+                        null,
                         timeoutMs, cancel);
-                case "browser_select" -> sessions_.select(
-                        sessionId,
-                        JsonUtil.optString(safeArgs, "target", ""),
-                        JsonUtil.optString(safeArgs, "value", ""),
-                        timeoutMs, cancel);
+                case "browser_select" -> {
+                    JsonElement valEl = safeArgs.has("values")
+                            ? safeArgs.get("values")
+                            : (safeArgs.has("value") ? safeArgs.get("value") : new JsonPrimitive(""));
+                    yield sessions_.select(
+                            sessionId,
+                            JsonUtil.optString(safeArgs, "target", ""),
+                            valEl, null, timeoutMs, cancel);
+                }
                 case "browser_check" -> sessions_.check(
                         sessionId,
                         JsonUtil.optString(safeArgs, "target", ""),
@@ -289,6 +310,7 @@ final class LlmAgentRunner {
                     JsonElement schema = safeArgs.has("schema") ? safeArgs.get("schema")
                             : ((safeArgs.has("fields") || safeArgs.has("table") || safeArgs.has("target")
                                     || safeArgs.has("attr") || safeArgs.has("html")
+                                    || safeArgs.has("checked") || safeArgs.has("selected")
                                     || safeArgs.has("all") || safeArgs.has("limit"))
                                             ? safeArgs
                                             : safeArgs.get("selector"));
@@ -303,11 +325,30 @@ final class LlmAgentRunner {
                     yield sessions_.screenshot(
                             sessionId,
                             JsonUtil.optBoolean(safeArgs, "fullPage", false),
+                            JsonUtil.optString(safeArgs, "target"),
+                            null,
                             savePath,
                             Boolean.valueOf(JsonUtil.optBoolean(safeArgs, "includeDataUrl", false)),
                             timeoutMs, cancel);
                 }
                 case "browser_back" -> sessions_.back(sessionId, timeoutMs, cancel);
+                case "browser_switch_frame" -> sessions_.switchFrame(
+                        sessionId, JsonUtil.optString(safeArgs, "target", ""), timeoutMs, cancel);
+                case "browser_handle_dialog" -> sessions_.setDialogPolicy(sessionId, safeArgs);
+                case "browser_tabs" -> {
+                    String tabAct = JsonUtil.optString(safeArgs, "action", "list").trim().toLowerCase(Locale.ROOT);
+                    yield switch (tabAct) {
+                        case "new" -> sessions_.newTab(
+                                sessionId,
+                                JsonUtil.optString(safeArgs, "url", "about:blank"),
+                                JsonUtil.optBoolean(safeArgs, "switch", true),
+                                timeoutMs, cancel);
+                        case "switch" -> sessions_.switchTab(sessionId, safeArgs, timeoutMs, cancel);
+                        case "close" -> sessions_.closeTab(
+                                sessionId, JsonUtil.optString(safeArgs, "tabId"), timeoutMs, cancel);
+                        default -> sessions_.tabs(sessionId, timeoutMs, cancel);
+                    };
+                }
                 case "browser_done" -> {
                     JsonObject out = new JsonObject();
                     out.addProperty("ok", true);
@@ -349,22 +390,28 @@ final class LlmAgentRunner {
             return true;
         }
         String lowerName = toolName.toLowerCase(Locale.ROOT);
-        String target = JsonUtil.optString(args, "target", JsonUtil.optString(args, "url", ""));
-        String text = JsonUtil.optString(args, "text", "");
-        String value = JsonUtil.optString(args, "value", "");
-        String key = JsonUtil.optString(args, "key", "");
-        String label = null;
-        String domText = null;
-        String href = null;
-        if (args.has("target") && (target != null) && !target.isBlank()) {
-            JsonObject inspected = sessions_.inspectTarget(sessionId, target, 0L, cancel);
-            label = JsonUtil.optString(inspected, "label", null);
-            domText = JsonUtil.optString(inspected, "text", null);
-            href = JsonUtil.optString(inspected, "href", null);
-        }
         boolean actionMatch = (confirmActions != null) && (confirmActions.contains(lowerName)
                 || (lowerName.startsWith("browser_") && confirmActions.contains(lowerName.substring(8))));
-        String keywordMatch = policy_.matchesConfirmKeyword(target, text, value, key, label, domText, href);
+        if (!actionMatch && !policy_.hasConfirmKeywords()) {
+            return true;
+        }
+        String target = JsonUtil.optString(args, "target", JsonUtil.optString(args, "url", ""));
+        String keywordMatch = null;
+        if (policy_.hasConfirmKeywords()) {
+            String source = JsonUtil.optString(args, "source", "");
+            String text = JsonUtil.optString(args, "text", "");
+            String value = JsonUtil.optString(args, "value", "");
+            String key = JsonUtil.optString(args, "key", "");
+            String promptText = JsonUtil.optString(args, "promptText", "");
+            keywordMatch = policy_.matchesConfirmKeyword(target, source, text, value, key, promptText);
+            if ((keywordMatch == null) && !actionMatch && args.has("target") && (target != null) && !target.isBlank()) {
+                JsonObject inspected = sessions_.inspectTarget(sessionId, target, 0L, cancel);
+                String label = JsonUtil.optString(inspected, "label", null);
+                String domText = JsonUtil.optString(inspected, "text", null);
+                String href = JsonUtil.optString(inspected, "href", null);
+                keywordMatch = policy_.matchesConfirmKeyword(label, domText, href);
+            }
+        }
         if (!actionMatch && (keywordMatch == null)) {
             return true;
         }
@@ -408,36 +455,60 @@ final class LlmAgentRunner {
                 prop("url", "string", "Target URL to open", true)));
         arr.add(toolDef("browser_snapshot", "Observe current URL, title, interactive element refs (e1, e2, ...), and page text.",
                 prop("maxElements", "integer", "Max elements to list (default 100)", false)));
-        arr.add(toolDef("browser_click", "Click a button, link, or control by ref (e.g. e3), CSS selector, text=..., or xpath=....",
+        arr.add(toolDef("browser_click", "Click a button, link, or control by ref (e.g. e3), CSS selector, label=..., placeholder=..., role=..., text=..., or xpath=....",
+                prop("target", "string", "Element ref (e1), CSS selector, label=..., placeholder=..., role=..., text=..., or xpath=...", true)));
+        arr.add(toolDef("browser_hover", "Move the pointer over an element to open hover menus or tooltips.",
                 prop("target", "string", "Element ref (e1), CSS selector, text=..., or xpath=...", true)));
-        arr.add(toolDef("browser_type", "Type text into an input or editable element.",
-                prop("target", "string", "Input element ref or selector", true),
+        arr.add(toolDef("browser_double_click", "Double-click an element.",
+                prop("target", "string", "Element ref (e1), CSS selector, text=..., or xpath=...", true)));
+        arr.add(toolDef("browser_right_click", "Right-click an element to trigger a context menu.",
+                prop("target", "string", "Element ref (e1), CSS selector, text=..., or xpath=...", true)));
+        arr.add(toolDef("browser_drag_and_drop", "Drag a source element onto a destination target element.",
+                prop("source", "string", "Source element ref or selector", true),
+                prop("target", "string", "Destination element ref or selector", true)));
+        arr.add(toolDef("browser_type", "Type text into an input, textarea, contenteditable, or label= target.",
+                prop("target", "string", "Input element ref, selector, label=..., placeholder=..., or role=...", true),
                 prop("text", "string", "Text to enter", true),
                 prop("clear", "boolean", "Clear existing value before typing (default true)", false),
-                prop("submit", "boolean", "Press Enter / submit form after typing", false)));
-        arr.add(toolDef("browser_select", "Choose an option from a <select> dropdown by value or visible label.",
-                prop("target", "string", "Select element ref or selector", true),
-                prop("value", "string", "Option value or label", true)));
-        arr.add(toolDef("browser_check", "Set checkbox or radio checked state.",
-                prop("target", "string", "Checkbox/radio ref or selector", true),
+                prop("submit", "boolean", "Press Enter / submit form after typing", false),
+                prop("delayMs", "integer", "Optional per-character keystroke delay in ms", false)));
+        arr.add(toolDef("browser_select", "Choose an option from <select>, <input list> datalist, or custom ARIA combobox/listbox by value, visible label, or index=N.",
+                prop("target", "string", "Select, datalist input, or ARIA combobox/listbox ref or selector", true),
+                prop("value", "string", "Option value, label, or index=N", true)));
+        arr.add(toolDef("browser_check", "Set native checkbox/radio, <label>, or ARIA checkbox/switch/radio checked state.",
+                prop("target", "string", "Checkbox, radio, switch, or label ref or selector", true),
                 prop("checked", "boolean", "Desired checked state (default true)", false)));
-        arr.add(toolDef("browser_press", "Press a keyboard key such as Enter, Tab, Escape, or ArrowDown.",
-                prop("key", "string", "Key name (Enter, Tab, Escape, ...)", true)));
+        arr.add(toolDef("browser_press", "Press a keyboard key or shortcut such as Enter, Tab, Control+a, Shift+Tab, or Escape.",
+                prop("key", "string", "Key name or chord (Enter, Tab, Control+a, ...)", true)));
         arr.add(toolDef("browser_scroll", "Scroll the viewport or scroll a specific element into view.",
                 prop("direction", "string", "down, up, top, bottom, left, or right", false),
                 prop("amount", "integer", "Pixels to scroll (default 500)", false),
                 prop("target", "string", "Optional element ref or selector to scroll into view", false)));
-        arr.add(toolDef("browser_wait", "Wait until a selector is visible/hidden or text/URL matches.",
-                prop("target", "string", "Optional element ref or selector", false),
-                prop("state", "string", "visible, hidden, or attached", false),
+        arr.add(toolDef("browser_wait", "Wait until an element, text/textGone, checked/enabled state, URL, or networkIdle condition is met.",
+                prop("target", "string", "Optional element ref, CSS selector, label=..., placeholder=..., or role=...", false),
+                prop("state", "string", "visible, hidden, attached, detached, enabled, or disabled", false),
                 prop("text", "string", "Text that must appear on the page", false),
-                prop("urlContains", "string", "Substring that must appear in URL", false)));
-        arr.add(toolDef("browser_extract", "Extract structured text, attributes, or table rows via CSS/table schema.",
-                prop("selector", "string", "CSS selector, text=..., or xpath=...", false),
+                prop("textGone", "string", "Text that must disappear from the page", false),
+                prop("urlContains", "string", "Substring that must appear in URL", false),
+                prop("networkIdle", "boolean", "Wait for network requests to finish and stay idle", false)));
+        arr.add(toolDef("browser_extract", "Extract structured text, attributes, checked/selected state, or table rows via CSS/table schema.",
+                prop("selector", "string", "CSS selector, label=..., placeholder=..., role=..., text=..., or xpath=...", false),
                 prop("table", "string", "Optional table selector to extract rows", false)));
-        arr.add(toolDef("browser_screenshot", "Capture PNG screenshot of the active viewport or full page.",
-                prop("fullPage", "boolean", "Capture full scrollable page when supported", false)));
+        arr.add(toolDef("browser_screenshot", "Capture PNG screenshot of the viewport, full page, or a specific element.",
+                prop("fullPage", "boolean", "Capture full scrollable page when supported", false),
+                prop("target", "string", "Optional element ref or selector to capture", false)));
         arr.add(toolDef("browser_back", "Navigate back one history entry."));
+        arr.add(toolDef("browser_switch_frame", "Enter a same-origin iframe by selector/name/index, or pass \"main\" or \"parent\" to return.",
+                prop("target", "string", "Frame CSS selector, name=..., 0-based index, \"parent\", or \"main\"", true)));
+        arr.add(toolDef("browser_handle_dialog", "Configure automatic accept/dismiss behavior for browser alert/confirm/prompt dialogs.",
+                prop("action", "string", "accept or dismiss", true),
+                prop("promptText", "string", "Optional reply text for prompt() dialogs", false),
+                prop("once", "boolean", "Apply only to the next dialog then revert", false)));
+        arr.add(toolDef("browser_tabs", "List, open, switch, or close browser tabs (multi-tab on CDP sessions).",
+                prop("action", "string", "list, new, switch, or close", true),
+                prop("url", "string", "URL for action=\"new\"", false),
+                prop("tabId", "string", "Target tabId for switch or close", false),
+                prop("index", "integer", "0-based tab index for switch", false)));
         arr.add(toolDef("browser_done", "Call when the goal is completed or cannot be completed.",
                 prop("answer", "string", "Final summary/answer for the caller", true),
                 prop("data", "object", "Optional structured JSON result data", false)));

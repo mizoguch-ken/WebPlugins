@@ -1,11 +1,7 @@
 package ken.mizoguch.webviewer.webauto;
 
 import com.google.gson.JsonObject;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
@@ -13,8 +9,6 @@ import java.nio.file.Path;
  * deterministic JSON business workflows (including hybrid {@code llmDecide} steps).
  */
 public final class WorkflowApi {
-
-    private static final long MAX_WORKFLOW_FILE_BYTES = 8L * 1024L * 1024L;
 
     private final WebAuto owner_;
     private final BrowserSessionManager sessions_;
@@ -70,7 +64,7 @@ public final class WorkflowApi {
         try {
             sessions_.requireSession(sessionId);
             Path resolved = sessions_.requireSandboxPath(path);
-            String json = readUtf8Bounded(resolved, MAX_WORKFLOW_FILE_BYTES,
+            String json = WorkflowDataCodec.readUtf8Bounded(resolved, WorkflowDataCodec.MAX_READ_BYTES,
                     WebAutoI18n.get("webauto.ctx.workflowFile"));
             JsonObject workflow = JsonUtil.parseObject(json, WebAutoI18n.get("webauto.ctx.workflow"));
             JsonObject options = ((optionsJson == null) || optionsJson.trim().isEmpty())
@@ -88,28 +82,5 @@ public final class WorkflowApi {
             owner_.logException(ex);
             return null;
         }
-    }
-
-    private static String readUtf8Bounded(Path file, long maxBytes, String label) throws IOException {
-        if (!Files.isRegularFile(file)) {
-            throw new IOException(WebAutoI18n.get("webauto.sandbox.notRegularFile", label, file.getFileName()));
-        }
-        if (Files.size(file) > maxBytes) {
-            throw new IOException(WebAutoI18n.get("webauto.sandbox.exceedsMaxBytes", label, maxBytes));
-        }
-        ByteArrayOutputStream out = new ByteArrayOutputStream(4096);
-        byte[] buf = new byte[8192];
-        long total = 0L;
-        try (InputStream in = Files.newInputStream(file)) {
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                total += n;
-                if (total > maxBytes) {
-                    throw new IOException(WebAutoI18n.get("webauto.sandbox.exceedsMaxBytes", label, maxBytes));
-                }
-                out.write(buf, 0, n);
-            }
-        }
-        return out.toString(StandardCharsets.UTF_8);
     }
 }

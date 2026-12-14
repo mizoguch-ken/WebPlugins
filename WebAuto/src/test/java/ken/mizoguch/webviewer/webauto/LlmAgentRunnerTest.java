@@ -177,7 +177,7 @@ class LlmAgentRunnerTest {
 
                 // Tool schema verification (savePath omitted from autonomous screenshot tool)
                 JsonArray schema = JsonUtil.parseArray(webAuto.tools().schema(), "tools");
-                assertEquals(13, schema.size());
+                assertEquals(20, schema.size());
                 JsonObject screenshotTool = null;
                 for (int i = 0; i < schema.size(); i++) {
                     JsonObject obj = schema.get(i).getAsJsonObject();
@@ -214,6 +214,22 @@ class LlmAgentRunnerTest {
                 String toolTask = webAuto.tools().execute("anth", "browser_navigate", "{\"url\":\"https://example.com\"}");
                 JsonObject toolDone = WorkflowEngineTest.awaitTaskEvent(webAuto, events, toolTask, "done");
                 assertTrue(toolDone.getAsJsonObject("result").get("ok").getAsBoolean());
+
+                events.clear();
+                String hoverTask = webAuto.tools().execute("anth", "browser_hover", "{\"target\":\"#menu\"}");
+                JsonObject hoverDone = WorkflowEngineTest.awaitTaskEvent(webAuto, events, hoverTask, "done");
+                assertTrue(hoverDone.getAsJsonObject("result").get("hovered").getAsBoolean());
+
+                events.clear();
+                String dlgTask = webAuto.tools().execute("anth", "browser_handle_dialog",
+                        "{\"action\":\"accept\",\"promptText\":\"yes\",\"once\":true}");
+                JsonObject dlgDone = WorkflowEngineTest.awaitTaskEvent(webAuto, events, dlgTask, "done");
+                assertEquals("accept", dlgDone.getAsJsonObject("result").get("action").getAsString());
+
+                events.clear();
+                String tabsTask = webAuto.tools().execute("anth", "browser_tabs", "{\"action\":\"list\"}");
+                JsonObject tabsDone = WorkflowEngineTest.awaitTaskEvent(webAuto, events, tabsTask, "done");
+                assertTrue(tabsDone.getAsJsonObject("result").getAsJsonArray("tabs").size() >= 1);
 
                 // Anthropic profile + vision screenshot
                 webAuto.agent().setProfile("claude", """

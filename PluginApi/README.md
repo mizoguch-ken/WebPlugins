@@ -42,7 +42,7 @@ Package: `ken.mizoguch.webviewer.plugin`
 
 | Value / 定数 | Behavior in Popup `WebViewer` Windows / ポップアップウィンドウでの動作 |
 | :--- | :--- |
-| **`ISOLATED`** | Calls `createPopupInstance()` to construct a dedicated plug-in instance owned and closed by the popup window (used by `Db`, `Dbg`, `File`, `Ftp`, `Jasper`, `Llm`, `Printer`, `WebAuto`).<br>ポップアップごとに `createPopupInstance()` で独立インスタンスを生成・終了時に解放します。 |
+| **`ISOLATED`** | Calls `createPopupInstance()` to construct a dedicated plug-in instance owned and closed by the popup window (used by `Db`, `File`, `Ftp`, `Jasper`, `Llm`, `Printer`, `WebAuto`, plus DecoTofu's built-in `Dbg`).<br>ポップアップごとに `createPopupInstance()` で独立インスタンスを生成・終了時に解放します。 |
 | **`SHARED`** *(default)* | Reuses the parent window's plug-in instance without transferring close ownership (`CapAi*`, `OnlineArt`, `Serial`, `WebCam`).<br>親ウィンドウのインスタンスを共有し、クローズ所有権は移譲しません。 |
 | **`NONE`** | Excludes the plug-in from popup windows.<br>ポップアップウィンドウからは除外されます。 |
 
@@ -79,6 +79,12 @@ Package: `ken.mizoguch.webviewer.plugin`
 | `default String theme()` | Active host theme id (`"dark"` or `"light"`, defaulting via system property `decotofu.theme`).<br>現在のテーマ ID（`"light"` / `"dark"`）を返します。 |
 | `default String themeStylesheetUrl()` | External URL of the host application's active JavaFX theme stylesheet, or `null` when unavailable.<br>ホスト側アクティブ JavaFX テーマ CSS の URL（取得不可時は `null`）を返します。 |
 | `default void onThemeChanged(String theme)` | Called on the FX Application Thread when host visual theme switches (`"light"` / `"dark"`).<br>実行時にテーマが切り替わった際に呼び出されます。 |
+| `default WebViewerPlugin findPlugin(String functionName)` | Resolves a peer plug-in bound to the same host window (including matching isolated popup instances) by `functionName`, or `null` when absent.<br>同一ホストウィンドウ上の別プラグイン（分離ポップアップ内の対応インスタンスを含む）を `functionName` で検索します。 |
+
+### Inter-Plugin Capabilities / プラグイン間連携 SPI
+
+* **`WebViewerDebugHost`** (`openForAutomationSession(String sessionId, String initialTab)`): Implemented by a debugger plug-in (such as DecoTofu's built-in `Dbg`) so automation plug-ins can open DevTools attached to an automation session.<br>デバッガー（DecoTofu 組み込み `Dbg` 等）が実装し、自動化セッションに接続した DevTools を開くための SPI です。
+* **`WebAutoDebugBridge`**: Non-blocking bridge contract (nested `DebugEventListener` + session, navigation, `attachDebugger`, `dispatchAgentCommand`, `setSessionRecording`, workflow/step/snapshot/target-test/confirm/event-listener methods using `java.base` types only) implemented by automation plug-ins (such as `WebAuto`).<br>自動化プラグイン（`WebAuto` 等）が実装する非同期ブリッジ SPI です。
 
 ---
 

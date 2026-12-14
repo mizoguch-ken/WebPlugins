@@ -3,6 +3,8 @@ package ken.mizoguch.webviewer.webauto;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 import javafx.concurrent.Worker.State;
 import javafx.scene.web.WebEngine;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
@@ -29,6 +31,7 @@ final class EventDispatcher {
     private final WebViewerPlugin host_;
     private final EventSink sink_;
     private final ScriptNotifier eventNotifier_;
+    private final CopyOnWriteArrayList<Consumer<String>> internalListeners_ = new CopyOnWriteArrayList<>();
     private final Object stateLock_ = new Object();
     private boolean pageWasReady_;
 
@@ -40,14 +43,6 @@ final class EventDispatcher {
 
     void setEventFunction(String func) {
         eventNotifier_.setFunction(func);
-    }
-
-    String eventFunction() {
-        return eventNotifier_.function();
-    }
-
-    int pendingCount() {
-        return eventNotifier_.pending();
     }
 
     void attachEngine(WebEngine engine) {
@@ -73,6 +68,16 @@ final class EventDispatcher {
         }
         eventNotifier_.setFunction(null);
         eventNotifier_.clear();
+        internalListeners_.clear();
+    }
+
+    AutoCloseable addInternalListener(Consumer<String> listener) {
+        if (listener == null) {
+            return () -> {
+            };
+        }
+        internalListeners_.add(listener);
+        return () -> internalListeners_.remove(listener);
     }
 
     void emitStarted(String taskId, String kind, String sessionId) {
@@ -187,23 +192,56 @@ final class EventDispatcher {
         ev.addProperty("taskId", taskId);
         ev.addProperty("kind", kind);
         ev.addProperty("sessionId", sessionId);
-        ev.add("result", JsonUtil.parseElementQuietly(resultJson));
-        String encoded = JsonUtil.GSON.toJson(ev);
-        if (encoded.length() > REPORT_MAX_LENGTH) {
+        String encoded;
+        if (isResultOversized(resultJson)) {
             ev.add("result", JsonNull.INSTANCE);
             ev.addProperty("truncated", true);
-            ev.addProperty("resultLength", (resultJson == null) ? 0 : resultJson.length());
+            ev.addProperty("resultLength", resultJson.length());
             encoded = encodeBounded(ev, null);
+        } else {
+            ev.add("result", JsonUtil.parseElementQuietly(resultJson));
+            encoded = JsonUtil.GSON.toJson(ev);
+            if (encoded.length() > REPORT_MAX_LENGTH) {
+                ev.add("result", JsonNull.INSTANCE);
+                ev.addProperty("truncated", true);
+                ev.addProperty("resultLength", (resultJson == null) ? 0 : resultJson.length());
+                encoded = encodeBounded(ev, null);
+            }
         }
         dispatchEventJson(encoded, true);
     }
 
+    private static boolean isResultOversized(String resultJson) {
+        if ((resultJson == null) || (resultJson.length() <= REPORT_MAX_LENGTH * 2)) {
+            return false;
+        }
+        int limit = REPORT_MAX_LENGTH * 2;
+        int nonWs = 0;
+        int len = resultJson.length();
+        for (int i = 0; i < len; i++) {
+            char ch = resultJson.charAt(i);
+            if ((ch != ' ') && (ch != '\n') && (ch != '\r') && (ch != '\t')) {
+                if (++nonWs > limit) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private void dispatchEventJson(String json, boolean critical) {
-        if (critical || (eventNotifier_.pending() < TRANSIENT_QUEUE_WATERMARK)) {
+        if ((eventNotifier_.function() != null)
+                && (critical || (eventNotifier_.pending() < TRANSIENT_QUEUE_WATERMARK))) {
             eventNotifier_.send(ScriptValue.literal(json, REPORT_MAX_LENGTH));
         }
         if (sink_ != null) {
             sink_.onEvent(json);
+        }
+        for (Consumer<String> listener : internalListeners_) {
+            try {
+                listener.accept(json);
+            } catch (RuntimeException ignored) {
+            }
         }
     }
 

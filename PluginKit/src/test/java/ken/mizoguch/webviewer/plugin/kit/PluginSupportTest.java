@@ -127,4 +127,58 @@ public class PluginSupportTest {
         assertNotNull(icons);
         assertTrue(icons.isEmpty());
     }
+
+    @Test
+    public void findPluginDelegatesWhenAttachedAndReturnsNullWhenDetached() {
+        Host detachedHost = new Host();
+        assertNull(detachedHost.findPlugin("peer"));
+
+        HostRef detachedRef = new HostRef();
+        assertNull(detachedRef.findPlugin("peer"));
+
+        ServiceSupport<String> service = new ServiceSupport<>() {
+            @Override
+            public String functionName() {
+                return "svc";
+            }
+
+            @Override
+            protected javafx.concurrent.Task<String> createTask() {
+                return null;
+            }
+        };
+        assertNull(service.findPlugin("peer"));
+
+        WebViewerPlugin peerPlugin = new Host() {
+            @Override
+            public String functionName() {
+                return "peer";
+            }
+        };
+        WebViewerPlugin viewer = new Host() {
+            @Override
+            public String functionName() {
+                return "viewer";
+            }
+
+            @Override
+            public WebViewerPlugin findPlugin(String functionName) {
+                return "peer".equals(functionName) ? peerPlugin : null;
+            }
+        };
+
+        Host attachedHost = new Host();
+        attachedHost.initialize(viewer);
+        assertSame(peerPlugin, attachedHost.findPlugin("peer"));
+        assertNull(attachedHost.findPlugin("missing"));
+
+        service.initialize(viewer);
+        assertSame(peerPlugin, service.findPlugin("peer"));
+        assertNull(service.findPlugin("missing"));
+
+        HostRef attachedRef = new HostRef();
+        attachedRef.setWebViewer(viewer);
+        assertSame(peerPlugin, attachedRef.findPlugin("peer"));
+        assertNull(attachedRef.findPlugin("missing"));
+    }
 }

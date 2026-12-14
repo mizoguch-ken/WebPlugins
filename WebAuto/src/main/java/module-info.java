@@ -14,6 +14,7 @@ module WebAuto {
     requires javafx.graphics;
     requires javafx.swing;
     requires javafx.web;
+    requires jdk.jsobject;
 
     requires com.google.gson;
 }

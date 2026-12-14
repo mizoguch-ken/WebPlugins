@@ -139,6 +139,17 @@ public interface WebViewerPlugin {
         return true;
     }
 
+    /**
+     * Looks up another active {@link WebViewerPlugin} registered on the same host {@code WebViewer}
+     * by its JavaScript {@link #functionName()}.
+     *
+     * @param functionName plug-in function name (such as {@code "webauto"} or {@code "dbg"})
+     * @return matching plug-in instance, or {@code null} when unavailable
+     */
+    default WebViewerPlugin findPlugin(String functionName) {
+        return null;
+    }
+
     // console
     /**
      * Writes an exception stack trace to the host console log.

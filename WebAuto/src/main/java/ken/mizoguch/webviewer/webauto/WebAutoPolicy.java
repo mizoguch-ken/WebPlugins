@@ -208,6 +208,17 @@ final class WebAutoPolicy {
         checkHostRules(host, allowedHosts, blockedHosts);
     }
 
+    void validateCookieDomain(String rawDomain) {
+        if ((rawDomain == null) || rawDomain.trim().isEmpty()) {
+            throw new WebAutoException("policy", WebAutoI18n.get("webauto.cookie.invalid", "domain"));
+        }
+        String trimmed = rawDomain.trim();
+        if (trimmed.startsWith(".") && (trimmed.length() > 1)) {
+            trimmed = trimmed.substring(1);
+        }
+        validateHostOnly(trimmed);
+    }
+
     void validateHostOnly(String rawHost) {
         String host = normalizeHost(rawHost);
         if (host == null) {
@@ -219,22 +230,12 @@ final class WebAutoPolicy {
             allowedHosts = new ArrayList<>(allowedHosts_);
             blockedHosts = new ArrayList<>(blockedHosts_);
         }
-        for (String blocked : blockedHosts) {
-            if (hostMatches(host, blocked)) {
-                throw new WebAutoException("policy", WebAutoI18n.get("webauto.policy.hostBlocked", host));
-            }
-        }
-        if (!allowedHosts.isEmpty()) {
-            boolean matched = false;
-            for (String allowed : allowedHosts) {
-                if (hostMatches(host, allowed)) {
-                    matched = true;
-                    break;
-                }
-            }
-            if (!matched) {
-                throw new WebAutoException("policy", WebAutoI18n.get("webauto.policy.hostNotAllowed", host));
-            }
+        checkHostRules(host, allowedHosts, blockedHosts);
+    }
+
+    boolean hasConfirmKeywords() {
+        synchronized (lock_) {
+            return !confirmKeywords_.isEmpty();
         }
     }
 

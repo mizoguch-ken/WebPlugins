@@ -126,6 +126,11 @@ public abstract class PluginSupport implements WebViewerPlugin {
         return host_.isLocalOrigin();
     }
 
+    @Override
+    public WebViewerPlugin findPlugin(String functionName) {
+        return host_.findPlugin(functionName);
+    }
+
     /**
      * write the trace of an exception in the console of the WebViewer
      *

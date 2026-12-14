@@ -2,9 +2,11 @@ package ken.mizoguch.webviewer.webauto;
 
 import com.google.gson.JsonObject;
 import java.util.Locale;
+import java.util.function.Consumer;
 import javafx.concurrent.Worker.State;
+import ken.mizoguch.webviewer.plugin.WebAutoDebugBridge;
+import ken.mizoguch.webviewer.plugin.WebViewerDebugHost;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
-import ken.mizoguch.webviewer.plugin.kit.LicenseDialog;
 import ken.mizoguch.webviewer.plugin.kit.PluginSupport;
 
 /**
@@ -22,7 +24,7 @@ import ken.mizoguch.webviewer.plugin.kit.PluginSupport;
  *   <li>{@link #tasks()}: async task monitoring, cancellation, and interactive confirmation approval.</li>
  * </ul>
  */
-public final class WebAuto extends PluginSupport {
+public final class WebAuto extends PluginSupport implements WebAutoDebugBridge {
 
     public static final String VERSION = "1.0.0";
     private static final String FUNCTION_NAME = "webauto";
@@ -65,7 +67,8 @@ public final class WebAuto extends PluginSupport {
                 policy_,
                 this::webPath,
                 backendFactory,
-                tasks_::cancelSession);
+                tasks_::cancelSession,
+                this::openDevToolsFromWindow);
         agentRunner_ = new LlmAgentRunner(sessions_, policy_, tasks_, dispatcher_, llmClient_);
         workflowEngine_ = new WorkflowEngine(sessions_, policy_, tasks_, dispatcher_, agentRunner_);
 
@@ -220,18 +223,19 @@ public final class WebAuto extends PluginSupport {
 
     @Override
     public void onLanguageChanged(Locale locale) {
+        super.onLanguageChanged(locale);
         sessions_.updateLocale(locale);
     }
 
     @Override
     public void onThemeChanged(String theme) {
+        super.onThemeChanged(theme);
         sessions_.applyTheme(theme);
     }
 
     @Override
     public void close() {
         try {
-            LicenseDialog.closeOpenDialogs(this);
             tasks_.close();
             sessions_.closeAll();
             llmClient_.close();
@@ -259,15 +263,176 @@ public final class WebAuto extends PluginSupport {
         writeStackTrace(FUNCTION_NAME, ex);
     }
 
-    BrowserSessionManager sessionManagerForTest() {
-        return sessions_;
+    private void openDevToolsFromWindow(String sessionId) {
+        try {
+            openDevToolsForSession(sessionId, "webauto");
+        } catch (RuntimeException ex) {
+            logException(ex);
+        }
     }
 
-    TaskManager taskManagerForTest() {
-        return tasks_;
+    boolean openDevToolsForSession(String sessionId, String initialTab) {
+        if ((sessionId == null) || sessionId.isBlank()) {
+            return false;
+        }
+        String trimmed = sessionId.trim();
+        sessions_.requireSession(trimmed);
+        WebViewerPlugin sibling = findPlugin("dbg");
+        if (sibling instanceof WebViewerDebugHost dbgHost) {
+            return dbgHost.openForAutomationSession(trimmed, initialTab);
+        }
+        logError(WebAutoI18n.get(this, "webauto.devtools.unavailable"));
+        return false;
     }
 
-    WebAutoPolicy policyForTest() {
-        return policy_;
+    @Override
+    public String listSessionsJson() {
+        return sessions().list();
+    }
+
+    @Override
+    public String detectBrowsersJson() {
+        return sessions().detectBrowsers();
+    }
+
+    @Override
+    public String createSessionAsync(String configJson) {
+        return sessions().create(configJson);
+    }
+
+    @Override
+    public boolean closeSession(String sessionId) {
+        return Boolean.TRUE.equals(sessions().close(sessionId));
+    }
+
+    @Override
+    public boolean showSession(String sessionId) {
+        return Boolean.TRUE.equals(sessions().show(sessionId));
+    }
+
+    @Override
+    public boolean hideSession(String sessionId) {
+        return Boolean.TRUE.equals(sessions().hide(sessionId));
+    }
+
+    @Override
+    public String navigateSessionAsync(String sessionId, String url) {
+        return page().navigate(sessionId, url);
+    }
+
+    @Override
+    public String reloadSessionAsync(String sessionId) {
+        return page().reload(sessionId);
+    }
+
+    @Override
+    public String backSessionAsync(String sessionId) {
+        return page().back(sessionId);
+    }
+
+    @Override
+    public String forwardSessionAsync(String sessionId) {
+        return page().forward(sessionId);
+    }
+
+    @Override
+    public AutoCloseable attachDebugger(
+            String sessionId, String agentSource, DebugEventListener listener) {
+        return sessions_.attachDebugger(sessionId, agentSource, listener);
+    }
+
+    @Override
+    public boolean dispatchAgentCommand(String sessionId, String id, String name, String argsJson) {
+        return sessions_.dispatchAgentCommand(sessionId, id, name, argsJson);
+    }
+
+    @Override
+    public boolean setSessionRecording(String sessionId, boolean active) {
+        return sessions_.setSessionRecording(sessionId, active);
+    }
+
+    @Override
+    public String validateWorkflowJson(String workflowJson) {
+        return workflow().validate(workflowJson);
+    }
+
+    @Override
+    public String runWorkflowAsync(String sessionId, String workflowJson, String optionsJson) {
+        return workflow().run(sessionId, workflowJson, optionsJson);
+    }
+
+    @Override
+    public String runStepAsync(String sessionId, String stepJson, String varsJson) {
+        try {
+            sessions_.requireSession(sessionId);
+            JsonObject step = JsonUtil.parseObject(stepJson, WebAutoI18n.get("webauto.ctx.workflow"));
+            JsonObject vars = ((varsJson == null) || varsJson.trim().isEmpty())
+                    ? null
+                    : JsonUtil.parseObject(varsJson, WebAutoI18n.get("webauto.ctx.workflowOptions"));
+            String taskId = tasks_.submit("workflow_step", sessionId, (id, cancel) -> {
+                String resultJson = workflowEngine_.executeSingleStep(id, sessionId, step, vars, cancel);
+                return new TaskManager.TaskOutcome(resultJson, cancel.isCancelled());
+            });
+            if (taskId == null) {
+                logError(WebAutoI18n.get("webauto.task.rejected"));
+            }
+            return taskId;
+        } catch (RuntimeException ex) {
+            logException(ex);
+            return null;
+        }
+    }
+
+    @Override
+    public String snapshotSessionAsync(String sessionId, String optionsJson) {
+        return page().snapshot(sessionId, optionsJson);
+    }
+
+    @Override
+    public String testTargetAsync(String sessionId, String target, boolean highlight) {
+        try {
+            sessions_.requireSession(sessionId);
+            String taskId = tasks_.submit("target_test", sessionId, (id, cancel) -> {
+                JsonObject res = sessions_.testTarget(sessionId, target, highlight, 0L, cancel);
+                return new TaskManager.TaskOutcome(JsonUtil.GSON.toJson(res), cancel.isCancelled());
+            });
+            if (taskId == null) {
+                logError(WebAutoI18n.get("webauto.task.rejected"));
+            }
+            return taskId;
+        } catch (RuntimeException ex) {
+            logException(ex);
+            return null;
+        }
+    }
+
+    @Override
+    public boolean cancelTask(String taskId) {
+        return Boolean.TRUE.equals(tasks().cancel(taskId));
+    }
+
+    @Override
+    public int cancelSessionTasks(String sessionId) {
+        return tasks_.cancelSession(sessionId);
+    }
+
+    @Override
+    public boolean confirmTask(String confirmId, boolean approved) {
+        return Boolean.TRUE.equals(tasks().confirm(confirmId, approved));
+    }
+
+    @Override
+    public String taskStatusJson(String taskId) {
+        return tasks().status(taskId);
+    }
+
+    @Override
+    public String taskResultJson(String taskId) {
+        return tasks().result(taskId);
+    }
+
+    @Override
+    public AutoCloseable addWorkflowEventListener(Consumer<String> eventJsonListener) {
+        return dispatcher_.addInternalListener(eventJsonListener);
     }
 }

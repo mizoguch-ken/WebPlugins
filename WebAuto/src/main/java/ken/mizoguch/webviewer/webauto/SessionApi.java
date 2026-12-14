@@ -44,8 +44,10 @@ public final class SessionApi {
     public String create(String configJson) {
         try {
             String requestedId = null;
-            if ((configJson != null) && !configJson.trim().isEmpty()) {
-                JsonObject obj = JsonUtil.parseObject(configJson, WebAutoI18n.get("webauto.ctx.sessionConfig"));
+            JsonObject obj = ((configJson != null) && !configJson.trim().isEmpty())
+                    ? JsonUtil.parseObject(configJson, WebAutoI18n.get("webauto.ctx.sessionConfig"))
+                    : new JsonObject();
+            if (obj.size() > 0) {
                 String idVal = JsonUtil.optString(obj, "id", JsonUtil.optString(obj, "sessionId"));
                 if ((idVal != null) && !idVal.isBlank()) {
                     requestedId = idVal.trim();
@@ -62,13 +64,18 @@ public final class SessionApi {
                 if ((profileDir != null) && !profileDir.isBlank()) {
                     sessions_.requireSandboxWritePath(profileDir, true);
                 }
+                String downloadDir = JsonUtil.optString(obj, "downloadDir");
+                if ((downloadDir != null) && !downloadDir.isBlank()) {
+                    sessions_.requireSandboxWritePath(downloadDir, true);
+                }
                 String userAgent = JsonUtil.optString(obj, "userAgent");
                 if ((userAgent != null) && !userAgent.isBlank()) {
                     CdpBrowserLauncher.sanitizeUserAgent(userAgent);
                 }
             }
+            JsonObject parsedConfig = obj;
             String taskId = tasks_.submit("session_create", requestedId, (id, cancel) -> {
-                JsonObject summary = sessions_.createSession(configJson, cancel);
+                JsonObject summary = sessions_.createSession(parsedConfig, cancel);
                 return new TaskManager.TaskOutcome(JsonUtil.GSON.toJson(summary), cancel.isCancelled());
             });
             if (taskId == null) {
@@ -132,5 +139,17 @@ public final class SessionApi {
      */
     public Boolean hide(String sessionId) {
         return Boolean.valueOf(sessions_.hideSession(sessionId));
+    }
+
+    /**
+     * Opens or focuses {@code Dbg} DevTools attached to {@code sessionId}.
+     */
+    public Boolean openDevTools(String sessionId) {
+        try {
+            return Boolean.valueOf(owner_.openDevToolsForSession(sessionId, "webauto"));
+        } catch (RuntimeException ex) {
+            owner_.logException(ex);
+            return Boolean.FALSE;
+        }
     }
 }

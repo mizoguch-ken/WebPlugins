@@ -127,6 +127,18 @@ public class HostRef {
     }
 
     /**
+     * Looks up another active {@link WebViewerPlugin} registered on the same host {@code WebViewer}
+     * by its JavaScript {@link WebViewerPlugin#functionName()}.
+     *
+     * @param functionName plug-in function name (such as {@code "webauto"} or {@code "dbg"})
+     * @return matching plug-in instance, or {@code null} when detached or unavailable
+     */
+    public WebViewerPlugin findPlugin(String functionName) {
+        WebViewerPlugin viewer = webViewer_;
+        return (viewer != null) ? viewer.findPlugin(functionName) : null;
+    }
+
+    /**
      * write the trace of an exception in the console of the WebViewer
      *
      * @param name name of the plug-in

@@ -143,4 +143,21 @@ class WebAutoPolicyTest {
         assertThrows(WebAutoException.class, () -> policy.validateNavigationUrl("http://999.0.0.1/"));
         assertThrows(WebAutoException.class, () -> policy.validateNavigationUrl("https://*.example.com/"));
     }
+
+    @Test
+    void cookieDomainValidationStripsLeadingDotAndEnforcesHostPolicy() {
+        WebAutoPolicy policy = new WebAutoPolicy();
+        policy.updateFromJson("""
+                {
+                  "allowedHosts": ["example.com", "portal.example.org"],
+                  "blockedHosts": ["evil.example.com"]
+                }
+                """);
+        assertDoesNotThrow(() -> policy.validateCookieDomain(".example.com"));
+        assertDoesNotThrow(() -> policy.validateCookieDomain("portal.example.org"));
+        assertThrows(WebAutoException.class, () -> policy.validateCookieDomain(".evil.example.com"));
+        assertThrows(WebAutoException.class, () -> policy.validateCookieDomain("other.net"));
+        assertThrows(WebAutoException.class, () -> policy.validateCookieDomain(""));
+        assertThrows(WebAutoException.class, () -> policy.validateCookieDomain("*"));
+    }
 }

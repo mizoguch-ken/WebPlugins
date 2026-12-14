@@ -17,11 +17,16 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class CdpClientTest {
 
@@ -61,8 +66,8 @@ class CdpClientTest {
                 assertEquals(1, cookies.size());
                 assertEquals("sid", cookies.get(0).getAsJsonObject().get("name").getAsString());
 
-                backend.clearCookies(5000L, CancellationToken.NONE);
-            }
+                    backend.clearCookies(5000L, CancellationToken.NONE);
+                }
 
             assertTrue(receivedMethods.contains("Page.enable"));
             assertTrue(receivedMethods.contains("Page.navigate"));
@@ -121,22 +126,187 @@ class CdpClientTest {
         }
     }
 
+    @Test
+    void advancedCdpFeaturesMouseKeysCookiesDialogsNetworkPdfDownloadsAndMultiTabWork(@TempDir Path tempDir)
+            throws Exception {
+        byte[] samplePng = new byte[] { (byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 9, 8 };
+        String screenshotB64 = Base64.getEncoder().encodeToString(samplePng);
+        List<String> receivedMethods = new CopyOnWriteArrayList<>();
+        List<String> receivedPayloads = new CopyOnWriteArrayList<>();
+
+        try (MockCdpServer server = new MockCdpServer(receivedMethods, receivedPayloads, screenshotB64)) {
+            WebAutoPolicy policy = new WebAutoPolicy();
+            Path dlDir = tempDir.resolve("downloads");
+            BrowserBackend.SessionConfig config = new BrowserBackend.SessionConfig(
+                    "cdp", "cdp-adv", false, 1280, 720,
+                    server.httpBaseUrl(), null, null, true, null, dlDir);
+
+            try (CdpBackend backend = new CdpBackend(config, policy, 5000L, CancellationToken.NONE)) {
+                backend.navigate("https://example.local/main", 5000L, CancellationToken.NONE);
+
+                // Mouse hover, double click, right click, drag, and keyboard chords + UTF-8 typing
+                backend.hoverPoint(50, 60, 5000L, CancellationToken.NONE);
+                backend.clickPoint(100, 120, "right", 1, 2, 5000L, CancellationToken.NONE);
+                backend.clickPoint(110, 130, "left", 2, 0, 5000L, CancellationToken.NONE);
+                backend.dragPoints(10, 10, 90, 100, 3, 5000L, CancellationToken.NONE);
+                backend.pressKey("Control+a", 5000L, CancellationToken.NONE);
+                backend.pressKey("F5", 5000L, CancellationToken.NONE);
+                backend.typeTextNative("Hiあ", 0L, 5000L, CancellationToken.NONE);
+
+                // Element screenshot with clip & Print to PDF
+                byte[] elemPng = backend.captureElementScreenshotPng(10, 20, 40, 50, 5000L, CancellationToken.NONE);
+                assertArrayEquals(samplePng, elemPng);
+                byte[] pdfBytes = backend.printToPdf(new JsonObject(), 5000L, CancellationToken.NONE);
+                assertTrue(new String(pdfBytes, StandardCharsets.US_ASCII).startsWith("%PDF-"));
+
+                // Cookies & Extra HTTP headers
+                JsonArray newCookies = new JsonArray();
+                JsonObject ck = new JsonObject();
+                ck.addProperty("name", "token");
+                ck.addProperty("value", "abc");
+                ck.addProperty("url", "https://example.local/main");
+                newCookies.add(ck);
+                backend.setCookies(newCookies, 5000L, CancellationToken.NONE);
+                backend.deleteCookie("token", "https://example.local/main", null, "/", 5000L, CancellationToken.NONE);
+                backend.setExtraHeaders(Map.of("Authorization", "Bearer mock"), 5000L, CancellationToken.NONE);
+                assertThrows(WebAutoException.class,
+                        () -> backend.setExtraHeaders(Map.of("Bad", "line\r\ninject"), 5000L, CancellationToken.NONE));
+
+                // Dialog policy + event capture + history
+                backend.setDialogPolicy("accept", "prompt-val", true);
+                server.emitToActive("""
+                        {"method":"Page.javascriptDialogOpening","params":{"type":"prompt","message":"Enter code","defaultPrompt":"0"}}
+                        """);
+                long dlDlg = System.currentTimeMillis() + 3000L;
+                while ((backend.getDialogsJson().isEmpty()
+                        || receivedPayloads.stream().noneMatch(p -> p.contains("Page.handleJavaScriptDialog") && p.contains("prompt-val")))
+                        && (System.currentTimeMillis() < dlDlg)) {
+                    Thread.sleep(20L);
+                }
+                assertEquals("prompt-val",
+                        backend.getDialogsJson().get(0).getAsJsonObject().get("promptText").getAsString());
+
+                // WaitForResponse with body
+                Thread emitNet = new Thread(() -> {
+                    try {
+                        Thread.sleep(40L);
+                        server.emitToActive("""
+                                {"method":"Network.requestWillBeSent","params":{"requestId":"r-9","request":{"url":"https://example.local/api/items","method":"POST"}}}
+                                """);
+                        server.emitToActive("""
+                                {"method":"Network.responseReceived","params":{"requestId":"r-9","response":{"url":"https://example.local/api/items","status":201,"statusText":"Created","mimeType":"application/json","headers":{"X-Id":"9"}}}}
+                                """);
+                        server.emitToActive("""
+                                {"method":"Network.loadingFinished","params":{"requestId":"r-9"}}
+                                """);
+                    } catch (Exception ignored) {
+                    }
+                });
+                emitNet.start();
+                JsonObject waitRespCond = new JsonObject();
+                waitRespCond.addProperty("urlContains", "/api/items");
+                waitRespCond.addProperty("status", 201);
+                waitRespCond.addProperty("includeBody", true);
+                JsonObject respObj = backend.waitForResponse(waitRespCond, 5000L, CancellationToken.NONE);
+                assertEquals(201, respObj.get("status").getAsInt());
+                assertEquals("POST", respObj.get("method").getAsString());
+                assertEquals("{\"items\":[1,2]}", respObj.get("body").getAsString());
+                assertTrue(backend.supportsNetworkIdleTracking());
+                assertEquals(0, backend.inFlightRequestCount());
+
+                // WaitForDownload
+                Path downloadedFile = dlDir.resolve("report.pdf");
+                Files.writeString(downloadedFile, "PDFDATA");
+                Thread emitDl = new Thread(() -> {
+                    try {
+                        Thread.sleep(40L);
+                        server.emitToActive("""
+                                {"method":"Browser.downloadWillBegin","params":{"guid":"dl-1","url":"https://example.local/report.pdf","suggestedFilename":"report.pdf"}}
+                                """);
+                        server.emitToActive("""
+                                {"method":"Browser.downloadProgress","params":{"guid":"dl-1","state":"completed","totalBytes":7,"receivedBytes":7}}
+                                """);
+                    } catch (Exception ignored) {
+                    }
+                });
+                emitDl.start();
+                JsonObject dlOpt = new JsonObject();
+                dlOpt.addProperty("filenameContains", "report");
+                JsonObject dlRes = backend.waitForDownload(dlOpt, 5000L, CancellationToken.NONE);
+                assertEquals("report.pdf", dlRes.get("filename").getAsString());
+                assertEquals(downloadedFile.toString(), dlRes.get("path").getAsString());
+
+                // Multi-tab lifecycle (list, new, switch, close)
+                JsonArray initialTabs = backend.listTabs(5000L, CancellationToken.NONE);
+                assertEquals(1, initialTabs.size());
+                JsonObject createdTab = backend.newTab("https://example.local/second", true, 5000L, CancellationToken.NONE);
+                String tab2Id = createdTab.get("tabId").getAsString();
+                assertEquals(2, backend.listTabs(5000L, CancellationToken.NONE).size());
+                backend.switchTab("1", 5000L, CancellationToken.NONE);
+                JsonObject closedTab = backend.closeTab(tab2Id, 5000L, CancellationToken.NONE);
+                assertEquals(tab2Id, closedTab.get("closedTabId").getAsString());
+                assertThrows(WebAutoException.class,
+                        () -> backend.closeTab("1", 5000L, CancellationToken.NONE));
+            }
+
+            assertTrue(receivedMethods.contains("Browser.setDownloadBehavior"));
+            assertTrue(receivedMethods.contains("Network.setCookies"));
+            assertTrue(receivedMethods.contains("Network.deleteCookies"));
+            assertTrue(receivedMethods.contains("Network.setExtraHTTPHeaders"));
+            assertTrue(receivedMethods.contains("Input.insertText"));
+            assertTrue(receivedMethods.contains("Page.printToPDF"));
+            assertTrue(receivedMethods.contains("Target.createTarget"));
+            assertTrue(receivedMethods.contains("Target.activateTarget"));
+            assertTrue(receivedMethods.contains("Target.closeTarget"));
+            assertTrue(receivedPayloads.stream().anyMatch(p -> p.contains("\"windowsVirtualKeyCode\":116")));
+            assertTrue(receivedPayloads.stream().anyMatch(p -> p.contains("\"button\":\"right\"")));
+            assertTrue(receivedPayloads.stream().anyMatch(p -> p.contains("\"clip\"")));
+        }
+    }
+
     private static final class MockCdpServer implements AutoCloseable {
 
         private final ServerSocket server_;
         private final Thread acceptThread_;
         private final List<String> receivedMethods_;
+        private final List<String> receivedPayloads_;
         private final String screenshotB64_;
+        private final List<OutputStream> activeOuts_ = new CopyOnWriteArrayList<>();
+        private final List<JsonObject> targets_ = new ArrayList<>();
+        private int nextTargetSeq_ = 2;
         private volatile boolean closed_;
         private volatile String currentUrl_ = "about:blank";
 
         MockCdpServer(List<String> receivedMethods, String screenshotB64) throws IOException {
+            this(receivedMethods, new CopyOnWriteArrayList<>(), screenshotB64);
+        }
+
+        MockCdpServer(List<String> receivedMethods, List<String> receivedPayloads, String screenshotB64)
+                throws IOException {
             receivedMethods_ = receivedMethods;
+            receivedPayloads_ = receivedPayloads;
             screenshotB64_ = screenshotB64;
+            JsonObject t1 = new JsonObject();
+            t1.addProperty("targetId", "1");
+            t1.addProperty("type", "page");
+            t1.addProperty("url", "about:blank");
+            t1.addProperty("title", "Mock Title");
+            targets_.add(t1);
             server_ = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
             acceptThread_ = new Thread(this::acceptLoop, "mock-cdp-server");
             acceptThread_.setDaemon(true);
             acceptThread_.start();
+        }
+
+        void emitToActive(String jsonText) {
+            for (OutputStream os : activeOuts_) {
+                try {
+                    synchronized (os) {
+                        sendUnmaskedText(os, jsonText);
+                    }
+                } catch (IOException ignored) {
+                }
+            }
         }
 
         int port() {
@@ -163,18 +333,28 @@ class CdpClientTest {
         }
 
         private void handleClient(Socket sock) {
+            OutputStream out = null;
             try (sock) {
                 InputStream in = sock.getInputStream();
-                OutputStream out = sock.getOutputStream();
+                out = sock.getOutputStream();
                 String headerBlock = readHttpHeaders(in);
                 if (headerBlock == null) {
                     return;
                 }
                 String firstLine = headerBlock.split("\r\n")[0];
                 if (firstLine.contains("/json/list")) {
-                    String json = "[{\"id\":\"1\",\"type\":\"page\",\"webSocketDebuggerUrl\":\"ws://127.0.0.1:"
-                            + port() + "/devtools/page/1\"}]";
-                    byte[] body = json.getBytes(StandardCharsets.UTF_8);
+                    JsonArray listArr = new JsonArray();
+                    synchronized (targets_) {
+                        for (JsonObject t : targets_) {
+                            String id = JsonUtil.optString(t, "targetId", "1");
+                            JsonObject item = new JsonObject();
+                            item.addProperty("id", id);
+                            item.addProperty("type", "page");
+                            item.addProperty("webSocketDebuggerUrl", "ws://127.0.0.1:" + port() + "/devtools/page/" + id);
+                            listArr.add(item);
+                        }
+                    }
+                    byte[] body = JsonUtil.GSON_COMPACT.toJson(listArr).getBytes(StandardCharsets.UTF_8);
                     String headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
                             + body.length + "\r\nConnection: close\r\n\r\n";
                     out.write(headers.getBytes(StandardCharsets.US_ASCII));
@@ -194,12 +374,14 @@ class CdpClientTest {
                         + "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
                 out.write(upgrade.getBytes(StandardCharsets.US_ASCII));
                 out.flush();
+                activeOuts_.add(out);
 
                 while (!closed_) {
                     String msgText = readClientTextFrame(in);
                     if (msgText == null) {
                         return;
                     }
+                    receivedPayloads_.add(msgText);
                     JsonObject req = JsonUtil.tryParseObject(msgText);
                     if (req == null) {
                         continue;
@@ -242,6 +424,9 @@ class CdpClientTest {
                     } else if ("Page.captureScreenshot".equals(method)) {
                         result.addProperty("data", screenshotB64_);
                         sendMultiFrame = true;
+                    } else if ("Page.printToPDF".equals(method)) {
+                        result.addProperty("data", Base64.getEncoder().encodeToString(
+                                "%PDF-1.4\n%%EOF".getBytes(StandardCharsets.US_ASCII)));
                     } else if ("Network.getCookies".equals(method)) {
                         JsonObject cookie = new JsonObject();
                         cookie.addProperty("name", "sid");
@@ -249,28 +434,66 @@ class CdpClientTest {
                         JsonArray arr = new JsonArray();
                         arr.add(cookie);
                         result.add("cookies", arr);
+                    } else if ("Network.setCookies".equals(method)) {
+                        result.addProperty("success", true);
+                    } else if ("Network.getResponseBody".equals(method)) {
+                        result.addProperty("body", "{\"items\":[1,2]}");
+                        result.addProperty("base64Encoded", false);
+                    } else if ("Target.getTargets".equals(method)) {
+                        JsonArray arr = new JsonArray();
+                        synchronized (targets_) {
+                            for (JsonObject t : targets_) {
+                                arr.add(t.deepCopy());
+                            }
+                        }
+                        result.add("targetInfos", arr);
+                    } else if ("Target.createTarget".equals(method)) {
+                        String newId = String.valueOf(nextTargetSeq_++);
+                        synchronized (targets_) {
+                            JsonObject t = new JsonObject();
+                            t.addProperty("targetId", newId);
+                            t.addProperty("type", "page");
+                            t.addProperty("url", JsonUtil.optString(params, "url", "about:blank"));
+                            t.addProperty("title", "Tab " + newId);
+                            targets_.add(t);
+                        }
+                        result.addProperty("targetId", newId);
+                    } else if ("Target.closeTarget".equals(method)) {
+                        String cid = JsonUtil.optString(params, "targetId", "");
+                        synchronized (targets_) {
+                            targets_.removeIf(t -> cid.equals(JsonUtil.optString(t, "targetId")));
+                        }
+                        result.addProperty("success", true);
                     }
 
                     JsonObject resp = new JsonObject();
                     resp.addProperty("id", id);
                     resp.add("result", result);
                     String payload = JsonUtil.GSON_COMPACT.toJson(resp);
-                    if (sendMultiFrame && (payload.length() > 8)) {
-                        int mid = payload.length() / 2;
-                        sendFrame(out, false, 0x1, payload.substring(0, mid));
-                        sendFrame(out, true, 0x0, payload.substring(mid));
-                    } else {
-                        sendUnmaskedText(out, payload);
+                    synchronized (out) {
+                        if (sendMultiFrame && (payload.length() > 8)) {
+                            int mid = payload.length() / 2;
+                            sendFrame(out, false, 0x1, payload.substring(0, mid));
+                            sendFrame(out, true, 0x0, payload.substring(mid));
+                        } else {
+                            sendUnmaskedText(out, payload);
+                        }
                     }
 
                     if (emitLoadEvent) {
                         JsonObject ev = new JsonObject();
                         ev.addProperty("method", "Page.loadEventFired");
                         ev.add("params", new JsonObject());
-                        sendUnmaskedText(out, JsonUtil.GSON_COMPACT.toJson(ev));
+                        synchronized (out) {
+                            sendUnmaskedText(out, JsonUtil.GSON_COMPACT.toJson(ev));
+                        }
                     }
                 }
             } catch (Exception ignored) {
+            } finally {
+                if (out != null) {
+                    activeOuts_.remove(out);
+                }
             }
         }
 

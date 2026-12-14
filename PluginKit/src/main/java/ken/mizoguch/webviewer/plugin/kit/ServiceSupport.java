@@ -127,6 +127,11 @@ public abstract class ServiceSupport<V> extends Service<V> implements WebViewerP
         return host_.isLocalOrigin();
     }
 
+    @Override
+    public WebViewerPlugin findPlugin(String functionName) {
+        return host_.findPlugin(functionName);
+    }
+
     /**
      * write the trace of an exception in the console of the WebViewer
      *

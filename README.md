@@ -19,8 +19,10 @@ Modular plug-ins and shared libraries for the `WebViewer` in [DecoTofu](https://
 
 ## Overview / 概要
 
-* **WebPlugins** comprises **13 shaded plug-in modules** and **4 unshaded support libraries** built cleanly as Maven submodules ([pom.xml](pom.xml)).
-* **WebPlugins** は **13 個の shaded プラグインモジュール** と **4 個の共通サポートライブラリ** で構成されています（[pom.xml](pom.xml)）。
+* **WebPlugins** comprises **12 shaded plug-in modules** and **4 unshaded support libraries** built cleanly as Maven submodules ([pom.xml](pom.xml)).
+* **WebPlugins** は **12 個の shaded プラグインモジュール** と **4 個の共通サポートライブラリ** で構成されています（[pom.xml](pom.xml)）。
+* DevTools (`Dbg` / `window.dbg`) has been integrated directly into [DecoTofu](https://github.com/mizoguch-ken/DecoTofu) as a built-in feature.
+  * 開発者ツール（`Dbg` / `window.dbg`）は [DecoTofu](https://github.com/mizoguch-ken/DecoTofu) 本体へ組み込まれました。
 * Every plug-in exposes a dedicated **`JsApi` facade** to trusted page JavaScript under `window.<objectName>`, keeping host lifecycle callbacks (`initialize`, `state`, `close`, `stage`, etc.) isolated from scripts, participating explicitly in popup windows via **`WebViewerPlugin.PopupPolicy`**, and providing **`<plugin>.licenses()`** (plus **`lastError()`** / **`status()`** diagnostics across the plug-in suite; `CapAiClient`, `CapAiServer`, and `Serial` additionally support arbitrary named instances via **`create(id)` / `create()` / `get(id)` / `has(id)` / `list()` / `remove(id)` / `closeAll()`**).
 * 各プラグインは専用の **`JsApi` ファサード** を通じて信頼済みページの `window.<オブジェクト名>` へ安全に API を公開し、ホスト用メソッドをスクリプトから隔離します。また **`PopupPolicy`** によるポップアップ分離・共有制御および **`licenses()`**（さらに **`lastError()`** / **`status()`** 診断）を備えています（`CapAiClient`・`CapAiServer`・`Serial` は **`create(id)` / `create()` / `get(id)` / `has(id)` / `list()` / `remove(id)` / `closeAll()`** による複数インスタンス生成にも対応しています）。
 
@@ -28,7 +30,7 @@ Modular plug-ins and shared libraries for the `WebViewer` in [DecoTofu](https://
 
 ## Modules / モジュール一覧
 
-### Plug-ins / プラグイン (13 Shaded Modules)
+### Plug-ins / プラグイン (12 Shaded Modules)
 
 Built as self-contained shaded JARs (`<Module>/target/<Module>.jar`, no version suffix in filename) and deployed into `DecoTofu`'s `web/plugins/` folder.
 
@@ -37,7 +39,6 @@ Built as self-contained shaded JARs (`<Module>/target/<Module>.jar`, no version 
 | **CapAiClient** | `CapAiClient.jar` | `capaiclient` | `SHARED` | CAP-AI Link Box III TCP client (multi-instance via `create(id)`) / Link Box クライアント（複数台接続対応） | [CapAiClient](CapAiClient/README.md) |
 | **CapAiServer** | `CapAiServer.jar` | `capaiserver` | `SHARED` | CAP-AI Link Box TCP server (Netty `4.2.18.Final`, multi-instance via `create(id)`) / Link Box サーバー（複数待受対応） | [CapAiServer](CapAiServer/README.md) |
 | **Db** | `Db.jar` | `db` | `ISOLATED` | Local-origin-gated JDBC database client & parameterized queries / JDBC 接続・SQL 実行 | [Db](Db/README.md) |
-| **Dbg** | `Dbg.jar` | `dbg` | `ISOLATED` | Light/Dark DevTools debugger window, Console/Network journal & legacy Firebug Lite / 開発者ツールパネル・デバッガー | [Dbg](Dbg/README.md) |
 | **File** | `File.jar` | `file` | `ISOLATED` | Sandboxed local file, directory, Base64, streaming reader/writer & file dialogs / Web 配下ファイル操作 | [File](File/README.md) |
 | **Ftp** | `Ftp.jar` | `ftp` | `ISOLATED` | FTP & explicit/implicit FTPS client (Apache Commons Net) / FTP・FTPS クライアント | [Ftp](Ftp/README.md) |
 | **Jasper** | `Jasper.jar` | `jasper` | `ISOLATED` | Local-origin-gated & filter-hardened JasperReports compiler, renderer, printer & exporter / JasperReports 帳票生成・印刷 | [Jasper](Jasper/README.md) |
@@ -87,7 +88,6 @@ Unshaded plain JARs. `PluginApi` is supplied by the host `WebViewer` (`<scope>pr
 * **JavaScript Injection Prevention (`ScriptFunction` & `ScriptValue`)**: Callback names in `setNotify*` / `onEvent` must match strict JS identifier paths (`ScriptFunction.isValid`), and string payloads are escaped and length-bounded (`ScriptValue`).
 * **Bounded Queues & Payloads**:
   * `ScriptNotifier`: `1,024` queued FX callbacks (`DRAIN_BATCH_MAX = 64` per batch)
-  * `Dbg` `Journal`: `2,000` console entries, `500` network entries, `64 KiB` entry max
   * `Serial`: `65,536`-byte receive queue
   * `File`: `8 Mi` chars text / `16 MiB` Base64 binary; `Ftp`: `16 Mi` chars text / `128 MiB` binary; `Printer`: `4 MiB` text file / `32 MiB` image file.
 
@@ -95,8 +95,8 @@ Unshaded plain JARs. `PluginApi` is supplied by the host `WebViewer` (`<scope>pr
 
 ## Internationalization & Theme Sync / 多言語対応・テーマ同期
 
-* **Bilingual Support (`en` / `ja`)**: All modules (`PluginKit`, `CapAiCommon`, `LlmCore`, and all 15 plug-ins) ship UTF-8 English and Japanese bundles (`PluginI18n`), resolving `-Ddecotofu.language`, `WebViewerPlugin.locale()`, and OS display locale. Runtime updates dispatch via `onLanguageChanged(Locale)` (`LicenseDialog`, `Dbg` DevTools, `WebCam` window, `WebAuto`).
-* **Light / Dark Theme Sync (`PluginTheme`)**: `PluginTheme` provides built-in `plugin-light.css` and `plugin-dark.css` stylesheets and synchronizes open `LicenseDialog`s, `Dbg` DevTools panels, `WebCam` preview stage, and `WebAuto` via `WebViewerPlugin.onThemeChanged(String)`.
+* **Bilingual Support (`en` / `ja`)**: All modules (`PluginKit`, `CapAiCommon`, `LlmCore`, and all 12 plug-ins) ship UTF-8 English and Japanese bundles (`PluginI18n`), resolving `-Ddecotofu.language`, `WebViewerPlugin.locale()`, and OS display locale. Runtime updates dispatch via `onLanguageChanged(Locale)` (`LicenseDialog`, `WebCam` window, `WebAuto`).
+* **Light / Dark Theme Sync (`PluginTheme`)**: `PluginTheme` provides built-in `plugin-light.css` and `plugin-dark.css` stylesheets and synchronizes open `LicenseDialog`s, `WebCam` preview stage, and `WebAuto` via `WebViewerPlugin.onThemeChanged(String)`.
 
 ---
 

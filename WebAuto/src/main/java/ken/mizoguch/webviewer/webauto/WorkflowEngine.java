@@ -5,6 +5,10 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
+import java.io.IOException;
+import java.io.Writer;
+import java.math.BigDecimal;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -13,20 +17,41 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 /**
  * Deterministic structured workflow validator and executor with variable templating
- * ({@code {{var}}}), retries, conditionals ({@code if}), loops ({@code forEach}),
- * assertions, human confirmations ({@code confirm}), and hybrid {@code llmDecide} steps.
+ * ({@code {{var}}}), retries, conditionals ({@code if}), loops ({@code forEach}, {@code while}),
+ * error handling ({@code try}), sub-workflows ({@code call}), sandbox data I/O ({@code readData},
+ * {@code writeData}), assertions, human confirmations ({@code confirm}), and hybrid
+ * {@code llmDecide} steps.
  */
 final class WorkflowEngine {
+
+    static final int MAX_WORKFLOW_DEPTH = 8;
+    static final int DEFAULT_WHILE_MAX_ITERATIONS = 20;
+    static final int MAX_WHILE_ITERATIONS = 200;
 
     private static final Pattern TEMPLATE_TOKEN = Pattern.compile("\\{\\{\\s*([A-Za-z0-9_.-]+)\\s*}}");
     private static final Set<String> VALID_ACTIONS = Set.of(
             "navigate", "open", "back", "forward", "reload",
-            "waitfor", "wait", "click", "type", "fill", "select", "check",
-            "press", "scroll", "extract", "assert", "snapshot", "screenshot",
-            "eval", "uploadfile", "confirm", "setvar", "set", "if", "foreach", "llmdecide");
+            "waitfor", "wait", "click", "hover", "doubleclick", "dblclick",
+            "rightclick", "contextmenu", "draganddrop", "drag", "focus", "clear",
+            "type", "fill", "select", "check", "press", "scroll",
+            "frames", "switchframe", "frame",
+            "tabs", "newtab", "switchtab", "closetab",
+            "setcookies", "clearcookies", "deletecookie",
+            "getstorage", "setstorage", "clearstorage", "exportstate", "importstate",
+            "dialog", "handledialog", "dialogs", "setheaders",
+            "waitforresponse", "printtopdf", "pdf", "setdownloaddir", "waitfordownload",
+            "extract", "assert", "snapshot", "screenshot",
+            "eval", "uploadfile", "confirm", "setvar", "set", "appendvar", "push",
+            "readdata", "readfile", "writedata", "writefile", "savefile", "log",
+            "if", "foreach", "while", "try", "call", "subworkflow", "llmdecide");
+    private static final String[] LLMDECIDE_OPT_KEYS = {
+            "profile", "maxSteps", "includeScreenshot", "confirmActions",
+            "temperature", "maxTokens", "timeoutMs", "systemPrompt", "startUrl"
+    };
 
     private final BrowserSessionManager sessions_;
     private final WebAutoPolicy policy_;
@@ -109,6 +134,37 @@ final class WorkflowEngine {
                 } else {
                     count += validateSteps(nested, stepPath + ".steps", errors);
                 }
+            } else if ("while".equals(norm)) {
+                JsonObject cond = JsonUtil.optObject(step, "condition");
+                if (cond == null) {
+                    errors.add(WebAutoI18n.get("webauto.workflow.missingField", stepPath, "condition"));
+                }
+                JsonArray nested = JsonUtil.optArray(step, "steps");
+                if (nested == null) {
+                    errors.add(WebAutoI18n.get("webauto.workflow.missingField", stepPath, "steps"));
+                } else {
+                    count += validateSteps(nested, stepPath + ".steps", errors);
+                }
+            } else if ("try".equals(norm)) {
+                JsonArray tryArr = JsonUtil.optArray(step, "try");
+                String tryKey = "try";
+                if (tryArr == null) {
+                    tryArr = JsonUtil.optArray(step, "steps");
+                    tryKey = "steps";
+                }
+                if (tryArr == null) {
+                    errors.add(WebAutoI18n.get("webauto.workflow.missingField", stepPath, "try"));
+                } else {
+                    count += validateSteps(tryArr, stepPath + "." + tryKey, errors);
+                }
+                JsonArray catchArr = JsonUtil.optArray(step, "catch");
+                if (catchArr != null) {
+                    count += validateSteps(catchArr, stepPath + ".catch", errors);
+                }
+                JsonArray finallyArr = JsonUtil.optArray(step, "finally");
+                if (finallyArr != null) {
+                    count += validateSteps(finallyArr, stepPath + ".finally", errors);
+                }
             }
         }
         return count;
@@ -153,6 +209,26 @@ final class WorkflowEngine {
         return JsonUtil.GSON.toJson(out);
     }
 
+    String executeSingleStep(
+            String taskId,
+            String sessionId,
+            JsonObject step,
+            JsonObject vars,
+            CancellationToken cancel) {
+        if (step == null) {
+            throw new WebAutoException("validation", WebAutoI18n.get("webauto.json.mustBeObject", "step"));
+        }
+        JsonObject wrapper = new JsonObject();
+        wrapper.addProperty("name", "single-step");
+        if (vars != null) {
+            wrapper.add("vars", vars.deepCopy());
+        }
+        JsonArray steps = new JsonArray();
+        steps.add(step.deepCopy());
+        wrapper.add("steps", steps);
+        return execute(taskId, sessionId, wrapper, null, cancel);
+    }
+
     private void executeStepList(JsonArray steps, ExecState state) {
         for (int i = 0; i < steps.size(); i++) {
             state.cancel_.checkCancelled();
@@ -191,7 +267,7 @@ final class WorkflowEngine {
                 dispatcher_.emitStep(state.taskId_, state.sessionId_, logEntry);
                 return;
             } catch (WebAutoException ex) {
-                if ("cancelled".equals(ex.code()) || "confirm_denied".equals(ex.code()) || "policy".equals(ex.code())) {
+                if (isNonCatchableCode(ex.code())) {
                     throw ex;
                 }
                 lastError = ex;
@@ -216,10 +292,11 @@ final class WorkflowEngine {
     }
 
     private JsonElement dispatchAction(String action, JsonObject step, long timeoutMs, ExecState state) {
+        String frame = JsonUtil.optString(step, "frame");
         return switch (action) {
             case "navigate", "open" -> {
                 String url = requireString(step, action, "url");
-                confirmIfPolicyKeyword(action, url, url, timeoutMs, state);
+                confirmIfPolicyKeyword(action, url, url, frame, timeoutMs, state);
                 yield sessions_.navigate(state.sessionId_, url, timeoutMs, state.cancel_);
             }
             case "back" -> sessions_.back(state.sessionId_, timeoutMs, state.cancel_);
@@ -230,8 +307,7 @@ final class WorkflowEngine {
                 if (delayMs == null) {
                     delayMs = JsonUtil.optLong(step, "delayMs");
                 }
-                if ((delayMs != null) && !step.has("target") && !step.has("text")
-                        && !step.has("urlContains") && !step.has("urlRegex") && !step.has("ready")) {
+                if ((delayMs != null) && !hasWaitConditionKey(step)) {
                     long safeDelay = Math.clamp(delayMs.longValue(), 0L, 60_000L);
                     state.cancel_.awaitMillis(safeDelay);
                     JsonObject out = new JsonObject();
@@ -239,48 +315,219 @@ final class WorkflowEngine {
                     out.addProperty("waitedMs", safeDelay);
                     yield out;
                 }
-                yield sessions_.waitFor(state.sessionId_, step, timeoutMs, state.cancel_);
+                yield sessions_.waitFor(state.sessionId_, step, frame, timeoutMs, state.cancel_);
             }
             case "click" -> {
                 String target = requireString(step, action, "target");
-                confirmIfPolicyKeyword(action, target, null, timeoutMs, state);
-                yield sessions_.click(state.sessionId_, target, timeoutMs, state.cancel_);
+                String button = JsonUtil.optString(step, "button", "left");
+                int clickCount = JsonUtil.optInt(step, "clickCount", 1);
+                List<String> modifiers = JsonUtil.optStringList(step, "modifiers");
+                confirmIfPolicyKeyword(action, target, null, frame, timeoutMs, state);
+                yield sessions_.click(
+                        state.sessionId_, target, button, clickCount,
+                        (modifiers != null) ? modifiers : List.of(), frame, timeoutMs, state.cancel_);
+            }
+            case "hover" -> {
+                String target = requireString(step, action, "target");
+                confirmIfPolicyKeyword(action, target, null, frame, timeoutMs, state);
+                yield sessions_.hover(state.sessionId_, target, frame, timeoutMs, state.cancel_);
+            }
+            case "doubleclick", "dblclick" -> {
+                String target = requireString(step, action, "target");
+                List<String> modifiers = JsonUtil.optStringList(step, "modifiers");
+                confirmIfPolicyKeyword(action, target, null, frame, timeoutMs, state);
+                yield sessions_.click(
+                        state.sessionId_, target, "left", 2,
+                        (modifiers != null) ? modifiers : List.of(), frame, timeoutMs, state.cancel_);
+            }
+            case "rightclick", "contextmenu" -> {
+                String target = requireString(step, action, "target");
+                List<String> modifiers = JsonUtil.optStringList(step, "modifiers");
+                confirmIfPolicyKeyword(action, target, null, frame, timeoutMs, state);
+                yield sessions_.click(
+                        state.sessionId_, target, "right", 1,
+                        (modifiers != null) ? modifiers : List.of(), frame, timeoutMs, state.cancel_);
+            }
+            case "draganddrop", "drag" -> {
+                String source = requireString(step, action, "source");
+                String target = requireString(step, action, "target");
+                int steps = JsonUtil.optInt(step, "steps", 5);
+                confirmIfPolicyKeyword(action, target, source, frame, timeoutMs, state);
+                yield sessions_.dragAndDrop(state.sessionId_, source, target, steps, frame, timeoutMs, state.cancel_);
+            }
+            case "focus" -> {
+                String target = requireString(step, action, "target");
+                yield sessions_.focus(state.sessionId_, target, frame, timeoutMs, state.cancel_);
+            }
+            case "clear" -> {
+                String target = requireString(step, action, "target");
+                yield sessions_.clear(state.sessionId_, target, frame, timeoutMs, state.cancel_);
             }
             case "type", "fill" -> {
                 String target = requireString(step, action, "target");
                 String text = JsonUtil.optString(step, "text", "");
                 boolean clear = JsonUtil.optBoolean(step, "clear", true);
                 boolean submit = JsonUtil.optBoolean(step, "submit", false);
-                confirmIfPolicyKeyword(action, target, text, timeoutMs, state);
-                yield sessions_.type(state.sessionId_, target, text, clear, submit, timeoutMs, state.cancel_);
+                long delayMs = JsonUtil.optLong(step, "delayMs", 0L);
+                confirmIfPolicyKeyword(action, target, text, frame, timeoutMs, state);
+                yield sessions_.type(state.sessionId_, target, text, clear, submit, delayMs, frame, timeoutMs, state.cancel_);
             }
             case "select" -> {
                 String target = requireString(step, action, "target");
-                String value = requireString(step, action, "value");
-                confirmIfPolicyKeyword(action, target, value, timeoutMs, state);
-                yield sessions_.select(state.sessionId_, target, value, timeoutMs, state.cancel_);
+                JsonElement valEl = step.has("values") ? step.get("values") : step.get("value");
+                if ((valEl == null) || valEl.isJsonNull()
+                        || (valEl.isJsonPrimitive() && valEl.getAsString().trim().isEmpty())) {
+                    throw new WebAutoException("validation", WebAutoI18n.get("webauto.workflow.missingField", action, "value"));
+                }
+                confirmIfPolicyKeyword(action, target, elementAsString(valEl), frame, timeoutMs, state);
+                yield sessions_.select(state.sessionId_, target, valEl, frame, timeoutMs, state.cancel_);
             }
             case "check" -> {
                 String target = requireString(step, action, "target");
                 boolean checked = JsonUtil.optBoolean(step, "checked", true);
-                confirmIfPolicyKeyword(action, target, String.valueOf(checked), timeoutMs, state);
-                yield sessions_.check(state.sessionId_, target, checked, timeoutMs, state.cancel_);
+                confirmIfPolicyKeyword(action, target, String.valueOf(checked), frame, timeoutMs, state);
+                yield sessions_.check(state.sessionId_, target, checked, frame, timeoutMs, state.cancel_);
             }
             case "press" -> {
                 String key = requireString(step, action, "key");
-                confirmIfPolicyKeyword(action, null, key, timeoutMs, state);
-                yield sessions_.press(state.sessionId_, key, timeoutMs, state.cancel_);
+                confirmIfPolicyKeyword(action, null, key, frame, timeoutMs, state);
+                yield sessions_.press(state.sessionId_, key, frame, timeoutMs, state.cancel_);
             }
             case "scroll" -> {
                 String direction = JsonUtil.optString(step, "direction", "down");
                 int amount = JsonUtil.optInt(step, "amount", 500);
                 String target = JsonUtil.optString(step, "target");
-                yield sessions_.scroll(state.sessionId_, direction, amount, target, timeoutMs, state.cancel_);
+                yield sessions_.scroll(state.sessionId_, direction, amount, target, frame, timeoutMs, state.cancel_);
             }
+            case "frames" -> {
+                JsonObject res = sessions_.frames(state.sessionId_, frame, timeoutMs, state.cancel_);
+                saveResultIfRequested(step, res, state);
+                yield res;
+            }
+            case "switchframe", "frame" -> {
+                String target = JsonUtil.optString(step, "target", (frame != null) ? frame : "");
+                JsonObject res = sessions_.switchFrame(state.sessionId_, target, timeoutMs, state.cancel_);
+                saveResultIfRequested(step, res, state);
+                yield res;
+            }
+            case "setcookies" -> {
+                JsonElement cookiesEl = step.has("cookies") ? step.get("cookies") : step.get("cookie");
+                if ((cookiesEl == null) || cookiesEl.isJsonNull()) {
+                    throw new WebAutoException("validation",
+                            WebAutoI18n.get("webauto.workflow.missingField", action, "cookies"));
+                }
+                confirmIfPolicyKeyword(action, null, elementAsString(cookiesEl), frame, timeoutMs, state);
+                yield sessions_.setCookies(state.sessionId_, cookiesEl, timeoutMs, state.cancel_);
+            }
+            case "clearcookies" -> {
+                sessions_.clearCookies(state.sessionId_, timeoutMs, state.cancel_);
+                JsonObject out = new JsonObject();
+                out.addProperty("ok", true);
+                yield out;
+            }
+            case "deletecookie" -> {
+                String name = requireString(step, action, "name");
+                yield sessions_.deleteCookie(state.sessionId_, name, step, timeoutMs, state.cancel_);
+            }
+            case "getstorage" -> {
+                String type = JsonUtil.optString(step, "type", "local");
+                JsonObject res = sessions_.getStorage(state.sessionId_, type, timeoutMs, state.cancel_);
+                saveResultIfRequested(step, res.has("entries") ? res.get("entries") : res, state);
+                yield res;
+            }
+            case "setstorage" -> {
+                String type = JsonUtil.optString(step, "type", "local");
+                JsonObject entries = JsonUtil.optObject(step, "entries");
+                if (entries == null) {
+                    throw new WebAutoException("validation",
+                            WebAutoI18n.get("webauto.workflow.missingField", action, "entries"));
+                }
+                yield sessions_.setStorage(state.sessionId_, type, entries, timeoutMs, state.cancel_);
+            }
+            case "clearstorage" -> {
+                String type = JsonUtil.optString(step, "type", "local");
+                yield sessions_.clearStorage(state.sessionId_, type, timeoutMs, state.cancel_);
+            }
+            case "exportstate" -> {
+                String savePath = JsonUtil.optString(step, "savePath", JsonUtil.optString(step, "path"));
+                JsonObject res = sessions_.exportState(state.sessionId_, savePath, timeoutMs, state.cancel_);
+                saveResultIfRequested(step, res, state);
+                yield res;
+            }
+            case "importstate" -> {
+                boolean nav = JsonUtil.optBoolean(step, "navigate", false);
+                String path = JsonUtil.optString(step, "path");
+                JsonElement stateEl = step.get("state");
+                if ((path != null) && !path.isBlank()) {
+                    confirmIfPolicyKeyword(action, path, null, frame, timeoutMs, state);
+                    yield sessions_.importState(state.sessionId_, path, nav, timeoutMs, state.cancel_);
+                }
+                if ((stateEl != null) && stateEl.isJsonObject()) {
+                    confirmIfPolicyKeyword(action, JsonUtil.optString(stateEl.getAsJsonObject(), "url", ""),
+                            null, frame, timeoutMs, state);
+                    yield sessions_.importStateObject(
+                            state.sessionId_, stateEl.getAsJsonObject(), nav, timeoutMs, state.cancel_);
+                }
+                if ((stateEl != null) && stateEl.isJsonPrimitive()) {
+                    yield sessions_.importState(state.sessionId_, stateEl.getAsString(), nav, timeoutMs, state.cancel_);
+                }
+                throw new WebAutoException("validation",
+                        WebAutoI18n.get("webauto.workflow.missingField", action, "path/state"));
+            }
+            case "dialog", "handledialog" -> {
+                confirmIfPolicyKeyword(action, null, JsonUtil.optString(step, "promptText", ""), frame, timeoutMs, state);
+                yield sessions_.setDialogPolicy(state.sessionId_, step);
+            }
+            case "dialogs" -> {
+                JsonObject res = sessions_.dialogs(state.sessionId_);
+                saveResultIfRequested(step, res, state);
+                yield res;
+            }
+            case "setheaders" -> sessions_.setHeaders(state.sessionId_, step, timeoutMs, state.cancel_);
+            case "waitforresponse" -> {
+                JsonObject res = sessions_.waitForResponse(state.sessionId_, step, timeoutMs, state.cancel_);
+                saveResultIfRequested(step, res, state);
+                yield res;
+            }
+            case "printtopdf", "pdf" -> {
+                JsonObject res = sessions_.printToPdf(state.sessionId_, step, timeoutMs, state.cancel_);
+                saveResultIfRequested(step, res, state);
+                yield res;
+            }
+            case "setdownloaddir" -> {
+                String path = requireString(step, action, "path");
+                yield sessions_.setDownloadDir(state.sessionId_, path, timeoutMs, state.cancel_);
+            }
+            case "waitfordownload" -> {
+                JsonObject res = sessions_.waitForDownload(state.sessionId_, step, timeoutMs, state.cancel_);
+                saveResultIfRequested(step, res, state);
+                yield res;
+            }
+            case "tabs" -> {
+                JsonObject res = sessions_.tabs(state.sessionId_, timeoutMs, state.cancel_);
+                saveResultIfRequested(step, res, state);
+                yield res;
+            }
+            case "newtab" -> {
+                String url = JsonUtil.optString(step, "url", "about:blank");
+                boolean switchToTab = JsonUtil.optBoolean(step, "switch", true);
+                confirmIfPolicyKeyword(action, url, url, frame, timeoutMs, state);
+                JsonObject res = sessions_.newTab(state.sessionId_, url, switchToTab, timeoutMs, state.cancel_);
+                saveResultIfRequested(step, res, state);
+                yield res;
+            }
+            case "switchtab" -> {
+                JsonObject res = sessions_.switchTab(state.sessionId_, step, timeoutMs, state.cancel_);
+                saveResultIfRequested(step, res, state);
+                yield res;
+            }
+            case "closetab" -> sessions_.closeTab(
+                    state.sessionId_, JsonUtil.optString(step, "tabId"), timeoutMs, state.cancel_);
             case "extract" -> {
                 JsonElement schema = step.has("schema") ? step.get("schema")
                         : ((step.has("fields") || step.has("table") || step.has("target")
                                 || step.has("attr") || step.has("html")
+                                || step.has("checked") || step.has("selected")
                                 || step.has("all") || step.has("limit"))
                                         ? step
                                         : step.get("selector"));
@@ -288,7 +535,7 @@ final class WorkflowEngine {
                     throw new WebAutoException("validation",
                             WebAutoI18n.get("webauto.workflow.missingField", action, "schema/fields/selector"));
                 }
-                JsonElement extracted = sessions_.extract(state.sessionId_, schema, timeoutMs, state.cancel_);
+                JsonElement extracted = sessions_.extract(state.sessionId_, schema, frame, timeoutMs, state.cancel_);
                 String saveAs = JsonUtil.optString(step, "saveAs");
                 if ((saveAs != null) && !saveAs.isBlank()) {
                     JsonElement safeVal = (extracted != null) ? extracted : JsonNull.INSTANCE;
@@ -311,31 +558,32 @@ final class WorkflowEngine {
             case "snapshot" -> {
                 int maxEl = JsonUtil.optInt(step, "maxElements", BrowserSessionManager.DEFAULT_SNAPSHOT_ELEMENTS);
                 int maxTxt = JsonUtil.optInt(step, "maxTextChars", BrowserSessionManager.DEFAULT_SNAPSHOT_TEXT_CHARS);
-                JsonObject snap = sessions_.snapshot(state.sessionId_, maxEl, maxTxt, timeoutMs, state.cancel_);
+                JsonObject snap = sessions_.snapshot(state.sessionId_, maxEl, maxTxt, frame, timeoutMs, state.cancel_);
                 saveResultIfRequested(step, snap, state);
                 yield snap;
             }
             case "screenshot" -> {
                 boolean fullPage = JsonUtil.optBoolean(step, "fullPage", false);
+                String target = JsonUtil.optString(step, "target");
                 String savePath = JsonUtil.optString(step, "savePath");
                 Boolean includeData = JsonUtil.optBoolean(step, "includeDataUrl");
                 JsonObject shot = sessions_.screenshot(
-                        state.sessionId_, fullPage, savePath, includeData, timeoutMs, state.cancel_);
+                        state.sessionId_, fullPage, target, frame, savePath, includeData, timeoutMs, state.cancel_);
                 saveResultIfRequested(step, shot, state);
                 yield shot;
             }
             case "eval" -> {
                 String script = requireString(step, action, "script");
-                confirmIfPolicyKeyword(action, null, script, timeoutMs, state);
-                JsonElement res = sessions_.eval(state.sessionId_, script, timeoutMs, state.cancel_);
+                confirmIfPolicyKeyword(action, null, script, frame, timeoutMs, state);
+                JsonElement res = sessions_.eval(state.sessionId_, script, frame, timeoutMs, state.cancel_);
                 saveResultIfRequested(step, (res != null) ? res : JsonNull.INSTANCE, state);
                 yield (res != null) ? res : JsonNull.INSTANCE;
             }
             case "uploadfile" -> {
                 String target = requireString(step, action, "target");
                 String path = requireString(step, action, "path");
-                confirmIfPolicyKeyword(action, target, path, timeoutMs, state);
-                yield sessions_.uploadFile(state.sessionId_, target, path, timeoutMs, state.cancel_);
+                confirmIfPolicyKeyword(action, target, path, frame, timeoutMs, state);
+                yield sessions_.uploadFile(state.sessionId_, target, path, frame, timeoutMs, state.cancel_);
             }
             case "confirm" -> {
                 String target = JsonUtil.optString(step, "target", "");
@@ -363,6 +611,86 @@ final class WorkflowEngine {
                 }
                 JsonObject out = new JsonObject();
                 out.addProperty("ok", true);
+                yield out;
+            }
+            case "appendvar", "push" -> {
+                String varName = requireString(step, action, "name");
+                JsonElement val = step.has("value") ? step.get("value") : JsonNull.INSTANCE;
+                boolean flatten = JsonUtil.optBoolean(step, "flatten", false);
+                JsonElement existing = state.vars_.get(varName);
+                JsonArray arr;
+                if ((existing == null) || existing.isJsonNull()) {
+                    arr = new JsonArray();
+                } else if (existing.isJsonArray()) {
+                    arr = existing.getAsJsonArray().deepCopy();
+                } else {
+                    throw new WebAutoException("validation", WebAutoI18n.get("webauto.json.fieldArray", varName));
+                }
+                if (flatten && (val != null) && val.isJsonArray()) {
+                    JsonArray addArr = val.getAsJsonArray();
+                    for (int i = 0; i < addArr.size(); i++) {
+                        arr.add(addArr.get(i).deepCopy());
+                    }
+                } else {
+                    arr.add((val != null) ? val.deepCopy() : JsonNull.INSTANCE);
+                }
+                state.vars_.put(varName, arr);
+                saveResultIfRequested(step, arr, state);
+                JsonObject out = new JsonObject();
+                out.addProperty("ok", true);
+                out.addProperty("name", varName);
+                out.addProperty("size", arr.size());
+                yield out;
+            }
+            case "readdata", "readfile" -> {
+                String path = requireString(step, action, "path");
+                String format = JsonUtil.optString(step, "format", "auto");
+                boolean headers = JsonUtil.optBoolean(step, "headers", true);
+                Path resolved = sessions_.requireSandboxPath(path);
+                JsonElement data;
+                try {
+                    data = WorkflowDataCodec.readData(resolved, format, headers);
+                } catch (IOException ex) {
+                    throw new WebAutoException("io", ex.getMessage(), ex);
+                }
+                saveResultIfRequested(step, data, state);
+                yield data;
+            }
+            case "writedata", "writefile", "savefile" -> {
+                String path = requireString(step, action, "path");
+                String format = JsonUtil.optString(step, "format", "auto");
+                boolean append = JsonUtil.optBoolean(step, "append", false);
+                boolean bom = JsonUtil.optBoolean(step, "bom", false);
+                JsonElement data;
+                if (step.has("value")) {
+                    data = step.get("value");
+                } else if (step.has("var")) {
+                    data = lookupVar(requireString(step, action, "var"), state.vars_);
+                } else {
+                    data = state.extracted_;
+                }
+                Path resolved = sessions_.requireSandboxWritePath(path, false);
+                long bytes;
+                try {
+                    bytes = WorkflowDataCodec.writeData(resolved, data, format, append, bom);
+                } catch (IOException ex) {
+                    throw new WebAutoException("io", ex.getMessage(), ex);
+                }
+                JsonObject out = new JsonObject();
+                out.addProperty("ok", true);
+                out.addProperty("path", resolved.toString());
+                out.addProperty("format", WorkflowDataCodec.resolveFormat(resolved, format));
+                out.addProperty("bytes", bytes);
+                yield out;
+            }
+            case "log" -> {
+                String msg = step.has("message")
+                        ? elementAsString(step.get("message"))
+                        : (step.has("value") ? elementAsString(step.get("value")) : "");
+                dispatcher_.emitLog(state.taskId_, state.sessionId_, msg);
+                JsonObject out = new JsonObject();
+                out.addProperty("ok", true);
+                out.addProperty("message", msg);
                 yield out;
             }
             case "if" -> {
@@ -400,22 +728,143 @@ final class WorkflowEngine {
                         executeStepList(body, state);
                     }
                 } finally {
-                    if (hadItem) {
-                        state.vars_.put(itemVar, prevItem);
-                    } else {
-                        state.vars_.remove(itemVar);
-                    }
+                    restoreVar(state.vars_, itemVar, hadItem, prevItem);
                     if (!indexVar.equals(itemVar)) {
-                        if (hadIndex) {
-                            state.vars_.put(indexVar, prevIndex);
-                        } else {
-                            state.vars_.remove(indexVar);
-                        }
+                        restoreVar(state.vars_, indexVar, hadIndex, prevIndex);
                     }
                 }
                 JsonObject out = new JsonObject();
                 out.addProperty("ok", true);
                 out.addProperty("iterations", items.size());
+                yield out;
+            }
+            case "while" -> {
+                JsonObject rawCond = JsonUtil.optObject(step, "condition");
+                if (rawCond == null) {
+                    throw new WebAutoException("validation", WebAutoI18n.get("webauto.workflow.missingField", action, "condition"));
+                }
+                JsonArray body = JsonUtil.optArray(step, "steps");
+                if (body == null) {
+                    throw new WebAutoException("validation", WebAutoI18n.get("webauto.workflow.missingField", action, "steps"));
+                }
+                int maxIter = Math.clamp(
+                        JsonUtil.optInt(step, "maxIterations", DEFAULT_WHILE_MAX_ITERATIONS),
+                        1, MAX_WHILE_ITERATIONS);
+                String indexVar = JsonUtil.optString(step, "indexAs", "whileIndex");
+                boolean hadIndex = state.vars_.containsKey(indexVar);
+                JsonElement prevIndex = state.vars_.get(indexVar);
+                int iterations = 0;
+                try {
+                    for (int idx = 0; idx < maxIter; idx++) {
+                        state.cancel_.checkCancelled();
+                        JsonElement resolvedEl = resolveTemplates(rawCond, state.vars_);
+                        if (!resolvedEl.isJsonObject()) {
+                            break;
+                        }
+                        if (!evaluateCondition(resolvedEl.getAsJsonObject(), timeoutMs, state)) {
+                            break;
+                        }
+                        state.vars_.put(indexVar, new JsonPrimitive(idx));
+                        executeStepList(body, state);
+                        iterations++;
+                    }
+                } finally {
+                    restoreVar(state.vars_, indexVar, hadIndex, prevIndex);
+                }
+                JsonObject out = new JsonObject();
+                out.addProperty("ok", true);
+                out.addProperty("iterations", iterations);
+                yield out;
+            }
+            case "try" -> {
+                JsonArray trySteps = JsonUtil.optArray(step, "try");
+                if (trySteps == null) {
+                    trySteps = JsonUtil.optArray(step, "steps");
+                }
+                if (trySteps == null) {
+                    throw new WebAutoException("validation", WebAutoI18n.get("webauto.workflow.missingField", action, "try"));
+                }
+                JsonArray catchSteps = JsonUtil.optArray(step, "catch");
+                JsonArray finallySteps = JsonUtil.optArray(step, "finally");
+                String errorVar = JsonUtil.optString(step, "errorVar", "lastError");
+                boolean caught = false;
+                String errorMsg = null;
+                try {
+                    executeStepList(trySteps, state);
+                } catch (WebAutoException ex) {
+                    if (isNonCatchableCode(ex.code())) {
+                        throw ex;
+                    }
+                    caught = true;
+                    errorMsg = (ex.getMessage() != null) ? ex.getMessage() : ex.code();
+                    if (catchSteps != null) {
+                        state.vars_.put(errorVar, new JsonPrimitive(errorMsg));
+                        executeStepList(catchSteps, state);
+                    } else {
+                        throw ex;
+                    }
+                } catch (RuntimeException ex) {
+                    caught = true;
+                    errorMsg = (ex.getMessage() != null) ? ex.getMessage() : ex.getClass().getSimpleName();
+                    if (catchSteps != null) {
+                        state.vars_.put(errorVar, new JsonPrimitive(errorMsg));
+                        executeStepList(catchSteps, state);
+                    } else {
+                        throw ex;
+                    }
+                } finally {
+                    if ((finallySteps != null) && !finallySteps.isEmpty() && !state.cancel_.isCancelled()) {
+                        executeStepList(finallySteps, state);
+                    }
+                }
+                JsonObject out = new JsonObject();
+                out.addProperty("ok", true);
+                out.addProperty("caught", caught);
+                if (errorMsg != null) {
+                    out.addProperty("error", errorMsg);
+                }
+                yield out;
+            }
+            case "call", "subworkflow" -> {
+                if (state.depth_ >= MAX_WORKFLOW_DEPTH) {
+                    throw new WebAutoException("limit", WebAutoI18n.get("webauto.workflow.maxDepth", MAX_WORKFLOW_DEPTH));
+                }
+                String path = requireString(step, action, "path");
+                Path resolved = sessions_.requireSandboxPath(path);
+                JsonObject subWf;
+                try {
+                    String json = WorkflowDataCodec.readUtf8Bounded(resolved, WorkflowDataCodec.MAX_READ_BYTES,
+                            WebAutoI18n.get("webauto.ctx.workflowFile"));
+                    subWf = JsonUtil.parseObject(json, WebAutoI18n.get("webauto.ctx.workflow"));
+                } catch (IOException ex) {
+                    throw new WebAutoException("io", ex.getMessage(), ex);
+                }
+                JsonArray subSteps = JsonUtil.optArray(subWf, "steps");
+                if ((subSteps == null) || subSteps.isEmpty()) {
+                    throw new WebAutoException("validation", WebAutoI18n.get("webauto.workflow.empty"));
+                }
+                mergeVars(state.vars_, JsonUtil.optObject(subWf, "vars"));
+                mergeVars(state.vars_, JsonUtil.optObject(step, "vars"));
+                JsonObject beforeExtracted = state.extracted_.deepCopy();
+                int beforeCount = state.stepsExecuted_;
+                state.depth_++;
+                try {
+                    executeStepList(subSteps, state);
+                } finally {
+                    state.depth_--;
+                }
+                JsonObject deltaExtracted = new JsonObject();
+                for (Map.Entry<String, JsonElement> e : state.extracted_.entrySet()) {
+                    JsonElement prev = beforeExtracted.get(e.getKey());
+                    if ((prev == null) || !prev.equals(e.getValue())) {
+                        deltaExtracted.add(e.getKey(), e.getValue());
+                    }
+                }
+                JsonObject out = new JsonObject();
+                out.addProperty("ok", true);
+                out.addProperty("workflowName", JsonUtil.optString(subWf, "name", resolved.getFileName().toString()));
+                out.addProperty("stepsExecuted", state.stepsExecuted_ - beforeCount);
+                saveResultIfRequested(step, (deltaExtracted.size() > 0) ? deltaExtracted : out, state);
                 yield out;
             }
             case "llmdecide" -> {
@@ -424,9 +873,7 @@ final class WorkflowEngine {
                     throw new WebAutoException("llm", "Agent runner is unavailable");
                 }
                 JsonObject agentOpts = new JsonObject();
-                for (String optKey : new String[] {
-                        "profile", "maxSteps", "includeScreenshot", "confirmActions",
-                        "temperature", "maxTokens", "timeoutMs", "systemPrompt", "startUrl" }) {
+                for (String optKey : LLMDECIDE_OPT_KEYS) {
                     if (step.has(optKey)) {
                         agentOpts.add(optKey, step.get(optKey));
                     }
@@ -443,17 +890,21 @@ final class WorkflowEngine {
     }
 
     private void confirmIfPolicyKeyword(
-            String action, String target, String detail, long timeoutMs, ExecState state) {
-        String label = null;
-        String domText = null;
-        String href = null;
-        if ((target != null) && !target.isBlank()) {
-            JsonObject inspected = sessions_.inspectTarget(state.sessionId_, target, timeoutMs, state.cancel_);
-            label = JsonUtil.optString(inspected, "label", null);
-            domText = JsonUtil.optString(inspected, "text", null);
-            href = JsonUtil.optString(inspected, "href", null);
+            String action, String target, String detail, String frame, long timeoutMs, ExecState state) {
+        if (!policy_.hasConfirmKeywords()) {
+            return;
         }
-        String matched = policy_.matchesConfirmKeyword(target, detail, label, domText, href);
+        String matched = policy_.matchesConfirmKeyword(target, detail);
+        if ((matched == null)
+                && (target != null) && !target.isBlank()
+                && !"navigate".equals(action) && !"open".equals(action)
+                && !"newtab".equals(action) && !"importstate".equals(action)) {
+            JsonObject inspected = sessions_.inspectTarget(state.sessionId_, target, frame, timeoutMs, state.cancel_);
+            String label = JsonUtil.optString(inspected, "label", null);
+            String domText = JsonUtil.optString(inspected, "text", null);
+            String href = JsonUtil.optString(inspected, "href", null);
+            matched = policy_.matchesConfirmKeyword(label, domText, href);
+        }
         if (matched == null) {
             return;
         }
@@ -469,27 +920,131 @@ final class WorkflowEngine {
     }
 
     private boolean evaluateCondition(JsonObject cond, long timeoutMs, ExecState state) {
-        if (cond.has("var")) {
-            String varName = JsonUtil.optString(cond, "var", "");
-            JsonElement val = lookupVar(varName, state.vars_);
+        boolean negate = JsonUtil.optBoolean(cond, "not", false);
+        boolean raw = evaluateConditionCore(cond, timeoutMs, state);
+        return negate ? !raw : raw;
+    }
+
+    private boolean evaluateConditionCore(JsonObject cond, long timeoutMs, ExecState state) {
+        if (cond.has("var") || cond.has("actual")) {
+            JsonElement val = cond.has("var")
+                    ? lookupVar(JsonUtil.optString(cond, "var", ""), state.vars_)
+                    : cond.get("actual");
+            boolean hasOp = false;
             if (cond.has("equals")) {
-                return jsonEquals(val, cond.get("equals"));
+                hasOp = true;
+                if (!jsonEquals(val, cond.get("equals"))) {
+                    return false;
+                }
+            }
+            if (cond.has("notEquals")) {
+                hasOp = true;
+                if (jsonEquals(val, cond.get("notEquals"))) {
+                    return false;
+                }
             }
             if (cond.has("contains")) {
-                String needle = JsonUtil.optString(cond, "contains", "");
-                return elementAsString(val).contains(needle);
+                hasOp = true;
+                if (!elementAsString(val).contains(JsonUtil.optString(cond, "contains", ""))) {
+                    return false;
+                }
+            }
+            if (cond.has("notContains")) {
+                hasOp = true;
+                if (elementAsString(val).contains(JsonUtil.optString(cond, "notContains", ""))) {
+                    return false;
+                }
+            }
+            if (cond.has("regex")) {
+                hasOp = true;
+                String pat = JsonUtil.optString(cond, "regex", "");
+                try {
+                    if (!Pattern.compile(pat).matcher(elementAsString(val)).find()) {
+                        return false;
+                    }
+                } catch (PatternSyntaxException ex) {
+                    throw new WebAutoException("validation", ex.getMessage(), ex);
+                }
             }
             if (cond.has("notEmpty")) {
+                hasOp = true;
                 boolean wantNotEmpty = JsonUtil.optBoolean(cond, "notEmpty", true);
-                return wantNotEmpty ? !isNullOrBlankElement(val) : isNullOrBlankElement(val);
+                if (wantNotEmpty == isNullOrBlankElement(val)) {
+                    return false;
+                }
             }
-            return isTruthy(val);
-        }
-        if (cond.has("equals") && cond.has("actual")) {
-            return jsonEquals(cond.get("actual"), cond.get("equals"));
-        }
-        if (cond.has("contains") && cond.has("actual")) {
-            return elementAsString(cond.get("actual")).contains(JsonUtil.optString(cond, "contains", ""));
+            if (cond.has("gt")) {
+                hasOp = true;
+                Integer cmp = compareNumeric(val, cond.get("gt"));
+                if ((cmp == null) || (cmp.intValue() <= 0)) {
+                    return false;
+                }
+            }
+            if (cond.has("gte")) {
+                hasOp = true;
+                Integer cmp = compareNumeric(val, cond.get("gte"));
+                if ((cmp == null) || (cmp.intValue() < 0)) {
+                    return false;
+                }
+            }
+            if (cond.has("lt")) {
+                hasOp = true;
+                Integer cmp = compareNumeric(val, cond.get("lt"));
+                if ((cmp == null) || (cmp.intValue() >= 0)) {
+                    return false;
+                }
+            }
+            if (cond.has("lte")) {
+                hasOp = true;
+                Integer cmp = compareNumeric(val, cond.get("lte"));
+                if ((cmp == null) || (cmp.intValue() > 0)) {
+                    return false;
+                }
+            }
+            if (cond.has("length")) {
+                hasOp = true;
+                int expected = JsonUtil.optInt(cond, "length", -1);
+                if (elementLength(val) != expected) {
+                    return false;
+                }
+            }
+            if (cond.has("minLength")) {
+                hasOp = true;
+                int minLen = JsonUtil.optInt(cond, "minLength", 0);
+                if (elementLength(val) < minLen) {
+                    return false;
+                }
+            }
+            if (cond.has("maxLength")) {
+                hasOp = true;
+                int maxLen = JsonUtil.optInt(cond, "maxLength", Integer.MAX_VALUE);
+                if (elementLength(val) > maxLen) {
+                    return false;
+                }
+            }
+            if (cond.has("in")) {
+                hasOp = true;
+                JsonElement inEl = cond.get("in");
+                if ((inEl == null) || inEl.isJsonNull()) {
+                    return false;
+                }
+                if (inEl.isJsonArray()) {
+                    boolean found = false;
+                    JsonArray arr = inEl.getAsJsonArray();
+                    for (int i = 0; i < arr.size(); i++) {
+                        if (jsonEquals(val, arr.get(i))) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) {
+                        return false;
+                    }
+                } else if (!elementAsString(inEl).contains(elementAsString(val))) {
+                    return false;
+                }
+            }
+            return hasOp ? true : isTruthy(val);
         }
         if (cond.has("notEmpty")) {
             JsonElement v = cond.get("notEmpty");
@@ -501,7 +1056,7 @@ final class WorkflowEngine {
             }
             return !isNullOrBlankElement(v);
         }
-        return sessions_.matchesCondition(state.sessionId_, cond, timeoutMs, state.cancel_);
+        return sessions_.matchesCondition(state.sessionId_, cond, JsonUtil.optString(cond, "frame"), timeoutMs, state.cancel_);
     }
 
     private void saveResultIfRequested(JsonObject step, JsonElement value, ExecState state) {
@@ -511,6 +1066,73 @@ final class WorkflowEngine {
             state.vars_.put(key, value);
             state.extracted_.add(key, value);
         }
+    }
+
+    private static boolean hasWaitConditionKey(JsonObject step) {
+        return step.has("target") || step.has("selector") || step.has("text") || step.has("textGone")
+                || step.has("urlContains") || step.has("urlRegex") || step.has("ready")
+                || step.has("exists") || step.has("visible") || step.has("enabled")
+                || step.has("checked") || step.has("state") || step.has("value") || step.has("valueContains")
+                || step.has("count") || step.has("minCount") || step.has("maxCount")
+                || step.has("js") || step.has("expression") || step.has("networkIdle") || step.has("condition");
+    }
+
+    private static boolean isNonCatchableCode(String code) {
+        return "cancelled".equals(code) || "confirm_denied".equals(code)
+                || "policy".equals(code) || "limit".equals(code);
+    }
+
+    private static void restoreVar(
+            Map<String, JsonElement> vars, String name, boolean hadPrev, JsonElement prevVal) {
+        if (hadPrev) {
+            vars.put(name, prevVal);
+        } else {
+            vars.remove(name);
+        }
+    }
+
+    private static Integer compareNumeric(JsonElement actual, JsonElement expected) {
+        BigDecimal a = toBigDecimal(actual);
+        BigDecimal b = toBigDecimal(expected);
+        if ((a == null) || (b == null)) {
+            return null;
+        }
+        return Integer.valueOf(a.compareTo(b));
+    }
+
+    private static BigDecimal toBigDecimal(JsonElement el) {
+        if ((el == null) || el.isJsonNull() || !el.isJsonPrimitive()) {
+            return null;
+        }
+        JsonPrimitive p = el.getAsJsonPrimitive();
+        if (p.isBoolean()) {
+            return null;
+        }
+        if (p.isNumber()) {
+            return p.getAsBigDecimal();
+        }
+        String s = p.getAsString().trim();
+        if (s.isEmpty()) {
+            return null;
+        }
+        try {
+            return new BigDecimal(s);
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    private static int elementLength(JsonElement el) {
+        if ((el == null) || el.isJsonNull()) {
+            return 0;
+        }
+        if (el.isJsonArray()) {
+            return el.getAsJsonArray().size();
+        }
+        if (el.isJsonObject()) {
+            return el.getAsJsonObject().size();
+        }
+        return elementAsString(el).length();
     }
 
     private static JsonArray resolveForEachItems(JsonObject step, Map<String, JsonElement> vars) {
@@ -544,8 +1166,10 @@ final class WorkflowEngine {
         for (Map.Entry<String, JsonElement> entry : rawStep.entrySet()) {
             String key = entry.getKey();
             JsonElement val = entry.getValue();
-            if (isDeferredStepBlock(action, key)) {
-                out.add(key, (val != null) ? val.deepCopy() : JsonNull.INSTANCE);
+            if ("action".equals(key)) {
+                out.add(key, (actionEl != null) ? actionEl : JsonNull.INSTANCE);
+            } else if (isDeferredStepBlock(action, key)) {
+                out.add(key, (val != null) ? val : JsonNull.INSTANCE);
             } else {
                 out.add(key, resolveTemplates(val, vars));
             }
@@ -560,6 +1184,12 @@ final class WorkflowEngine {
         if ("if".equals(action)) {
             return "then".equals(key) || "else".equals(key);
         }
+        if ("while".equals(action)) {
+            return "condition".equals(key) || "steps".equals(key);
+        }
+        if ("try".equals(action)) {
+            return "try".equals(key) || "steps".equals(key) || "catch".equals(key) || "finally".equals(key);
+        }
         return false;
     }
 
@@ -573,12 +1203,15 @@ final class WorkflowEngine {
                 return prim;
             }
             String raw = prim.getAsString();
-            Matcher fullMatcher = TEMPLATE_TOKEN.matcher(raw);
-            if (fullMatcher.matches()) {
-                JsonElement direct = lookupVar(fullMatcher.group(1), vars);
-                return (direct != null) ? direct.deepCopy() : new JsonPrimitive("");
+            if (!raw.contains("{{")) {
+                return prim;
             }
             Matcher m = TEMPLATE_TOKEN.matcher(raw);
+            if (m.matches()) {
+                JsonElement direct = lookupVar(m.group(1), vars);
+                return (direct != null) ? direct.deepCopy() : new JsonPrimitive("");
+            }
+            m.reset();
             if (!m.find()) {
                 return prim;
             }
@@ -737,13 +1370,70 @@ final class WorkflowEngine {
         if (error != null) {
             log.addProperty("error", error);
         }
-        if (result != null) {
-            String compact = JsonUtil.GSON_COMPACT.toJson(result);
-            if (compact.length() <= 2048) {
-                log.add("result", result);
-            }
+        if ((result != null) && isJsonWithinLimit(result, 2048)) {
+            log.add("result", result);
         }
         return log;
+    }
+
+    private static boolean isJsonWithinLimit(JsonElement el, int maxChars) {
+        BoundedLengthWriter writer = new BoundedLengthWriter(maxChars);
+        try {
+            JsonUtil.GSON_COMPACT.toJson(el, writer);
+            return !writer.exceeded();
+        } catch (BoundedLengthException ex) {
+            return false;
+        }
+    }
+
+    private static final class BoundedLengthException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
+    private static final class BoundedLengthWriter extends Writer {
+
+        private final int maxChars_;
+        private int count_;
+        private boolean exceeded_;
+
+        BoundedLengthWriter(int maxChars) {
+            maxChars_ = maxChars;
+        }
+
+        boolean exceeded() {
+            return exceeded_;
+        }
+
+        private void advance(int delta) {
+            count_ += delta;
+            if (count_ > maxChars_) {
+                exceeded_ = true;
+                throw new BoundedLengthException();
+            }
+        }
+
+        @Override
+        public void write(char[] cbuf, int off, int len) {
+            advance(len);
+        }
+
+        @Override
+        public void write(String str, int off, int len) {
+            advance(len);
+        }
+
+        @Override
+        public void write(int c) {
+            advance(1);
+        }
+
+        @Override
+        public void flush() {
+        }
+
+        @Override
+        public void close() {
+        }
     }
 
     private static final class ExecState {
@@ -755,6 +1445,7 @@ final class WorkflowEngine {
         final JsonObject extracted_ = new JsonObject();
         final JsonArray stepLogs_ = new JsonArray();
         int stepsExecuted_;
+        int depth_;
 
         ExecState(
                 String taskId,

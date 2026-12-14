@@ -27,16 +27,16 @@ Package: `ken.mizoguch.webviewer.plugin.kit`
 ### 1. `PluginSupport` (`public abstract class PluginSupport implements WebViewerPlugin`)
 Standard base class delegating `WebViewerPlugin` host calls through an internal `HostRef`.
 * **Constructors & Hooks**: `protected PluginSupport()`, `initialize(WebViewerPlugin)`, `protected WebViewerPlugin webViewer()`, `abstract String functionName()`, `state(Worker.State)`, `close()`, `onLanguageChanged(Locale)`, `onThemeChanged(String)`. Note that `state(Worker.State)` delegates to `HostRef.state(state)` (a default no-op); subclasses holding page-scoped state, `ScriptNotifier` instances, open connections/approvals, or an `InstanceRegistry` must override `state(Worker.State)`.
-* **Host Accessors**: `stage()`, `icons()` (returns empty list if unset), `webEngine()`, `webPath()`, `isLocalOrigin()` (fails closed to `false` when detached), `locale()`, `theme()`, `themeStylesheetUrl()`, `writeStackTrace(String, Throwable)`, `write(String, String, boolean)`.
+* **Host Accessors**: `stage()`, `icons()` (returns empty list if unset), `webEngine()`, `webPath()`, `isLocalOrigin()` (fails closed to `false` when detached), `locale()`, `theme()`, `themeStylesheetUrl()`, `findPlugin(String)`, `writeStackTrace(String, Throwable)`, `write(String, String, boolean)`.
 * **Security Helper**: `protected String scriptFunction(String func)` — returns `func` unchanged if `null` or `ScriptFunction.isValid(func)` is `true`; otherwise logs localized invalid-function-name error (`kit.script.invalidFunctionName`) and returns `null`.
 
 ### 2. `ServiceSupport<V>` (`public abstract class ServiceSupport<V> extends javafx.concurrent.Service<V> implements WebViewerPlugin`)
-JavaFX `Service<V>` base class for background-task plug-ins (`OnlineArt`, `WebCam`). Provides identical `WebViewerPlugin` / `HostRef` delegation (`stage`, `icons`, `webEngine`, `webPath`, `isLocalOrigin`, `locale`, `theme`, `themeStylesheetUrl`, `onLanguageChanged`, `onThemeChanged`, `write*`, `scriptFunction`) alongside all inherited `Service<V>` lifecycle methods (`start`, `restart`, `cancel`, etc.). Like `PluginSupport`, its default `state(Worker.State)` is a no-op and must be overridden when page-scoped state or notifiers need resetting on navigation.
+JavaFX `Service<V>` base class for background-task plug-ins (`OnlineArt`, `WebCam`). Provides identical `WebViewerPlugin` / `HostRef` delegation (`stage`, `icons`, `webEngine`, `webPath`, `isLocalOrigin`, `locale`, `theme`, `themeStylesheetUrl`, `onLanguageChanged`, `onThemeChanged`, `findPlugin`, `write*`, `scriptFunction`) alongside all inherited `Service<V>` lifecycle methods (`start`, `restart`, `cancel`, etc.). Like `PluginSupport`, its default `state(Worker.State)` is a no-op and must be overridden when page-scoped state or notifiers need resetting on navigation.
 
 ### 3. `HostRef` (`public class HostRef`)
 Thread-safe (`volatile`) host wrapper instantiated internally by `PluginSupport` and `ServiceSupport` (package-private constructor).
 * `setWebViewer(WebViewerPlugin)`, `webViewer()`, `boolean isSet()`, `state(Worker.State)` (no-op default), `close()` (no-op default)
-* `stage()`, `icons()`, `webEngine()`, `webPath()`, `boolean isLocalOrigin()` (fails closed to `false` when detached), `writeStackTrace(String, Throwable)`, `write(String, String, boolean)`
+* `stage()`, `icons()`, `webEngine()`, `webPath()`, `boolean isLocalOrigin()` (fails closed to `false` when detached), `findPlugin(String)`, `writeStackTrace(String, Throwable)`, `write(String, String, boolean)`
 * `Locale locale()`, `String theme()`, `String themeStylesheetUrl()`, `onLanguageChanged(Locale)`, `onThemeChanged(String)` (safely fall back to default resolution when detached).
 
 ### 4. `SandboxPath` (`public final class SandboxPath`)
