@@ -33,7 +33,7 @@
         <gson.version>2.14.0</gson.version>
         <slf4j.version>2.0.19</slf4j.version>
         <junit.version>5.14.4</junit.version>
-        <commons-io.version>2.21.0</commons-io.version>
+        <commons-io.version>2.22.0</commons-io.version>
         <commons-logging.version>1.4.0</commons-logging.version>
         <commons-net.version>3.13.0</commons-net.version>
         <nrjavaserial.version>5.2.1</nrjavaserial.version>
@@ -44,6 +44,7 @@
         <openblas.version>0.3.34-1.5.14</openblas.version>
         <opencv.version>4.14.0-1.5.14</opencv.version>
         <videoinput.version>0.200-1.5.9</videoinput.version>
+        <poi.version>6.0.0</poi.version>
     </properties>
 
     <modules>
@@ -58,6 +59,7 @@
         <module>Jasper</module>
         <module>Llm</module>
         <module>LlmCore</module>
+        <module>Office</module>
         <module>OnlineArt</module>
         <module>Printer</module>
         <module>Serial</module>
@@ -166,6 +168,16 @@
                 <groupId>org.bytedeco</groupId>
                 <artifactId>videoinput</artifactId>
                 <version>${videoinput.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.poi</groupId>
+                <artifactId>poi</artifactId>
+                <version>${poi.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.poi</groupId>
+                <artifactId>poi-ooxml</artifactId>
+                <version>${poi.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.junit.jupiter</groupId>
