@@ -9,10 +9,13 @@ import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -31,6 +34,9 @@ import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 import ken.mizoguch.webviewer.plugin.kit.ScriptNotifier;
 import org.bytedeco.javacv.FrameGrabber;
 import org.bytedeco.javacv.OpenCVFrameGrabber;
+import org.bytedeco.opencv.global.opencv_core;
+import org.bytedeco.opencv.global.opencv_videoio;
+import org.bytedeco.opencv.opencv_core.Mat;
 import org.bytedeco.opencv.opencv_core.Scalar;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -702,11 +708,24 @@ public class WebCamTest {
         assertTrue(exposed.contains("setNotifyResultBase64"));
         assertTrue(exposed.contains("setNotifyResultDataUrl"));
         assertTrue(exposed.contains("getSupportedImageColors"));
+        assertTrue(exposed.contains("setBackend"));
+        assertTrue(exposed.contains("setFourcc"));
+        assertTrue(exposed.contains("setBufferSize"));
+        assertTrue(exposed.contains("setAutoExposure"));
+        assertTrue(exposed.contains("setExposure"));
+        assertTrue(exposed.contains("setAutoWhiteBalance"));
+        assertTrue(exposed.contains("setWhiteBalance"));
+        assertTrue(exposed.contains("setCameraProperties"));
+        assertTrue(exposed.contains("lockExposureAndWhiteBalance"));
+        assertTrue(exposed.contains("flushFrames"));
+        assertTrue(exposed.contains("captureFreshBase64"));
+        assertTrue(exposed.contains("captureBurst"));
         assertTrue(exposed.contains("status"));
         assertTrue(exposed.contains("lastError"));
 
         for (String hidden : List.of("initialize", "functionName", "state", "onLanguageChanged", "onThemeChanged",
-                "jsApi", "awaitTermination", "start", "cancel", "restart", "reset", "isRunning", "stateProperty")) {
+                "jsApi", "awaitTermination", "start", "cancel", "restart", "reset", "isRunning", "stateProperty",
+                "encodeMat")) {
             assertFalse(exposed.contains(hidden), "Hidden method exposed: " + hidden);
         }
     }
@@ -794,5 +813,339 @@ public class WebCamTest {
         String escaped = ken.mizoguch.webviewer.plugin.kit.ScriptValue.literal(
                 bigFrame, maxLen);
         assertEquals(12002, escaped.length());
+    }
+
+    @Test
+    @DisplayName("high-speed stream settings validate inputs and appear in status()")
+    void highSpeedSettingsValidationAndStatus() {
+        assertEquals("ANY", webCam_.getBackend());
+        assertTrue(webCam_.setBackend("dshow"));
+        assertEquals("DSHOW", webCam_.getBackend());
+        assertTrue(webCam_.setBackend("msmf"));
+        assertEquals("MSMF", webCam_.getBackend());
+        assertTrue(webCam_.setBackend("v4l2"));
+        assertEquals("V4L2", webCam_.getBackend());
+        assertFalse(webCam_.setBackend("UNKNOWN_BACKEND"));
+        assertEquals("V4L2", webCam_.getBackend());
+        assertTrue(webCam_.setBackend(null));
+        assertEquals("ANY", webCam_.getBackend());
+
+        assertNull(webCam_.getFourcc());
+        assertTrue(webCam_.setFourcc("mjpg"));
+        assertEquals("MJPG", webCam_.getFourcc());
+        assertFalse(webCam_.setFourcc("ABC"));
+        assertFalse(webCam_.setFourcc("ABCDE"));
+        assertFalse(webCam_.setFourcc("AB\u0001D"));
+        assertEquals("MJPG", webCam_.getFourcc());
+        assertTrue(webCam_.setFourcc("NONE"));
+        assertNull(webCam_.getFourcc());
+        assertTrue(webCam_.setFourcc("yuy2"));
+        assertEquals("YUY2", webCam_.getFourcc());
+
+        assertNull(webCam_.getBufferSize());
+        assertTrue(webCam_.setBufferSize(1));
+        assertEquals(1, webCam_.getBufferSize());
+        assertFalse(webCam_.setBufferSize(-1));
+        assertFalse(webCam_.setBufferSize(17));
+        assertEquals(1, webCam_.getBufferSize());
+        assertTrue(webCam_.setBufferSize(0));
+        assertNull(webCam_.getBufferSize());
+        assertTrue(webCam_.setBufferSize(2));
+        assertTrue(webCam_.setBufferSize(null));
+        assertNull(webCam_.getBufferSize());
+        assertTrue(webCam_.setBufferSize(1));
+
+        assertEquals(90, webCam_.getJpegQuality());
+        assertTrue(webCam_.setJpegQuality(85));
+        assertEquals(85, webCam_.getJpegQuality());
+        assertFalse(webCam_.setJpegQuality(0));
+        assertFalse(webCam_.setJpegQuality(101));
+        assertEquals(85, webCam_.getJpegQuality());
+
+        JsonObject status = JsonParser.parseString(webCam_.status()).getAsJsonObject();
+        assertEquals("ANY", status.get("backend").getAsString());
+        assertEquals("YUY2", status.get("fourcc").getAsString());
+        assertEquals(1, status.get("bufferSize").getAsInt());
+        assertEquals(85, status.get("jpegQuality").getAsInt());
+    }
+
+    @Test
+    @DisplayName("camera properties and lockExposureAndWhiteBalance queue pre-open settings cleanly")
+    void cameraPropertiesAndLockExposureWbPreOpen() {
+        assertTrue(webCam_.setAutoExposure(false));
+        assertTrue(webCam_.setExposure(-6.0d));
+        assertTrue(webCam_.setAutoWhiteBalance(false));
+        assertTrue(webCam_.setWhiteBalance(4800.0d));
+        assertTrue(webCam_.setGain(8.0d));
+        assertTrue(webCam_.setAutoFocus(false));
+        assertTrue(webCam_.setFocus(25.0d));
+
+        assertFalse(webCam_.setCameraProperty("noSuchProperty", 1.0d));
+        assertFalse(webCam_.setCameraProperty("exposure", Double.NaN));
+        assertFalse(webCam_.setCameraProperty("gain", Double.POSITIVE_INFINITY));
+        assertNull(webCam_.getExposure());
+
+        assertNull(webCam_.setCameraProperties("{bad json"));
+        String batch = webCam_.setCameraProperties(
+                "{\"autoExposure\":false,\"exposure\":-5.0,\"brightness\":120,\"sharpness\":3}");
+        assertNotNull(batch);
+        JsonObject batchObj = JsonParser.parseString(batch).getAsJsonObject();
+        assertTrue(batchObj.getAsJsonArray("applied").size() >= 4);
+        assertEquals(-5.0d, batchObj.getAsJsonObject("configured").get("exposure").getAsDouble(), 1.0e-6d);
+
+        String locked = webCam_.lockExposureAndWhiteBalance(
+                "{\"exposure\":-7.0,\"whiteBalance\":5200,\"gain\":0}");
+        assertNotNull(locked);
+        JsonObject lockedObj = JsonParser.parseString(locked).getAsJsonObject();
+        assertFalse(lockedObj.get("opened").getAsBoolean());
+        assertFalse(lockedObj.get("autoExposure").getAsBoolean());
+        assertFalse(lockedObj.get("autoWhiteBalance").getAsBoolean());
+        assertFalse(lockedObj.get("autoFocus").getAsBoolean());
+        assertEquals(-7.0d, lockedObj.getAsJsonObject("locked").get("exposure").getAsDouble(), 1.0e-6d);
+        assertEquals(5200.0d, lockedObj.getAsJsonObject("locked").get("whiteBalance").getAsDouble(), 1.0e-6d);
+
+        String propsJson = webCam_.getCameraProperties();
+        JsonObject propsObj = JsonParser.parseString(propsJson).getAsJsonObject();
+        assertTrue(propsObj.has("configured"));
+        assertTrue(propsObj.has("supported"));
+        assertFalse(propsObj.has("live"));
+        assertTrue(propsObj.getAsJsonArray("supported").size() >= 14);
+        assertEquals(-7.0d, propsObj.getAsJsonObject("configured").get("exposure").getAsDouble(), 1.0e-6d);
+    }
+
+    @Test
+    @DisplayName("native encodeMat produces valid JPG, PNG, and BMP headers")
+    void nativeEncodeMatSupportsJpgPngBmp() {
+        Mat img = new Mat(32, 32, opencv_core.CV_8UC3, new Scalar(40, 120, 200, 0));
+        try {
+            byte[] jpg = webCam_.encodeMat(img, "jpg");
+            assertNotNull(jpg);
+            assertTrue(jpg.length > 10);
+            assertEquals((byte) 0xFF, jpg[0]);
+            assertEquals((byte) 0xD8, jpg[1]);
+
+            byte[] png = webCam_.encodeMat(img, "png");
+            assertNotNull(png);
+            assertTrue(png.length > 10);
+            assertEquals((byte) 0x89, png[0]);
+            assertEquals((byte) 0x50, png[1]);
+            assertEquals((byte) 0x4E, png[2]);
+            assertEquals((byte) 0x47, png[3]);
+
+            byte[] bmp = webCam_.encodeMat(img, "bmp");
+            assertNotNull(bmp);
+            assertTrue(bmp.length > 10);
+            assertEquals((byte) 0x42, bmp[0]);
+            assertEquals((byte) 0x4D, bmp[1]);
+        } finally {
+            img.release();
+            img.close();
+        }
+    }
+
+    @Test
+    @DisplayName("flush, fresh capture, burst capture, and live exposure/WB lock work with DirectVideoCaptureGrabber")
+    void flushAndBurstCaptureWithFakeGrabber() throws Exception {
+        class FakeDirectGrabber extends DirectVideoCaptureGrabber {
+            final List<String> ops = new ArrayList<>();
+            final Map<Integer, Double> liveProps = new LinkedHashMap<>();
+            int flushCalls;
+            int flushedTotal;
+            int grabMatCalls;
+            int frameSeq;
+
+            FakeDirectGrabber() {
+                super(0);
+                liveProps.put(opencv_videoio.CAP_PROP_AUTO_EXPOSURE, 0.75d);
+                liveProps.put(opencv_videoio.CAP_PROP_EXPOSURE, -4.0d);
+                liveProps.put(opencv_videoio.CAP_PROP_AUTO_WB, 1.0d);
+                liveProps.put(opencv_videoio.CAP_PROP_WB_TEMPERATURE, 4600.0d);
+                liveProps.put(opencv_videoio.CAP_PROP_GAIN, 12.0d);
+                liveProps.put(opencv_videoio.CAP_PROP_AUTOFOCUS, 1.0d);
+                liveProps.put(opencv_videoio.CAP_PROP_FOCUS, 30.0d);
+            }
+
+            @Override
+            public void start() {
+            }
+
+            @Override
+            public void stop() {
+            }
+
+            @Override
+            public void release() {
+            }
+
+            @Override
+            String getActiveBackendName() {
+                return "DSHOW";
+            }
+
+            @Override
+            public String getFormat() {
+                return "MJPG";
+            }
+
+            @Override
+            boolean setAutoExposure(boolean enabled) {
+                ops.add("autoExposure=" + enabled);
+                liveProps.put(opencv_videoio.CAP_PROP_AUTO_EXPOSURE, enabled ? 0.75d : 0.25d);
+                return true;
+            }
+
+            @Override
+            boolean setAutoWhiteBalance(boolean enabled) {
+                ops.add("autoWhiteBalance=" + enabled);
+                liveProps.put(opencv_videoio.CAP_PROP_AUTO_WB, enabled ? 1.0d : 0.0d);
+                return true;
+            }
+
+            @Override
+            boolean setAutoFocus(boolean enabled) {
+                ops.add("autoFocus=" + enabled);
+                liveProps.put(opencv_videoio.CAP_PROP_AUTOFOCUS, enabled ? 1.0d : 0.0d);
+                return true;
+            }
+
+            @Override
+            boolean setProperty(int propId, double value) {
+                ops.add("prop:" + propId + "=" + value);
+                liveProps.put(propId, value);
+                return true;
+            }
+
+            @Override
+            double getProperty(int propId) {
+                Double val = liveProps.get(propId);
+                return (val != null) ? val : Double.NaN;
+            }
+
+            @Override
+            int flushFrames(int count) {
+                flushCalls++;
+                flushedTotal += count;
+                return count;
+            }
+
+            @Override
+            boolean grabMat(Mat dst, int flushCount) {
+                grabMatCalls++;
+                flushedTotal += flushCount;
+                frameSeq++;
+                Mat src = new Mat(24, 32, opencv_core.CV_8UC3,
+                        new Scalar(20 * frameSeq, 80, 180, 0));
+                try {
+                    src.copyTo(dst);
+                } finally {
+                    src.release();
+                    src.close();
+                }
+                return true;
+            }
+        }
+
+        FakeDirectGrabber fake = new FakeDirectGrabber();
+        set("webcam_", fake);
+        assertTrue(webCam_.setImageType("png"));
+
+        assertEquals(Integer.valueOf(2), webCam_.flushFrames(2));
+        assertEquals(1, fake.flushCalls);
+        assertEquals(2, fake.flushedTotal);
+        assertNull(webCam_.flushFrames(-1));
+        assertNull(webCam_.flushFrames(999));
+
+        String freshB64 = webCam_.captureFreshBase64(1);
+        assertNotNull(freshB64);
+        assertEquals(freshB64, webCam_.getResultImageBase64());
+        byte[] decoded = Base64.getDecoder().decode(freshB64);
+        assertEquals((byte) 0x89, decoded[0]);
+        assertEquals(3, fake.flushedTotal);
+
+        String freshUrl = webCam_.captureFreshDataUrl(1);
+        assertNotNull(freshUrl);
+        assertTrue(freshUrl.startsWith("data:image/png;base64,"));
+
+        String burstJson = webCam_.captureBurst(5,
+                "{\"flushPerShot\":1,\"encode\":true,\"savePrefix\":\"burst/shot_\"}");
+        assertNotNull(burstJson);
+        JsonObject report = JsonParser.parseString(burstJson).getAsJsonObject();
+        assertEquals(5, report.get("count").getAsInt());
+        assertEquals(5, report.get("captured").getAsInt());
+        assertEquals(32, report.get("width").getAsInt());
+        assertEquals(24, report.get("height").getAsInt());
+        assertEquals("DSHOW", report.get("backend").getAsString());
+        assertEquals("MJPG", report.get("fourcc").getAsString());
+        JsonArray shots = report.getAsJsonArray("shots");
+        assertEquals(5, shots.size());
+        for (int i = 0; i < 5; i++) {
+            JsonObject shot = shots.get(i).getAsJsonObject();
+            assertEquals(i, shot.get("index").getAsInt());
+            assertTrue(shot.get("grabMs").getAsDouble() >= 0.0d);
+            assertTrue(shot.get("encodeMs").getAsDouble() >= 0.0d);
+            assertTrue(shot.get("saveMs").getAsDouble() >= 0.0d);
+            assertTrue(shot.get("totalMs").getAsDouble() >= 0.0d);
+            assertFalse(shot.get("base64").getAsString().isEmpty());
+            assertTrue(shot.get("saved").getAsBoolean());
+            Path savedPath = work_.resolve("burst").resolve("shot_" + i + ".png");
+            assertTrue(Files.exists(savedPath));
+            assertTrue(Files.size(savedPath) > 0L);
+        }
+
+        assertNull(webCam_.captureBurst(5, "{\"savePrefix\":\"../escape_\"}"));
+        assertNull(webCam_.captureBurst(0, "{}"));
+        assertNull(webCam_.captureBurst(99, "{}"));
+
+        set("isPlay_", true);
+        assertNull(webCam_.flushFrames(1));
+        assertNull(webCam_.captureFreshBase64(1));
+        assertNull(webCam_.captureBurst(1, "{}"));
+        set("isPlay_", false);
+
+        fake.ops.clear();
+        String lockedJson = webCam_.lockExposureAndWhiteBalance("{}");
+        assertNotNull(lockedJson);
+        JsonObject locked = JsonParser.parseString(lockedJson).getAsJsonObject();
+        assertTrue(locked.get("opened").getAsBoolean());
+        assertEquals(-4.0d, locked.getAsJsonObject("locked").get("exposure").getAsDouble(), 1.0e-6d);
+        assertEquals(4600.0d, locked.getAsJsonObject("locked").get("whiteBalance").getAsDouble(), 1.0e-6d);
+        assertEquals(12.0d, locked.getAsJsonObject("locked").get("gain").getAsDouble(), 1.0e-6d);
+        assertEquals(30.0d, locked.getAsJsonObject("locked").get("focus").getAsDouble(), 1.0e-6d);
+
+        int idxAutoExp = fake.ops.indexOf("autoExposure=false");
+        int idxAutoWb = fake.ops.indexOf("autoWhiteBalance=false");
+        int idxAutoFocus = fake.ops.indexOf("autoFocus=false");
+        int idxExp = fake.ops.indexOf("prop:" + opencv_videoio.CAP_PROP_EXPOSURE + "=-4.0");
+        int idxWb = fake.ops.indexOf("prop:" + opencv_videoio.CAP_PROP_WB_TEMPERATURE + "=4600.0");
+        int idxFocus = fake.ops.indexOf("prop:" + opencv_videoio.CAP_PROP_FOCUS + "=30.0");
+        assertTrue(idxAutoExp >= 0 && idxExp > idxAutoExp);
+        assertTrue(idxAutoWb >= 0 && idxWb > idxAutoWb);
+        assertTrue(idxAutoFocus >= 0 && idxFocus > idxAutoFocus);
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "webcam.device", matches = ".+")
+    @Timeout(value = 180, unit = TimeUnit.SECONDS)
+    @DisplayName("benchmark burst capture and fixed exposure/WB on -Dwebcam.device")
+    void benchmarkBurstAndFixedExposureOnDevice() throws Exception {
+        int deviceNumber = Integer.getInteger("webcam.device", 0);
+        if (System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
+            assertTrue(webCam_.setBackend("DSHOW"));
+        }
+        assertTrue(webCam_.setFourcc("MJPG"));
+        assertTrue(webCam_.setBufferSize(1));
+        assertTrue(webCam_.setImageType("jpg"));
+        assertEquals(Boolean.TRUE, callFx(() -> webCam_.open(deviceNumber)));
+        assertTrue(webCam_.isOpened());
+
+        String locked = webCam_.lockExposureAndWhiteBalance("{}");
+        assertNotNull(locked);
+        String burst = webCam_.captureBurst(5, "{\"flushPerShot\":0,\"encode\":true}");
+        assertNotNull(burst);
+        JsonObject report = JsonParser.parseString(burst).getAsJsonObject();
+        assertEquals(5, report.get("captured").getAsInt());
+
+        runFx(() -> webCam_.close());
+        assertFalse(webCam_.isOpened());
     }
 }
