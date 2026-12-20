@@ -4,6 +4,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import javafx.application.Platform;
 import javafx.concurrent.Worker;
 import javafx.scene.image.Image;
@@ -15,35 +16,41 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
-/**
- * LinkBoxClientPlugin tests.<br>
- * The base class of a CapAi client plug-in is tested through a plug-in of the test : no Link Box
- * is needed, the tests cover the configuration the page gives, the name of the functions of the
- * page and the queue which keeps the notifications for the page.
- */
 public class LinkBoxClientPluginTest {
 
-    /* the constructor of the test, so the module of the common gives no default one away */
     public LinkBoxClientPluginTest() {
     }
 
-    /**
-     * the number of the notifications the base class keeps for the page
-     */
     private static final int NOTIFY_QUEUE_MAX = 1024;
-
     private static final String INCORRECT_FUNCTION = "Incorrect script function name";
     private static final String DROPPED_RESPONSE = "Notification of a response is dropped";
 
-    /**
-     * the webviewer side of the plug-in : records every message the plug-in reports
-     */
+    private static final Set<String> EXPECTED_CLIENT_METHODS = Set.of(
+            "licenses", "lastError", "lastResponse", "status", "isLinkBoxClientRunning",
+            "setNotifyClientStart", "setNotifyClientStop", "setNotifyClientRequest",
+            "setNotifyClientResponse", "setNotifyClientError",
+            "setLinkBoxClientConfig", "setLinkBoxClientTimings", "setLinkBoxClientPorts",
+            "openLinkBoxClient", "closeLinkBoxClient", "reconnect",
+            "getLocalAddress", "getServerAddress", "getTimeout", "getConnectionPort",
+            "portClose", "getPortInfo",
+            "initialConfig", "initAK", "forceInitAK", "mnt", "chkAK", "forceChkAK", "addrAK",
+            "setAutoATT", "clearAutoATT",
+            "set1AK", "set2AK1", "set2AK2", "set2AK3", "set2AK4", "set2AK7", "set2AK9",
+            "setM", "setAm1", "setAm2", "setAm3", "setAm4", "setAm7", "setAm9",
+            "lightAK", "forceLightAK", "setLightAK1", "setL1",
+            "demoAK", "clearAK", "clearAKByAcc",
+            "bd", "bdRaw", "lightAN", "bayLamp", "dt",
+            "openIF", "closeIF", "watchIF", "initIF",
+            "getAK", "getAKByAcc", "startDev", "getDev", "getDev2", "getNum",
+            "lock", "lockAddresses", "unLock", "unLockAddresses",
+            "getLock", "getLockAddresses", "clearLock", "clearLockAddresses",
+            "getErrorCode", "clearErrorCode", "logControl",
+            "getDate", "setDate", "getTime", "setTime", "syncDateTime",
+            "setIPAddr", "resetIPAddr", "setHostAddr", "resetHostAddr",
+            "reboot", "sendRawCommand", "close");
+
     static class Recorder implements WebViewerPlugin {
 
         private final List<String> writes_ = Collections.synchronizedList(new ArrayList<>());
@@ -105,9 +112,6 @@ public class LinkBoxClientPluginTest {
         }
     }
 
-    /**
-     * a plug-in of the test : the base class gives every function, the plug-in only gives its name
-     */
     static class TestClient extends LinkBoxClientPlugin {
 
         private static final String FUNCTION_NAME = "testclient";
@@ -124,7 +128,7 @@ public class LinkBoxClientPluginTest {
             Platform.startup(() -> {
             });
         } catch (IllegalStateException ex) {
-            // the JavaFX toolkit is already running
+            // already running
         }
     }
 
@@ -139,7 +143,6 @@ public class LinkBoxClientPluginTest {
     @BeforeEach
     void setUp() {
         recorder_ = new Recorder();
-
         plugin_ = new TestClient();
         plugin_.initialize(recorder_);
     }
@@ -151,23 +154,39 @@ public class LinkBoxClientPluginTest {
     }
 
     @Test
-    @DisplayName("a new plug-in holds no running client and no port")
+    @DisplayName("a new plug-in holds no running client and guards stopped commands")
     public void testInitialState() {
         assertFalse(plugin_.isLinkBoxClientRunning());
         assertEquals(0, plugin_.getConnectionPort());
         assertNull(plugin_.getServerAddress());
         assertEquals(0, plugin_.getTimeout());
+        assertNull(plugin_.lastResponse());
         assertNull(plugin_.closeLinkBoxClient());
         assertFalse(plugin_.portClose());
         assertNull(plugin_.mnt());
+        assertNull(plugin_.forceInitAK());
+        assertNull(plugin_.chkAK(1));
+        assertNull(plugin_.getDev2());
+        assertNull(plugin_.getNum());
+        assertNull(plugin_.bd("8101", "HELLO"));
+        assertNull(plugin_.bayLamp("8001", true));
+        assertNull(plugin_.openIF("9101"));
+        assertNull(plugin_.syncDateTime());
+        assertTrue(plugin_.prefersRichResponse());
     }
 
     @Test
-    @DisplayName("the address of the Link Box is kept when the page gives a readable one")
-    public void testSetConfig() {
+    @DisplayName("config, timings, and ports validation")
+    public void testSetConfigTimingsAndPorts() {
         assertTrue(plugin_.setLinkBoxClientConfig("127.0.0.1", 1000));
         assertEquals("127.0.0.1", plugin_.getServerAddress());
         assertEquals(1000, plugin_.getTimeout());
+        assertTrue(plugin_.setLinkBoxClientTimings(100, 200));
+        assertFalse(plugin_.setLinkBoxClientTimings(-1, 200));
+        assertFalse(plugin_.setLinkBoxClientTimings(100, -1));
+        assertTrue(plugin_.setLinkBoxClientPorts(50001, 50099));
+        assertFalse(plugin_.setLinkBoxClientPorts(0, 50099));
+        assertFalse(plugin_.setLinkBoxClientPorts(50001, 70000));
         assertTrue(recorder_.traces().isEmpty());
     }
 
@@ -175,6 +194,7 @@ public class LinkBoxClientPluginTest {
     @DisplayName("the default address of the Link Box is used when the page gives none")
     public void testSetConfigWithoutAddress() {
         assertTrue(plugin_.setLinkBoxClientConfig(null, 1000));
+        assertEquals("192.168.10.51", plugin_.getServerAddress());
         assertTrue(recorder_.traces().isEmpty());
     }
 
@@ -196,16 +216,14 @@ public class LinkBoxClientPluginTest {
     @DisplayName("the local addresses of the computer are given to the page as a json array")
     public void testLocalAddress() {
         String json = plugin_.getLocalAddress();
-
         assertNotNull(json);
-        assertTrue(json.startsWith("["), "the local addresses are not a json array");
+        assertTrue(json.startsWith("["));
     }
 
     @Test
     @DisplayName("a name which is not a name of a function of the page is refused")
     public void testRefuseAnIncorrectFunctionName() {
         plugin_.setNotifyClientStart("not a function");
-
         assertEquals(1, recorder_.writes().size());
         assertTrue(recorder_.writes().contains(INCORRECT_FUNCTION));
     }
@@ -215,7 +233,6 @@ public class LinkBoxClientPluginTest {
     public void testClearAFunctionOfThePage() {
         plugin_.setNotifyClientStart("clientStart");
         plugin_.setNotifyClientStart(null);
-
         assertTrue(recorder_.writes().isEmpty());
     }
 
@@ -224,7 +241,6 @@ public class LinkBoxClientPluginTest {
     public void testNoNotificationBeforeThePageIsLoaded() {
         plugin_.setNotifyClientResponse("clientResponse");
         plugin_.responseLinkBoxClient("GetAK", "GetAK0", 0, "192.168.10.51", 1, 50011, 0, "OK");
-
         assertTrue(recorder_.writes().isEmpty());
     }
 
@@ -232,14 +248,11 @@ public class LinkBoxClientPluginTest {
     @DisplayName("a notification which does not fit the queue is dropped and reported")
     public void testTheQueueDropsANotificationWhichDoesNotFit() {
         plugin_.setNotifyClientResponse("clientResponse");
-
         for (int index = 0; index < NOTIFY_QUEUE_MAX; index++) {
             plugin_.responseLinkBoxClient("GetAK", "GetAK" + index, 0, "192.168.10.51", 1, 50011, 0, "OK");
         }
-        assertTrue(recorder_.writes().isEmpty(), "a notification which fits the queue was dropped");
-
+        assertTrue(recorder_.writes().isEmpty());
         plugin_.responseLinkBoxClient("GetAK", "over the queue", 0, "192.168.10.51", 1, 50011, 0, "OK");
-
         assertEquals(1, recorder_.writes().size());
         assertTrue(recorder_.writes().contains(DROPPED_RESPONSE));
     }
@@ -248,23 +261,32 @@ public class LinkBoxClientPluginTest {
     @DisplayName("closing a plug-in which never opened its client frees it")
     public void testCloseAFreedPlugIn() {
         plugin_.close();
-
         assertFalse(plugin_.isLinkBoxClientRunning());
         assertTrue(recorder_.traces().isEmpty());
     }
 
     @Test
-    @DisplayName("null enum names in SetL1 fall back safely without throwing")
-    public void testNullEnumParsers() {
+    @DisplayName("enum parsers and independent RGB:R:G:B specs")
+    public void testEnumAndRgbParsers() {
         assertEquals(LinkBoxEnums.DIRECTION_NONE, LinkBoxClientPlugin.parseDirection(null));
         assertEquals(LinkBoxEnums.LED_OFF, LinkBoxClientPlugin.parseLed(null));
         assertEquals(LinkBoxEnums.SEG_OFF, LinkBoxClientPlugin.parseSeg(null));
         assertEquals(LinkBoxEnums.BUZ_OFF, LinkBoxClientPlugin.parseBuz(null));
         assertNull(plugin_.setHostAddr("not json"));
+
+        assertArrayEquals(
+                new LinkBoxEnums[] { LinkBoxEnums.LEDR_LIGHT, LinkBoxEnums.LEDG_OFF, LinkBoxEnums.LEDB_BLINK },
+                LinkBoxClientPlugin.parseRgbLed("RGB:LIGHT:OFF:BLINK"));
+        assertArrayEquals(
+                new LinkBoxEnums[] { LinkBoxEnums.LEDR_FAST_BLINK, LinkBoxEnums.LEDG_NO_CHANGE, LinkBoxEnums.LEDB_OFF },
+                LinkBoxClientPlugin.parseRgbLed("rgb:4:F:1"));
+        assertArrayEquals(
+                new LinkBoxEnums[] { LinkBoxEnums.LEDR_OFF, LinkBoxEnums.LEDG_LIGHT, LinkBoxEnums.LEDB_OFF },
+                LinkBoxClientPlugin.parseRgbLed("GREEN"));
     }
 
     @Test
-    @DisplayName("rejects negative timeout, tracks lastError, emits status JSON, checks i18n parity")
+    @DisplayName("rejects negative timeout, tracks lastError, emits status JSON with ports, checks i18n parity")
     public void testTimeoutGuardLastErrorStatusAndI18nParity() {
         assertNull(plugin_.lastError());
         assertEquals(Boolean.TRUE, plugin_.setLinkBoxClientConfig("127.0.0.1", 250));
@@ -280,7 +302,8 @@ public class LinkBoxClientPluginTest {
         assertFalse(status.get("running").getAsBoolean());
         assertTrue(status.has("localAddress"));
         assertEquals("127.0.0.1", status.get("serverAddress").getAsString());
-        assertTrue(status.has("connectionPort"));
+        assertEquals(50001, status.get("connectPort").getAsInt());
+        assertEquals(50099, status.get("adminPort").getAsInt());
         assertEquals(250, status.get("timeout").getAsInt());
         assertEquals("client boom", status.get("lastError").getAsString());
 
@@ -292,9 +315,9 @@ public class LinkBoxClientPluginTest {
     }
 
     @Test
-    @DisplayName("buildJsApi restricts exposed methods to script-facing APIs")
+    @DisplayName("buildJsApi restricts exposed methods to full script-facing APIs")
     public void testBuildJsApiFacade() {
-        int[] licenseCalls = {0};
+        int[] licenseCalls = { 0 };
         LinkBoxClientPlugin concrete = new LinkBoxClientPlugin() {
             @Override
             public String functionName() {
@@ -309,27 +332,17 @@ public class LinkBoxClientPluginTest {
         try {
             Object facade = concrete.jsApi();
             assertNotNull(facade);
-            org.junit.jupiter.api.Assertions.assertNotEquals(concrete, facade);
-            org.junit.jupiter.api.Assertions.assertSame(facade, concrete.jsApi());
+            assertNotEquals(concrete, facade);
+            assertSame(facade, concrete.jsApi());
+
+            java.util.Set<String> expectedRoot = new java.util.HashSet<>(EXPECTED_CLIENT_METHODS);
+            expectedRoot.addAll(Set.of("create", "get", "has", "list", "remove", "closeAll"));
 
             java.util.Set<String> exposed = java.util.Arrays.stream(facade.getClass().getMethods())
                     .filter(m -> m.getDeclaringClass() == facade.getClass())
                     .map(java.lang.reflect.Method::getName)
                     .collect(java.util.stream.Collectors.toSet());
-            assertEquals(
-                    java.util.Set.of(
-                            "create", "get", "has", "list", "remove", "closeAll",
-                            "licenses", "lastError", "status", "isLinkBoxClientRunning",
-                            "setNotifyClientStart", "setNotifyClientStop", "setNotifyClientRequest",
-                            "setNotifyClientResponse", "setNotifyClientError",
-                            "setLinkBoxClientConfig", "openLinkBoxClient", "closeLinkBoxClient",
-                            "getLocalAddress", "getServerAddress", "getTimeout", "getConnectionPort",
-                            "portClose", "getPortInfo", "initAK", "mnt", "addrAK",
-                            "setAutoATT", "clearAutoATT", "setL1", "getAK", "startDev",
-                            "demoAK", "clearAK", "lock", "unLock", "getLock", "clearLock",
-                            "getErrorCode", "clearErrorCode", "setIPAddr", "setHostAddr",
-                            "reboot", "close"),
-                    exposed);
+            assertEquals(expectedRoot, exposed);
 
             ((LinkBoxClientPlugin.JsApi) facade).licenses();
             assertEquals(1, licenseCalls[0]);
@@ -342,7 +355,7 @@ public class LinkBoxClientPluginTest {
     @Test
     @DisplayName("multi-instance create/get/has/list/remove/closeAll manages isolated child clients")
     public void testMultiInstanceClients() {
-        int[] licenseCalls = {0};
+        int[] licenseCalls = { 0 };
         LinkBoxClientPlugin root = new LinkBoxClientPlugin() {
             @Override
             public String functionName() {
@@ -357,12 +370,11 @@ public class LinkBoxClientPluginTest {
         LinkBoxClientPlugin.JsApi api = (LinkBoxClientPlugin.JsApi) root.jsApi();
 
         try {
-            // Child created before initialize/state receives lifecycle when root initializes later
             LinkBoxClientPlugin.InstanceJsApi preInit = api.create("box1");
             assertNotNull(preInit);
             assertEquals("box1", preInit.id());
-            org.junit.jupiter.api.Assertions.assertSame(preInit, api.create("  box1 "));
-            org.junit.jupiter.api.Assertions.assertSame(preInit, api.get("box1"));
+            assertSame(preInit, api.create("  box1 "));
+            assertSame(preInit, api.get("box1"));
             assertTrue(api.has("box1"));
 
             root.initialize(recorder_);
@@ -371,7 +383,7 @@ public class LinkBoxClientPluginTest {
             LinkBoxClientPlugin.InstanceJsApi postInit = api.create("box2");
             assertNotNull(postInit);
             assertEquals("box2", postInit.id());
-            org.junit.jupiter.api.Assertions.assertNotSame(preInit, postInit);
+            assertNotSame(preInit, postInit);
 
             LinkBoxClientPlugin.InstanceJsApi auto = api.create();
             assertNotNull(auto);
@@ -381,13 +393,11 @@ public class LinkBoxClientPluginTest {
                     com.google.gson.JsonParser.parseString(api.list()).getAsJsonArray().asList().stream()
                             .map(com.google.gson.JsonElement::getAsString).toList());
 
-            // Invalid IDs are rejected with root lastError without disturbing children
             assertNull(api.create(null));
             assertNotNull(api.lastError());
             assertNull(api.create(""));
             assertNull(api.create("bad\nid"));
 
-            // Children have independent config, error, status, and initialized host logging
             assertTrue(preInit.setLinkBoxClientConfig("127.0.0.1", 100));
             assertTrue(postInit.setLinkBoxClientConfig("127.0.0.2", 200));
             assertTrue(api.setLinkBoxClientConfig("127.0.0.3", 300));
@@ -412,29 +422,17 @@ public class LinkBoxClientPluginTest {
             assertFalse(rootStatus.has("id"));
             assertEquals(3, rootStatus.getAsJsonArray("instances").size());
 
-            // InstanceJsApi exposes id() + 40 client methods (39 unique names) and hides factory/host APIs
+            java.util.Set<String> expectedChild = new java.util.HashSet<>(EXPECTED_CLIENT_METHODS);
+            expectedChild.add("id");
             java.util.Set<String> childExposed = java.util.Arrays.stream(preInit.getClass().getMethods())
                     .filter(m -> m.getDeclaringClass() == preInit.getClass())
                     .map(java.lang.reflect.Method::getName)
                     .collect(java.util.stream.Collectors.toSet());
-            assertEquals(
-                    java.util.Set.of(
-                            "id", "licenses", "lastError", "status", "isLinkBoxClientRunning",
-                            "setNotifyClientStart", "setNotifyClientStop", "setNotifyClientRequest",
-                            "setNotifyClientResponse", "setNotifyClientError",
-                            "setLinkBoxClientConfig", "openLinkBoxClient", "closeLinkBoxClient",
-                            "getLocalAddress", "getServerAddress", "getTimeout", "getConnectionPort",
-                            "portClose", "getPortInfo", "initAK", "mnt", "addrAK",
-                            "setAutoATT", "clearAutoATT", "setL1", "getAK", "startDev",
-                            "demoAK", "clearAK", "lock", "unLock", "getLock", "clearLock",
-                            "getErrorCode", "clearErrorCode", "setIPAddr", "setHostAddr",
-                            "reboot", "close"),
-                    childExposed);
+            assertEquals(expectedChild, childExposed);
 
             preInit.licenses();
             assertEquals(1, licenseCalls[0]);
 
-            // JsApi.close() closes default instance only, keeping children alive
             api.close();
             assertTrue(api.has("box1"));
             assertTrue(api.has("box2"));
@@ -452,5 +450,19 @@ public class LinkBoxClientPluginTest {
             root.close();
         }
     }
-}
 
+    @Test
+    @DisplayName("lastError is captured even when no JS notification callbacks are registered")
+    public void testLastErrorCapturedWithoutJsNotifyCallbacks() {
+        assertNull(plugin_.lastError());
+        assertFalse(plugin_.openLinkBoxClient());
+        assertNotNull(plugin_.lastError());
+
+        com.google.gson.JsonObject status = com.google.gson.JsonParser.parseString(plugin_.status())
+                .getAsJsonObject();
+        assertEquals(plugin_.lastError(), status.get("lastError").getAsString());
+
+        assertFalse(plugin_.reconnect());
+        assertFalse(plugin_.reconnect(true));
+    }
+}

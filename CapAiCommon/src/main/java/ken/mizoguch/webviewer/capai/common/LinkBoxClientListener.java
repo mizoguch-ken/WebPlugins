@@ -45,4 +45,22 @@ public interface LinkBoxClientListener extends EventListener {
      * @param message
      */
     public void errorLinkBoxClient(int errorCode, String message);
+
+    /**
+     * Returns {@code true} if this listener prefers receiving the parsed {@link LinkBoxResponse}
+     * via {@link #responseLinkBoxClient(LinkBoxResponse)} instead of the legacy 8-argument callback.
+     *
+     * @return {@code true} for rich response dispatch, {@code false} for legacy dispatch
+     */
+    default boolean prefersRichResponse() {
+        return false;
+    }
+
+    /**
+     * Called when a response frame has been parsed (only when {@link #prefersRichResponse()} is {@code true}).
+     *
+     * @param response parsed Link Box response
+     */
+    default void responseLinkBoxClient(LinkBoxResponse response) {
+    }
 }

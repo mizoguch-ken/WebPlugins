@@ -7,7 +7,7 @@ CAP-AI Link Box III asynchronous TCP server plug-in built on **Netty** (`4.2.18.
 
 ## Overview / 概要
 
-* **CapAiServer** (`CapAiServer.jar` in `web/plugins/`) listens for incoming Link Box III `AKATT` frames over TCP (default port `50021`, configurable range `50001..65535`) and exposes **22 methods** on `window.capaiserver` through an isolated **`JsApi` facade** as well as **16 methods** on each named child server handle (`InstanceJsApi`) created via `capaiserver.create(id)` / `capaiserver.create()`.
+* **CapAiServer** (`CapAiServer.jar` in `web/plugins/`) listens for Link Box III push frames (**`AKATT`**, **`t`** single barcode, and **`SCANAK`** single/multi-packet barcode reassembly) over TCP (default port `50021`, configurable range `50001..65535`), replies with CR-terminated **`"O\r"` / `"N\r"`**, and exposes **35 methods** on `window.capaiserver` (**`JsApi`**) and **29 methods** on each named child server handle (**`InstanceJsApi`**).
 * *CAP-AI System is a product of Sekisui Jushi CAP-AI System Co., Ltd. / CAP-AI System は積水樹脂キャップアイシステム株式会社の製品です。*
 
 ---
@@ -15,22 +15,31 @@ CAP-AI Link Box III asynchronous TCP server plug-in built on **Netty** (`4.2.18.
 ## Installation & Host Lifecycle / 導入とライフサイクル
 
 1. Copy `CapAiServer/target/CapAiServer.jar` into `<appDir>/web/plugins/CapAiServer.jar` (`Netty 4.2.18.Final`, `capai-common`, and `webviewer-plugin-kit` are shaded; `Gson` and `PluginApi` are provided by host `WebViewer`).
-2. Configure the Link Box unit's host address to point to the host PC and allow each configured TCP port (`50001..65535`, default `50021`) through the firewall.
-3. **`PopupPolicy.SHARED`**: Popup `WebViewer` windows share the parent server and child instances cleanly without transferring close ownership.
-4. On `Worker.State.SUCCEEDED` for a trusted origin, `WebViewer` binds `window.capaiserver` and invokes `setup()`. On window shutdown, DecoTofu calls Java `close()`, stopping Netty for both the default server and all named child servers (`closeAll()`).
+2. Configure the Link Box host address to point to this PC and allow each configured listen port (`50001..65535`, default `50021`) through the firewall.
+3. **`PopupPolicy.SHARED`**: Popup `WebViewer` windows share the parent server and child instances without transferring close ownership.
+4. On `Worker.State.SUCCEEDED` for a trusted origin, `WebViewer` binds `window.capaiserver` and invokes `setup()` if defined. On window close, the host calls Java `close()`, stopping Netty for both the default server and all named child servers (`closeAll()`).
 
 ---
 
 ## Quick Start / 使用例
+
+### Basic Server Setup / 基本待受の例
 
 ```javascript
 window.onServerStart = function () {
     console.log("CapAiServer listening on port", capaiserver.getListenPort());
 };
 
-window.onServerRequest = function (command, request, jsonStr) {
-    var data = JSON.parse(jsonStr); // null fields are omitted
-    console.log("Incoming", command, "unit:", data.unitNumber, "status:", data.status, "view:", data.view);
+window.onServerStop = function () {
+    console.log("CapAiServer stopped");
+};
+
+window.onAkatt = function (unitNumber, status, view, jsonStr) {
+    console.log("AKATT unit:", unitNumber, "status:", status, "view:", view, JSON.parse(jsonStr));
+};
+
+window.onBarcode = function (command, unitNumber, barcode, jsonStr) {
+    console.log("BARCODE (" + command + ") unit:", unitNumber, "data:", barcode, JSON.parse(jsonStr));
 };
 
 window.onServerError = function (errorCode, message) {
@@ -39,116 +48,164 @@ window.onServerError = function (errorCode, message) {
 
 function setup() {
     capaiserver.setNotifyServerStart("onServerStart");
-    capaiserver.setNotifyServerRequest("onServerRequest");
+    capaiserver.setNotifyServerStop("onServerStop");
+    capaiserver.setNotifyAkatt("onAkatt");
+    capaiserver.setNotifyBarcode("onBarcode");
     capaiserver.setNotifyServerError("onServerError");
 
-    // Optional: configure port (50001..65535) BEFORE openLinkBoxServer()
+    capaiserver.setBindAddress(null);    // wildcard (all interfaces)
     capaiserver.setListenPort(50021);
-    capaiserver.openLinkBoxServer(); // starts asynchronously
-    console.log("Server status:", JSON.parse(capaiserver.status()));
+    capaiserver.setMaxNakRetries(3);
+    capaiserver.openLinkBoxServer();     // starts asynchronously
 }
 ```
 
 ### Multi-Instance Usage / 複数待受ポートの使用例
 
 ```javascript
-window.onSrv2Request = function (command, request, jsonStr) {
-    console.log("Port 50022 incoming:", JSON.parse(jsonStr));
+window.onLineBRequest = function (command, request, jsonStr) {
+    console.log("Line B:", command, JSON.parse(jsonStr));
 };
 
 function setupMultipleServers() {
-    var srv1 = capaiserver.create("lineA");
-    var srv2 = capaiserver.create("lineB");
+    var lineA = capaiserver.create("lineA");
+    var lineB = capaiserver.create("lineB");
 
-    srv1.setListenPort(50021);
-    srv1.setNotifyServerRequest("onServerRequest");
-    srv1.openLinkBoxServer();
+    lineA.setListenPort(50021);
+    lineA.setNotifyAkatt("onAkatt");
+    lineA.openLinkBoxServer();
 
-    srv2.setListenPort(50022);
-    srv2.setNotifyServerRequest("onSrv2Request");
-    srv2.openLinkBoxServer();
+    lineB.setListenPort(50022);
+    lineB.setNotifyServerRequest("onLineBRequest");
+    lineB.openLinkBoxServer();
 
-    console.log("Active servers:", JSON.parse(capaiserver.list())); // ["lineA","lineB"]
+    console.log("Servers:", JSON.parse(capaiserver.list())); // ["lineA","lineB"]
 }
 
 function teardownServers() {
-    capaiserver.remove("lineA"); // Stops lineA only
+    capaiserver.remove("lineA"); // Stops and removes lineA only
     capaiserver.closeAll();      // Stops all child servers and default capaiserver
+}
+```
+
+### Error Handling & Restart / エラー確認・再起動の例
+
+```javascript
+function restartOnPort(newPort) {
+    if (capaiserver.isLinkBoxServerRunning()) {
+        capaiserver.closeLinkBoxServer();
+    }
+    if (!capaiserver.setListenPort(newPort)) {
+        console.error("Invalid port:", newPort, "lastError:", capaiserver.lastError());
+        return false;
+    }
+    capaiserver.clearPendingScans();
+    return Boolean(capaiserver.openLinkBoxServer());
 }
 ```
 
 ---
 
-## Function Reference / 関数リファレンス (22 `JsApi` methods / 16 `InstanceJsApi` methods)
+## Function Reference / 関数リファレンス (35 `JsApi` / 29 `InstanceJsApi`)
 
-### Multi-Instance Management (`capaiserver` only) / 複数インスタンス管理（`capaiserver` ルートのみ）
+### 0. Multi-Instance Management (`capaiserver` root only) / 複数インスタンス管理（ルートのみ）
 
-| Signature / シグネチャ | Return & Behavior / 戻り値・仕様 |
+| Signature / シグネチャ | Description & Return Value / 説明・戻り値 |
 | :--- | :--- |
-| `InstanceJsApi capaiserver.create()` | Creates a named server with an auto-generated ID (`"server-1"`, ...; max `64` instances, `null` on limit).<br>自動採番 ID で新規サーバーを生成します（上限 64 台）。 |
-| `InstanceJsApi capaiserver.create(String id)` | Gets or creates a server by normalized ID (1..128 chars, trimmed, no control chars; `null` on invalid ID or limit). Idempotent across reloads.<br>指定 ID のサーバーを取得または新規生成します。 |
-| `InstanceJsApi capaiserver.get(String id)` | Looks up an active child server handle by ID, or returns `null`. / ID で稼働中ハンドルを取得します。 |
-| `Boolean capaiserver.has(String id)` | Returns `true` if `id` is registered. / 指定 ID の登録有無を返します。 |
-| `String capaiserver.list()` | Returns registered child IDs as a JSON string array. / 登録済み ID 一覧を JSON 配列で返します。 |
-| `Boolean capaiserver.remove(String id)` | Stops and removes the child server for `id`. / 指定 ID のサーバーを停止・削除します。 |
-| `void capaiserver.closeAll()` | Stops all child servers and the default `capaiserver` instance. / 全子サーバーと既定インスタンスを停止します。 |
-| `String <handle>.id()` | Available on child handles returned by `create()` / `get()`; returns its normalized ID.<br>子ハンドル（`InstanceJsApi`）でのみ利用でき、インスタンス ID を返します。 |
-
-### Server Control & Diagnostics (`capaiserver` & child handles) / サーバー制御・診断
-
-| Signature / シグネチャ | Return & Behavior / 戻り値・仕様 |
-| :--- | :--- |
-| `void capaiserver.licenses()` | Opens localized non-modal `LicenseDialog` displaying `licenses.txt`.<br>ライセンス一覧ダイアログを開きます。 |
-| `String capaiserver.lastError()` | Returns most recent logged error message, or `null` if none.<br>直近のエラーメッセージ（なければ `null`）を返します。 |
-| `String capaiserver.status()` | Returns JSON status snapshot `{"running", "listenPort", "localAddress", "lastError"}` (plus `"instances"` array on root `capaiserver`, and `"id"` on child handles).<br>稼働状態・待受ポート・ローカル NIC・最新エラーを JSON で返します（ルートでは `instances`、子ハンドルでは `id` を含みます）。 |
-| `Boolean capaiserver.isLinkBoxServerRunning()` | Returns `true` or `false` (**never `null`**). / サーバーが稼働中かどうかを返します。 |
-| `Integer capaiserver.getListenPort()` | Returns configured listen port (`50021` default, **never `null`**).<br>現在の待受ポート番号（既定 `50021`）を返します。 |
-| `Boolean capaiserver.setListenPort(int port)` | Sets listen port (`50001..65535`). Returns `true` if updated, `false` if outside `50001..65535`, or **`null` if already running**.<br>待受ポートを設定します（`50001..65535` 範囲外は `false`、稼働中は `null`）。 |
-| `Boolean capaiserver.openLinkBoxServer()` | Starts the Netty server asynchronously on a background `Service` thread and returns `true` (**or `null` if already running**). Socket bind failures report asynchronously via `setNotifyServerError`.<br>Netty サーバーを非同期起動します（既稼働時は `null`、バインド失敗はエラー通知へ報告）。 |
-| `Boolean capaiserver.closeLinkBoxServer()` | Stops the Netty server and worker loops, returning `true` (**or `null` if not running**).<br>待受サーバーを停止します（停止中は `null`）。 |
-| `void capaiserver.close()` | Stops only that server instance (default or child) and clears its notification callbacks without affecting other registered child instances (`capaiserver.closeAll()` stops everything).<br>そのサーバー自身と通知コールバックのみを停止・解除します（他の子サーバーには影響しません）。 |
-| `String capaiserver.getLocalAddress()` | Returns JSON array of **uppercase hex-encoded byte strings** for local NICs (e.g. `["7F000001","C0A80A0A"]`), or `null` on `SocketException`.<br>ローカル NIC IP アドレス一覧を大文字 16 進文字列配列で返します。 |
-| `void capaiserver.setNotifyServerStart(String func)` | Registers/clears JS start callback (`null` clears). / サーバー起動通知を設定します。 |
-| `void capaiserver.setNotifyServerStop(String func)` | Registers/clears JS stop callback (`null` clears). / サーバー停止通知を設定します。 |
-| `void capaiserver.setNotifyServerRequest(String func)` | Registers/clears JS request callback (`null` clears). / 受信通知を設定します。 |
-| `void capaiserver.setNotifyServerResponse(String func)` | Registers/clears JS response callback (`null` clears). / 応答通知を設定します。 |
-| `void capaiserver.setNotifyServerError(String func)` | Registers/clears JS error callback (`null` clears). / エラー通知を設定します。 |
+| `InstanceJsApi create()` | Creates a child server with an auto-generated ID (`"server-1"`, ...; max `64` instances, `null` on limit).<br>自動採番 ID で新規子サーバーを生成します（上限 64 台、超過時は `null`）。 |
+| `InstanceJsApi create(String id)` | Gets or creates a child server by normalized ID (1..128 chars, trimmed, no control chars; `null` on invalid ID or limit). Idempotent.<br>指定 ID の子サーバーを取得または新規生成します。 |
+| `InstanceJsApi get(String id)` | Looks up an active child server handle by ID, or returns `null`.<br>指定 ID の稼働中子ハンドルを取得します。 |
+| `Boolean has(String id)` | Returns `true` if `id` is currently registered.<br>指定 ID の登録有無を返します。 |
+| `String list()` | Returns registered child IDs as a JSON array string.<br>登録済み子 ID 一覧を JSON 配列文字列で返します。 |
+| `Boolean remove(String id)` | Stops and removes the child server for `id`.<br>指定 ID の子サーバーを停止・削除します。 |
+| `void closeAll()` | Stops all child servers and the default `capaiserver` instance.<br>全子サーバーと既定インスタンスを停止します。 |
+| `String <handle>.id()` | Available on child handles (`InstanceJsApi`) only; returns the normalized instance ID.<br>子ハンドル専用。自身のインスタンス ID を返します。 |
 
 ---
 
-## Protocol Framing & Notifications / 電文処理・通知コールバック
+### 1. Server Control, Configuration & Diagnostics / サーバー制御・設定・診断
 
-### Wire Framing Behavior / フレーム解析仕様
-* Incoming TCP frames are delimited by CR (`0x0d`, stripped) with LF (`0x0a`) ignored, capped at **`4,096` bytes** (oversized frames trigger error `"LinkBox frame exceeds maximum length"` and close the channel).
-* Only **`"AKATT"`-prefixed frames** are processed:
-  * Valid 13-char or 20-char `"AKATT"` frames reply `"O\n"` (or `"N\n"` on numeric parse error) and fire `ServerRequest` + `ServerResponse`.
-  * Malformed `"AKATT"`-prefixed frames reply `"N\n"` and fire `ServerRequest` (with unparsed fields omitted) + `ServerResponse`.
-  * Frames not starting with `"AKATT"` are silently ignored.
-
-### Notification Callback Signatures / 通知コールバック引数
-Validated by `ScriptFunction`, queued via `ScriptNotifier` (`QUEUE_MAX = 1024`, string cap `4,096` chars), and dispatched on the FX thread after `Worker.State.SUCCEEDED`.
-
-| Setter / 登録メソッド | JS Callback Signature / 呼び出し仕様 |
+| Signature / シグネチャ | Description & Return Value / 説明・戻り値 |
 | :--- | :--- |
-| `setNotifyServerStart(func)` | `func()` *(fires when background `Service` task starts, before bind finishes)* |
-| `setNotifyServerStop(func)` | `func()` *(fires in `finally` after Netty loops shut down)* |
-| `setNotifyServerRequest(func)` | `func(command, request, json)` *(3 strings; `command` = `"AKATT"`, `request` = raw frame)* |
-| `setNotifyServerResponse(func)` | `func(command, response)` *(`command` = `"AKATT"`, `response` = `"O"` or `"N"`)* |
-| `setNotifyServerError(func)` | `func(errorCode, message)` *(`errorCode` = `256` / `0x100` `ERROR_EXCEPTION`, `message` = string)* |
+| `void licenses()` | Opens a localized non-modal dialog displaying `licenses.txt`.<br>ライセンス一覧ダイアログを開きます。 |
+| `String lastError()` | Returns the most recent error message, or `null` if none. Captured even when no JS error callback is registered.<br>直近のエラーメッセージ（なければ `null`）を返します。通知コールバック未登録時でも記録されます。 |
+| `String lastRequest()` | Returns the most recently parsed `LinkBoxServerMessage` as a JSON string, or `null`.<br>直近に受信・解析した電文を JSON 文字列で返します。 |
+| `String status()` | Returns JSON snapshot `{"running", "listenPort", "bindAddress", "maxNakRetries", "localAddress", "connectedPeers", "stats", "lastError"}` (plus `"instances"` on root, `"id"` on child handles).<br>稼働状態・設定・接続ピア・統計・最新エラーを JSON 文字列で返します。 |
+| `String getConnectedPeers()` | Returns a JSON array of currently connected remote IP address strings.<br>現在接続中のリモート IP アドレス一覧を JSON 配列で返します。 |
+| `String getStats()` | Returns JSON counters `{"akattCount", "barcodeSingleCount", "barcodeMultiCount", "ackCount", "nakCount", "errorCount", "pendingScans", "connectedPeers"}`.<br>受信件数・ACK/NAK 件数・エラー件数・待機中スキャン数・接続数を JSON で返します。 |
+| `void resetStats()` | Resets all traffic counters (`akattCount`, `barcodeSingleCount`, `barcodeMultiCount`, `ackCount`, `nakCount`, `errorCount`) to `0`.<br>統計カウンタを 0 にリセットします。 |
+| `void clearPendingScans()` | Clears pending multi-packet `SCANAK` buffers, completed-retry cache, and consecutive NAK counters.<br>分割 `SCANAK` 組み立てバッファと NAK カウンタをクリアします。 |
+| `Boolean isLinkBoxServerRunning()` | Returns `true` if the server is running, otherwise `false` (never `null`).<br>待受サーバーが稼働中かどうかを返します。 |
+| `Integer getListenPort()` | Returns the configured TCP listen port (default `50021`).<br>設定済みの待受ポート番号を返します。 |
+| `Boolean setListenPort(int port)` | Sets listen port (`50001..65535`). Returns `false` if out of range, **`null` if already running**.<br>待受ポートを設定します（`50001..65535` 範囲外は `false`、稼働中は `null`）。 |
+| `String getBindAddress()` | Returns the resolved bind IP string, or `null` for wildcard (all interfaces).<br>バインドアドレス（全インターフェース待受時は `null`）を返します。 |
+| `Boolean setBindAddress(String address)` | Sets optional local bind IP/hostname (`null` or blank resets to wildcard). Returns `false` on DNS error, **`null` if already running**.<br>バインドするローカル IP/ホスト名を設定します（稼働中は `null`）。 |
+| `Integer getMaxNakRetries()` | Returns the consecutive NAK escalation threshold (default `0` = always reply `"N\r"`).<br>連続 NAK 時の ACK 昇格回数を返します。 |
+| `Boolean setMaxNakRetries(int retries)` | Sets consecutive NAK escalation threshold (`0` = disabled; `> 0` replies `"O\r"` on the Nth consecutive malformed frame from the same peer). Returns `false` if negative.<br>連続 NAK が指定回数に達した場合に `"O\r"` を返して再送ループを防ぐ閾値を設定します。 |
+| `Boolean openLinkBoxServer()` | Starts the Netty server asynchronously (per-session isolated; `SO_REUSEADDR`, `TCP_NODELAY`, `SO_KEEPALIVE`). Returns `null` if already running. Bind failures are reported via `setNotifyServerError` and `lastError()`.<br>Netty サーバーを非同期起動します（既稼働時は `null`、バインド失敗はエラー通知へ報告）。 |
+| `Boolean closeLinkBoxServer()` | Closes all active peer channels and stops the Netty server cleanly (`null` if not running).<br>全接続と待受サーバーを安全に停止します（停止中は `null`）。 |
+| `void close()` | Stops only this server instance (default or child) and clears its callbacks without affecting other child instances (`closeAll()` stops everything).<br>このサーバー自身と通知コールバックのみを停止・解除します。 |
+| `String getLocalAddress()` | Returns local NIC addresses as a JSON array of uppercase hex byte strings, or `null` on `SocketException`.<br>ローカル NIC アドレス一覧を大文字 16 進文字列の JSON 配列で返します。 |
 
-* **`json` Schema in `setNotifyServerRequest`** (`Gson` omits `null` values):
-  * `"errorCode"` (number parsed from hex `request[5..7)`), `"unitNumber"` (number parsed from decimal `request[7..11)`), `"status"` (number parsed from hex `request[11..13)`), `"view"` (5-char string `request[14..19)` on 20-char frames only).
+```javascript
+console.log("Local NICs:", JSON.parse(capaiserver.getLocalAddress()));
+console.log("Peers:", JSON.parse(capaiserver.getConnectedPeers()));
+console.log("Stats:", JSON.parse(capaiserver.getStats()));
+capaiserver.resetStats();
+console.log("Last request:", capaiserver.lastRequest());
+```
+
+---
+
+### 2. Notification Callbacks / 通知コールバック
+
+Callbacks are validated by function name (`null` clears; invalid names log an error and clear). Notifications are queued (`QUEUE_MAX = 1024`, string cap `65,536` chars) and dispatched on the JavaFX thread once the page is loaded.
+
+| Signature / シグネチャ | JS Callback Signature / 呼び出し引数 | Description / 説明 |
+| :--- | :--- | :--- |
+| `void setNotifyServerStart(String func)` | `func()` | Fired after the TCP bind succeeds.<br>待受ポートのバインド成功後に呼び出されます。 |
+| `void setNotifyServerStop(String func)` | `func()` | Fired after the Netty session shuts down.<br>サーバー停止完了後に呼び出されます。 |
+| `void setNotifyServerRequest(String func)` | `func(command, request, json)` | Fired for every parsed frame (`"AKATT"`, `"t"`, or `"SCANAK"`).<br>受信電文（`AKATT` / `t` / `SCANAK`）解析時に呼び出されます。 |
+| `void setNotifyServerResponse(String func)` | `func(command, response)` | Fired when sending `"O"` (ACK) or `"N"` (NAK).<br>応答（`"O"` または `"N"`）送信時に呼び出されます。 |
+| `void setNotifyServerError(String func)` | `func(errorCode, message)` | Fired on bind failures, oversized frames (`> 4,096` bytes), write failures, or Netty exceptions (`256` / `0x100`).<br>バインド失敗・異常フレーム・送信失敗・例外発生時に呼び出されます。 |
+| `void setNotifyAkatt(String func)` | `func(unitNumber, status, view, json)` | Fired for valid `AKATT` frames.<br>正常な `AKATT` 受信時に呼び出されます。 |
+| `void setNotifyBarcode(String func)` | `func(command, unitNumber, barcode, json)` | Fired when a valid non-abnormal single (`t`/`SCANAK`) or fully assembled multi-packet (`SCANAK`) barcode completes.<br>バーコード受信完了時（分割受信は結合完了時）に呼び出されます。 |
+| `void setNotifyClientConnect(String func)` | `func(remoteAddress)` | Fired when a Link Box opens a TCP connection.<br>クライアント接続時に呼び出されます。 |
+| `void setNotifyClientDisconnect(String func)` | `func(remoteAddress)` | Fired when a Link Box disconnects (also resets that peer's consecutive NAK counter).<br>クライアント切断時に呼び出されます（同時に連続 NAK カウンタをリセット）。 |
+
+```javascript
+capaiserver.setNotifyClientConnect("onPeerConnect");
+capaiserver.setNotifyClientDisconnect("onPeerDisconnect");
+capaiserver.setNotifyServerResponse("onServerResponse");
+
+window.onPeerConnect = function (ip) { console.log("Connected:", ip); };
+window.onPeerDisconnect = function (ip) { console.log("Disconnected:", ip); };
+window.onServerResponse = function (cmd, reply) { console.log("Reply", cmd, "->", reply); };
+```
+
+---
+
+## Incoming Frame Formats & Parsed JSON Schema / 受信電文・JSON 形式
+
+* **Framing**: Raw-byte `0x0D` (`CR`) delimiter preserving MS932 half-width katakana and embedded `0x0A` bytes inside payloads; trailing `\r\n` between frames is tolerated (`4,096`-byte max frame size). Unrecognized frames are ignored.
+* **Reply**: Valid frames receive `"O\r"`; malformed frames receive `"N\r"` (escalating to `"O\r"` on the Nth consecutive NAK when `maxNakRetries > 0`).
+* **Supported Frames**:
+  * `AKATT`: 13-char or 20-char `<view>` completion/status frame (`statusName`: `"NORMAL"`, `"CAN"`, `"ERROR"`). Clears any stale pending scan session for the same unit.
+  * `t`: Single-packet barcode frame (MS932 payload up to 29 bytes) or 7-byte error frame.
+  * `SCANAK`: Single-packet barcode frame (up to 30 bytes), error frame (13 bytes), or multi-packet sequence (`00` header + `01..NN` chunks with `retry=0`/`1` deduplication, abandoned-session replacement on a fresh `00` header, out-of-order rejection with `"N\r"`, post-completion retry ACK without duplicate `onBarcode`, and 5-minute TTL eviction).
+* **Parsed Message JSON Fields** (`null` fields omitted): `errorCode`, `unitNumber`, `status`, `statusName`, `abnormal`, `view`, `remoteAddress`, `barcode`, `dataLength`, `rawDataHex`, `retry`, `multipart`, `sequence`, `finalSequence`, `totalLength`, `assembledBarcode`, `complete`.
+* **Recovery & Reliability**: Rapid `closeLinkBoxServer()` → `openLinkBoxServer()` cycles are isolated per session so shutdown of an old session never interferes with a new session. `SO_KEEPALIVE` detects half-open links, write failures trigger `setNotifyServerError` and close the socket, and `lastError()` is always recorded even without JS callbacks.
 
 ---
 
 ## Requirements, Build & Licenses / 要件・ビルド・ライセンス
 
-* **Requirements**: JDK 21+ (with JavaFX), Maven 3.8+, available TCP port in `50001..65535` (default `50021`).
+* **Requirements**: JDK 21+ (with JavaFX), Maven 3.8+, TCP port in `50001..65535` (default `50021`).
 
 ```bash
-mvn -B -pl CapAiServer -am package
 mvn -B -pl CapAiServer -am test
+mvn -B -pl CapAiServer -am package
 ```
 
 * Deliverable: `CapAiServer/target/CapAiServer.jar`.
-* **Licenses**: `capaiserver.licenses()` displays `licenses.txt`: **Gson** (`Apache-2.0`, `<scope>provided</scope>` from DecoTofu) and **Netty** (`Apache-2.0`, `4.2.18.Final` shaded alongside `capai-common` and `webviewer-plugin-kit`).
+* **Licenses**: `capaiserver.licenses()` displays `licenses.txt`: **Gson** (`Apache-2.0`, `<scope>provided</scope>`), **Netty** (`Apache-2.0`, `4.2.18.Final` shaded).

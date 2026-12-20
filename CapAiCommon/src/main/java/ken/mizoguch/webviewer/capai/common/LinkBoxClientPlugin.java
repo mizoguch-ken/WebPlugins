@@ -12,6 +12,7 @@ import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Locale;
 import javafx.concurrent.Worker.State;
 import ken.mizoguch.webviewer.plugin.WebViewerPlugin;
 import ken.mizoguch.webviewer.plugin.kit.InstanceRegistry;
@@ -21,18 +22,15 @@ import ken.mizoguch.webviewer.plugin.kit.ScriptNotifier;
 import ken.mizoguch.webviewer.plugin.kit.ScriptValue;
 
 /**
- * Base class of a CapAi client plug-in : it holds a default LinkBox client as well as a registry of
- * named child client instances ({@link #create(String)}, {@link #get(String)}, {@link #list()},
- * {@link #remove(String)}, {@link #closeAll()}) and reports each client's traffic to the javascript
- * of the page.
- *
- * The notifications are kept in a queue and executed in the page when the task of the page has
- * succeeded, so a page which does not read them can not fill the memory of the WebViewer.
+ * Base class of a CapAi client plug-in : holds a default LinkBox III client as well as a registry
+ * of named child client instances ({@link #create(String)}, {@link #get(String)}, {@link #list()},
+ * {@link #remove(String)}, {@link #closeAll()}) and reports each client's traffic to the page.
  *
  * @author mizoguch-ken
  */
 public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkBoxClientListener {
 
+    private static final int RESPONSE_SCRIPT_MAX_LENGTH = 65536;
     private static final PluginI18n.Bundle I18N = PluginI18n.bundle(LinkBoxClientPlugin.class);
 
     private final LinkBoxClient linkBoxClient_;
@@ -53,13 +51,6 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     private volatile Runnable licensesAction_;
     private volatile String lastError_;
 
-    /**
-     * a CapAi client which reports the traffic of its Link Box to the page
-     *
-     * The notifications of the page only keep the plug-in, they do not read it, so the warning on a
-     * this which would escape before the class is built is kept quiet : the class is abstract and a
-     * subclass reads its own notifications after its own construction.
-     */
     protected LinkBoxClientPlugin() {
         this(null, null);
     }
@@ -78,6 +69,7 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         clientResponse_ = new ScriptNotifier(this, () -> I18N.get(this, "capai.notify.response.dropped"));
         clientError_ = new ScriptNotifier(this, () -> I18N.get(this, "capai.notify.error.dropped"));
         gson_ = new Gson();
+        linkBoxClient_.addLinkBoxClientListener(this);
     }
 
     private static final class ChildClient extends LinkBoxClientPlugin {
@@ -101,18 +93,10 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         return (root_ != null) ? root_.functionName() : functionName();
     }
 
-    /**
-     * Returns the identifier of a named child client instance, or {@code null} on the default instance.
-     *
-     * @return child instance ID or {@code null}
-     */
     public String id() {
         return instanceId_;
     }
 
-    /**
-     * Opens the bundled third-party license dialog when implemented by the concrete plug-in.
-     */
     public void licenses() {
         if (root_ != null) {
             root_.invokeLicenses();
@@ -132,11 +116,10 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         }
     }
 
-    /**
-     * Creates and registers a new named LinkBox client instance with an auto-generated ID.
-     *
-     * @return JS API handle for the new client, or {@code null} when the instance limit is reached
-     */
+    // -------------------------------------------------------------------------
+    // Multi-Instance Registry
+    // -------------------------------------------------------------------------
+
     public InstanceJsApi create() {
         if (registry_ == null) {
             return null;
@@ -145,12 +128,6 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         return (client != null) ? client.instanceJsApi() : null;
     }
 
-    /**
-     * Returns an existing LinkBox client instance for {@code id}, or creates and registers a new one.
-     *
-     * @param id instance identifier (1..128 characters, trimmed, no control characters)
-     * @return JS API handle for the client, or {@code null} on invalid ID or limit overflow
-     */
     public InstanceJsApi create(String id) {
         if (registry_ == null) {
             return null;
@@ -159,12 +136,6 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         return (client != null) ? client.instanceJsApi() : null;
     }
 
-    /**
-     * Looks up a registered LinkBox client instance by ID.
-     *
-     * @param id instance identifier
-     * @return JS API handle, or {@code null} if not registered or invalid ID
-     */
     public InstanceJsApi get(String id) {
         if (registry_ == null) {
             return null;
@@ -173,117 +144,60 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         return (client != null) ? client.instanceJsApi() : null;
     }
 
-    /**
-     * Checks whether a named LinkBox client instance with {@code id} exists.
-     *
-     * @param id instance identifier
-     * @return {@code true} if registered
-     */
     public Boolean has(String id) {
         return (registry_ != null) && registry_.has(id);
     }
 
-    /**
-     * Returns registered LinkBox client instance IDs as a JSON string array.
-     *
-     * @return JSON array of instance IDs
-     */
     public String list() {
         return gson_.toJson((registry_ != null) ? registry_.listIds() : List.of());
     }
 
-    /**
-     * Closes and removes the named LinkBox client instance identified by {@code id}.
-     *
-     * @param id instance identifier
-     * @return {@code true} if the instance existed and was closed
-     */
     public Boolean remove(String id) {
         return (registry_ != null) && registry_.remove(id);
     }
 
-    /**
-     * the function of the page which reads the notification of the start of the client
-     *
-     * @param func name of the function, null when the page does not want the notification
-     */
+    // -------------------------------------------------------------------------
+    // Notification Setters
+    // -------------------------------------------------------------------------
+
     public void setNotifyClientStart(String func) {
         setNotify(clientStart_, func);
     }
 
-    /**
-     * the function of the page which reads the notification of the stop of the client
-     *
-     * @param func name of the function, null when the page does not want the notification
-     */
     public void setNotifyClientStop(String func) {
         setNotify(clientStop_, func);
     }
 
-    /**
-     * the function of the page which reads the notification of a request of the client
-     *
-     * @param func name of the function, null when the page does not want the notification
-     */
     public void setNotifyClientRequest(String func) {
         setNotify(clientRequest_, func);
     }
 
-    /**
-     * the function of the page which reads the notification of a response of the client
-     *
-     * @param func name of the function, null when the page does not want the notification
-     */
     public void setNotifyClientResponse(String func) {
         setNotify(clientResponse_, func);
     }
 
-    /**
-     * the function of the page which reads the notification of an error of the client
-     *
-     * @param func name of the function, null when the page does not want the notification
-     */
     public void setNotifyClientError(String func) {
         setNotify(clientError_, func);
     }
 
-    /**
-     * the function of the page of one of the notifications : the client of the Link Box is
-     * listened only while the page wants at least one notification, so the client of a page
-     * which wants none stops reporting.
-     *
-     * @param notifier the notification of the client
-     * @param func name of the function of the page, null when the page does not want it
-     */
     private void setNotify(ScriptNotifier notifier, String func) {
         notifier.setFunction(scriptFunction(func));
         syncClientListener();
     }
 
     private void syncClientListener() {
-        if ((clientStart_.function() == null) && (clientStop_.function() == null)
-                && (clientRequest_.function() == null) && (clientResponse_.function() == null)
-                && (clientError_.function() == null)) {
-            linkBoxClient_.removeLinkBoxClientListener(this);
-        } else {
-            linkBoxClient_.addLinkBoxClientListener(this);
-        }
+        // Keep registered so lastError() and status().lastError are always captured even with no JS callbacks.
+        linkBoxClient_.addLinkBoxClientListener(this);
     }
 
-    /**
-     *
-     * @return
-     */
+    // -------------------------------------------------------------------------
+    // Connection, Config, Ports & Timings
+    // -------------------------------------------------------------------------
+
     public Boolean isLinkBoxClientRunning() {
         return linkBoxClient_.isRunning();
     }
 
-    /**
-     *
-     * @param address
-     * @param timeout
-     * @return
-     */
     public Boolean setLinkBoxClientConfig(String address, int timeout) {
         if (!linkBoxClient_.isRunning()) {
             if (timeout < 0) {
@@ -291,13 +205,8 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
                 return false;
             }
             try {
-                InetAddress linkBoxAddress;
-
-                if (address == null) {
-                    linkBoxAddress = InetAddress.getByName("192.168.10.51");
-                } else {
-                    linkBoxAddress = InetAddress.getByName(address);
-                }
+                InetAddress linkBoxAddress = InetAddress.getByName(
+                        (address == null) ? LinkBoxProtocol.DEFAULT_HOST : address);
                 linkBoxClient_.setServerAddress(linkBoxAddress);
                 linkBoxClient_.setTimeout(timeout);
                 return true;
@@ -309,10 +218,30 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         return null;
     }
 
-    /**
-     *
-     * @return
-     */
+    public Boolean setLinkBoxClientTimings(int connectCloseDelayMs, int ecoModeWaitMs) {
+        if (linkBoxClient_.isRunning()) {
+            return null;
+        }
+        if ((connectCloseDelayMs < 0) || (ecoModeWaitMs < 0)) {
+            return false;
+        }
+        linkBoxClient_.setConnectCloseDelayMs(connectCloseDelayMs);
+        linkBoxClient_.setEcoModeWaitMs(ecoModeWaitMs);
+        return true;
+    }
+
+    public Boolean setLinkBoxClientPorts(int connectPort, int adminPort) {
+        if (linkBoxClient_.isRunning()) {
+            return null;
+        }
+        if ((connectPort < 1) || (connectPort > 65535) || (adminPort < 1) || (adminPort > 65535)) {
+            return false;
+        }
+        linkBoxClient_.setConnectPort(connectPort);
+        linkBoxClient_.setAdminPort(adminPort);
+        return true;
+    }
+
     public Boolean openLinkBoxClient() {
         if (!linkBoxClient_.isRunning()) {
             syncClientListener();
@@ -321,10 +250,6 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         return null;
     }
 
-    /**
-     *
-     * @return
-     */
     public Boolean closeLinkBoxClient() {
         if (linkBoxClient_.isRunning()) {
             linkBoxClient_.stop();
@@ -333,25 +258,26 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         return null;
     }
 
+    public Boolean reconnect() {
+        return reconnect(false);
+    }
+
+    public Boolean reconnect(boolean resetPorts) {
+        syncClientListener();
+        return linkBoxClient_.reconnect(resetPorts);
+    }
+
     public String getLocalAddress() {
         JsonArray localAddress = new JsonArray();
-
         try {
             Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
-
             if (interfaces != null) {
                 while (interfaces.hasMoreElements()) {
                     NetworkInterface anInterface = interfaces.nextElement();
-
                     for (Enumeration<InetAddress> addresses = anInterface.getInetAddresses();
                             addresses.hasMoreElements();) {
                         InetAddress address = addresses.nextElement();
-                        StringBuilder text = new StringBuilder();
-
-                        for (byte value : address.getAddress()) {
-                            text.append(String.format("%02X", value));
-                        }
-                        localAddress.add(text.toString());
+                        localAddress.add(LinkBoxProtocol.toHex(address.getAddress()));
                     }
                 }
             }
@@ -362,175 +288,583 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         return null;
     }
 
-    /**
-     *
-     * @return configured Link Box server address, or null if unset
-     */
     public String getServerAddress() {
         return linkBoxClient_.getServerAddress();
     }
 
-    /**
-     *
-     * @return configured socket timeout in milliseconds
-     */
     public Integer getTimeout() {
         return linkBoxClient_.getTimeout();
     }
 
-    /**
-     *
-     * @return
-     */
     public Integer getConnectionPort() {
         return linkBoxClient_.getConnectionPort();
     }
 
-    /**
-     * force-reset default port connection state
-     *
-     * @return true when command succeeded
-     */
+    public String lastResponse() {
+        LinkBoxResponse response = linkBoxClient_.getLastResponse();
+        return (response == null) ? null : response.toJson();
+    }
+
+    // -------------------------------------------------------------------------
+    // Port Admin Commands (Available While Stopped)
+    // -------------------------------------------------------------------------
+
     public Boolean portClose() {
+        syncClientListener();
         return linkBoxClient_.cmdPortClose();
     }
 
-    /**
-     *
-     * @param port
-     * @return
-     */
     public Boolean portClose(int port) {
+        syncClientListener();
         return linkBoxClient_.cmdPortClose(port);
     }
 
-    /**
-     *
-     * @param port
-     * @return
-     */
     public Boolean getPortInfo(int port) {
+        syncClientListener();
         return linkBoxClient_.cmdGetPortInfo(port);
     }
 
-    /**
-     *
-     * @return
-     */
+    // -------------------------------------------------------------------------
+    // Init, Maintenance, Diagnostics & Address Config
+    // -------------------------------------------------------------------------
+
+    public Boolean initialConfig(boolean zeroRetry, boolean autoOffBatchDisplay) {
+        return linkBoxClient_.isRunning()
+                ? linkBoxClient_.cmdInitialConfig(zeroRetry, autoOffBatchDisplay) : null;
+    }
+
     public Boolean initAK() {
-        if (linkBoxClient_.isRunning()) {
-            return linkBoxClient_.cmdInitAK();
-        }
-        return null;
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdInitAK() : null;
     }
 
-    /**
-     * start auto-response monitoring on default channel (0)
-     *
-     * @return true when command succeeded, null if not running
-     */
+    public Boolean forceInitAK() {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdForceInitAK() : null;
+    }
+
     public Boolean mnt() {
-        if (linkBoxClient_.isRunning()) {
-            return linkBoxClient_.cmdMnt();
-        }
-        return null;
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdMnt() : null;
     }
 
-    /**
-     *
-     * @param ch
-     * @return
-     */
     public Boolean mnt(int ch) {
-        if (linkBoxClient_.isRunning()) {
-            return linkBoxClient_.cmdMnt(ch);
-        }
-        return null;
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdMnt(ch) : null;
     }
 
-    /**
-     *
-     * @param unit
-     * @return
-     */
+    public Boolean mnt(String ch, boolean on) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdMnt(ch, on) : null;
+    }
+
+    public Boolean chkAK(int unit) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdChkAK(unit) : null;
+    }
+
+    public Boolean forceChkAK(int unit) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdForceChkAK(unit) : null;
+    }
+
     public Boolean addrAK(int unit) {
-        if (linkBoxClient_.isRunning()) {
-            return linkBoxClient_.cmdAddrAK(unit);
-        }
-        return null;
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdAddrAK(unit) : null;
     }
 
-    /**
-     *
-     * @return
-     */
     public Boolean setAutoATT() {
-        if (linkBoxClient_.isRunning()) {
-            return linkBoxClient_.cmdSetAutoATT();
-        }
-        return null;
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdSetAutoATT() : null;
     }
 
-    /**
-     *
-     * @return
-     */
     public Boolean clearAutoATT() {
-        if (linkBoxClient_.isRunning()) {
-            return linkBoxClient_.cmdClearAutoATT();
-        }
-        return null;
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdClearAutoATT() : null;
     }
 
-    /**
-     *
-     * @param accNum
-     * @param normalDirection
-     * @param normalLed
-     * @param normalSeg
-     * @param normalBuz
-     * @param answerDirection
-     * @param answerLed
-     * @param answerSeg
-     * @param answerBuz
-     * @param jsonElement
-     * @return
-     */
+    // -------------------------------------------------------------------------
+    // Operating Mode Commands (Binary Set1AK/Set2AK* & ASCII SetM/SetAm*)
+    // -------------------------------------------------------------------------
+
+    public Boolean set1AK(String addr, int normalByte, int ansByte, int keyByte, int speedByte, int canByte) {
+        return linkBoxClient_.isRunning()
+                ? linkBoxClient_.cmdSet1AK(addr, normalByte, ansByte, keyByte, speedByte, canByte) : null;
+    }
+
+    public Boolean set2AK1(String addr, String dir, String led, String seg, String buz) {
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        LinkBoxEnums[] rgb = parseRgbLed(led);
+        return linkBoxClient_.cmdSet2AK1(addr, parseDirection(dir), rgb[0], rgb[1], rgb[2],
+                parseSeg(seg), parseBuz(buz));
+    }
+
+    public Boolean set2AK2(String addr, String dir, String led, String seg, String buz) {
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        LinkBoxEnums[] rgb = parseRgbLed(led);
+        return linkBoxClient_.cmdSet2AK2(addr, parseDirection(dir), rgb[0], rgb[1], rgb[2],
+                parseSeg(seg), parseBuz(buz));
+    }
+
+    public Boolean set2AK3(String addr, String dir, String led, String seg, String buz) {
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        LinkBoxEnums[] rgb = parseRgbLed(led);
+        return linkBoxClient_.cmdSet2AK3(addr, parseDirection(dir), rgb[0], rgb[1], rgb[2],
+                parseSeg(seg), parseBuz(buz));
+    }
+
+    public Boolean set2AK4(String addr, int canRedisplay, int canKey, int ansKey) {
+        return linkBoxClient_.isRunning()
+                ? linkBoxClient_.cmdSet2AK4(addr, canRedisplay, canKey, ansKey) : null;
+    }
+
+    public Boolean set2AK7(String addr, String view) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdSet2AK7(addr, view) : null;
+    }
+
+    public Boolean set2AK9(String addr, String ledPattern) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdSet2AK9(addr, ledPattern) : null;
+    }
+
+    public Boolean setM(String addr,
+            String nmlDir, String nmlLed, String nmlSeg, String nmlBuz,
+            String ansDir, String ansLed, String ansSeg, String ansBuz,
+            String canDir, String canLed, String canSeg, String canBuz,
+            int canRedisplay, int canKey, int ansKey) {
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        LinkBoxEnums[] nmlRgb = parseRgbLed(nmlLed);
+        LinkBoxEnums[] ansRgb = parseRgbLed(ansLed);
+        LinkBoxEnums[] canRgb = parseRgbLed(canLed);
+        return linkBoxClient_.cmdSetM(addr,
+                parseDirection(nmlDir), nmlRgb[0], nmlRgb[1], nmlRgb[2], parseSeg(nmlSeg), parseBuz(nmlBuz),
+                parseDirection(ansDir), ansRgb[0], ansRgb[1], ansRgb[2], parseSeg(ansSeg), parseBuz(ansBuz),
+                parseDirection(canDir), canRgb[0], canRgb[1], canRgb[2], parseSeg(canSeg), parseBuz(canBuz),
+                canRedisplay, canKey, ansKey);
+    }
+
+    public Boolean setAm1(String addr, String dir, String led, String seg, String buz) {
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        LinkBoxEnums[] rgb = parseRgbLed(led);
+        return linkBoxClient_.cmdSetAm1(addr, parseDirection(dir), rgb[0], rgb[1], rgb[2],
+                parseSeg(seg), parseBuz(buz));
+    }
+
+    public Boolean setAm2(String addr, String dir, String led, String seg, String buz) {
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        LinkBoxEnums[] rgb = parseRgbLed(led);
+        return linkBoxClient_.cmdSetAm2(addr, parseDirection(dir), rgb[0], rgb[1], rgb[2],
+                parseSeg(seg), parseBuz(buz));
+    }
+
+    public Boolean setAm3(String addr, String dir, String led, String seg, String buz) {
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        LinkBoxEnums[] rgb = parseRgbLed(led);
+        return linkBoxClient_.cmdSetAm3(addr, parseDirection(dir), rgb[0], rgb[1], rgb[2],
+                parseSeg(seg), parseBuz(buz));
+    }
+
+    public Boolean setAm4(String addr, int canRedisplay, int canKey, int ansKey) {
+        return linkBoxClient_.isRunning()
+                ? linkBoxClient_.cmdSetAm4(addr, canRedisplay, canKey, ansKey) : null;
+    }
+
+    public Boolean setAm7(String addr, String view) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdSetAm7(addr, view) : null;
+    }
+
+    public Boolean setAm9(String addr, String ledPattern) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdSetAm9(addr, ledPattern) : null;
+    }
+
+    // -------------------------------------------------------------------------
+    // Work Orders & Display Commands
+    // -------------------------------------------------------------------------
+
+    public Boolean lightAK(int accNum, String jsonElement) {
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        List<Integer> units = new ArrayList<>();
+        List<String> views = new ArrayList<>();
+        if (!parseUnitViews(jsonElement, units, views)) {
+            return false;
+        }
+        return linkBoxClient_.cmdLightAK(accNum, units, views);
+    }
+
+    public Boolean forceLightAK(int accNum, String jsonElement) {
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        List<Integer> units = new ArrayList<>();
+        List<String> views = new ArrayList<>();
+        if (!parseUnitViews(jsonElement, units, views)) {
+            return false;
+        }
+        return linkBoxClient_.cmdForceLightAK(accNum, units, views);
+    }
+
+    public Boolean setLightAK1(int accNum,
+            String normalDirection, String normalLed, String normalSeg, String normalBuz,
+            String answerDirection, String answerLed, String answerSeg, String answerBuz,
+            String jsonElement) {
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        LinkBoxEnums[] nmlRgb = parseRgbLed(normalLed);
+        LinkBoxEnums[] ansRgb = parseRgbLed(answerLed);
+        List<Integer> units = new ArrayList<>();
+        List<String> views = new ArrayList<>();
+        if (!parseUnitViews(jsonElement, units, views)) {
+            return false;
+        }
+        return linkBoxClient_.cmdSetLightAK1(accNum,
+                parseDirection(normalDirection), nmlRgb[0], nmlRgb[1], nmlRgb[2],
+                parseSeg(normalSeg), parseBuz(normalBuz),
+                parseDirection(answerDirection), ansRgb[0], ansRgb[1], ansRgb[2],
+                parseSeg(answerSeg), parseBuz(answerBuz),
+                units, views);
+    }
+
     public Boolean setL1(int accNum,
             String normalDirection, String normalLed, String normalSeg, String normalBuz,
             String answerDirection, String answerLed, String answerSeg, String answerBuz,
             String jsonElement) {
-        if (linkBoxClient_.isRunning()) {
-            LinkBoxEnums nmlDir = parseDirection(normalDirection);
-            LinkBoxEnums nmlLed = parseLed(normalLed);
-            LinkBoxEnums nmlSeg = parseSeg(normalSeg);
-            LinkBoxEnums nmlBuz = parseBuz(normalBuz);
-            LinkBoxEnums ansDir = parseDirection(answerDirection);
-            LinkBoxEnums ansLed = parseLed(answerLed);
-            LinkBoxEnums ansSeg = parseSeg(answerSeg);
-            LinkBoxEnums ansBuz = parseBuz(answerBuz);
-            List<Integer> units = new ArrayList<>();
-            List<String> views = new ArrayList<>();
-
-            try {
-                JsonArray buffer = gson_.fromJson(jsonElement, JsonArray.class);
-                if (buffer == null) {
-                    return false;
-                }
-                for (JsonElement buff : buffer) {
-                    units.add(buff.getAsJsonObject().get("unit").getAsInt());
-                    views.add(buff.getAsJsonObject().get("view").getAsString());
-                }
-
-                return linkBoxClient_.cmdSetL1(accNum, nmlDir, nmlLed, nmlSeg, nmlBuz, ansDir, ansLed, ansSeg, ansBuz,
-                        units, views);
-            } catch (JsonSyntaxException | IllegalStateException | UnsupportedOperationException
-                    | NullPointerException | NumberFormatException ex) {
-                logException(ex);
-            }
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        LinkBoxEnums[] nmlRgb = parseRgbLed(normalLed);
+        LinkBoxEnums[] ansRgb = parseRgbLed(answerLed);
+        List<Integer> units = new ArrayList<>();
+        List<String> views = new ArrayList<>();
+        if (!parseUnitViews(jsonElement, units, views)) {
             return false;
         }
-        return null;
+        return linkBoxClient_.cmdSetL1(accNum,
+                parseDirection(normalDirection), nmlRgb[0], nmlRgb[1], nmlRgb[2],
+                parseSeg(normalSeg), parseBuz(normalBuz),
+                parseDirection(answerDirection), ansRgb[0], ansRgb[1], ansRgb[2],
+                parseSeg(answerSeg), parseBuz(answerBuz),
+                units, views);
+    }
+
+    public Boolean demoAK(int unit, String view) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdDemoAK(unit, view) : null;
+    }
+
+    public Boolean demoAK(String addr, String view) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdDemoAK(addr, view) : null;
+    }
+
+    public Boolean clearAK(String jsonElement) {
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        List<String> addrs = parseAddressList(jsonElement);
+        if (addrs == null) {
+            return false;
+        }
+        return linkBoxClient_.cmdClearAKAddresses(addrs);
+    }
+
+    public Boolean clearAKByAcc(int accNum) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdClearAKByAcc(accNum) : null;
+    }
+
+    // -------------------------------------------------------------------------
+    // Batch Display, CapLight, Option & BCR I/F Commands
+    // -------------------------------------------------------------------------
+
+    public Boolean bd(String addr, String text) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdBD(addr, text) : null;
+    }
+
+    public Boolean bdRaw(String addr, String hexBytes) {
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        byte[] data = LinkBoxProtocol.parseHexBytes(hexBytes);
+        if ((data == null) || (data.length != 12)) {
+            return false;
+        }
+        return linkBoxClient_.cmdBDRaw(addr, data);
+    }
+
+    public Boolean lightAN(String addr, String text) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdLightAN(addr, text) : null;
+    }
+
+    public Boolean bayLamp(String addr, boolean on) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdBayLamp(addr, on) : null;
+    }
+
+    public Boolean dt(int unit) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdDT(unit) : null;
+    }
+
+    public Boolean openIF(String addr) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdOpenIF(addr) : null;
+    }
+
+    public Boolean closeIF(String addr) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdCloseIF(addr) : null;
+    }
+
+    public Boolean watchIF(String addr, int interval) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdWatchIF(addr, interval) : null;
+    }
+
+    public Boolean initIF(String addr, String hexData) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdInitIF(addr, hexData) : null;
+    }
+
+    // -------------------------------------------------------------------------
+    // Polling, Device Registration, Info & Counts
+    // -------------------------------------------------------------------------
+
+    public Boolean getAK() {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetAK() : null;
+    }
+
+    public Boolean getAK(int unit) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetAK(unit) : null;
+    }
+
+    public Boolean getAKByAcc(int accNum) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetAKByAcc(accNum) : null;
+    }
+
+    public Boolean startDev(String jsonElement) {
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        if (jsonElement == null) {
+            return linkBoxClient_.cmdStartDev(null);
+        }
+        List<Integer> units = new ArrayList<>();
+        try {
+            JsonArray buffer = gson_.fromJson(jsonElement, JsonArray.class);
+            if (buffer == null) {
+                return false;
+            }
+            for (JsonElement buff : buffer) {
+                units.add(buff.getAsInt());
+            }
+            return linkBoxClient_.cmdStartDev(units);
+        } catch (JsonSyntaxException | IllegalStateException | UnsupportedOperationException
+                | NullPointerException | NumberFormatException ex) {
+            logException(ex);
+        }
+        return false;
+    }
+
+    public Boolean getDev() {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetDev() : null;
+    }
+
+    public Boolean getDev2() {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetDev2() : null;
+    }
+
+    public Boolean getNum() {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetNum() : null;
+    }
+
+    public Boolean getNum(String ch) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetNum(ch) : null;
+    }
+
+    // -------------------------------------------------------------------------
+    // Exclusive Locks
+    // -------------------------------------------------------------------------
+
+    public Boolean lock(int unit) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdLock(unit) : null;
+    }
+
+    public Boolean lockAddresses(String jsonElement) {
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        List<String> addrs = parseAddressList(jsonElement);
+        return (addrs != null) && linkBoxClient_.cmdLock(addrs);
+    }
+
+    public Boolean unLock(int unit) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdUnLock(unit) : null;
+    }
+
+    public Boolean unLockAddresses(String jsonElement) {
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        List<String> addrs = parseAddressList(jsonElement);
+        return (addrs != null) && linkBoxClient_.cmdUnLock(addrs);
+    }
+
+    public Boolean getLock(int unit) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetLock(unit) : null;
+    }
+
+    public Boolean getLockAddresses(String jsonElement) {
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        List<String> addrs = parseAddressList(jsonElement);
+        return (addrs != null) && linkBoxClient_.cmdGetLock(addrs);
+    }
+
+    public Boolean clearLock(int unit) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdClearLock(unit) : null;
+    }
+
+    public Boolean clearLockAddresses(String jsonElement) {
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        List<String> addrs = parseAddressList(jsonElement);
+        return (addrs != null) && linkBoxClient_.cmdClearLock(addrs);
+    }
+
+    // -------------------------------------------------------------------------
+    // Errors, Log, Date/Time, Network, Reboot & Raw
+    // -------------------------------------------------------------------------
+
+    public Boolean getErrorCode() {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetErrCode() : null;
+    }
+
+    public Boolean clearErrorCode() {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdClearErrCode() : null;
+    }
+
+    public Boolean logControl(boolean enable) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdLogControl(enable) : null;
+    }
+
+    public Boolean getDate() {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetDate() : null;
+    }
+
+    public Boolean setDate(int year, int month, int day) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdSetDate(year, month, day) : null;
+    }
+
+    public Boolean getTime() {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetTime() : null;
+    }
+
+    public Boolean setTime(int hour, int minute, int second) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdSetTime(hour, minute, second) : null;
+    }
+
+    public Boolean syncDateTime() {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdSyncDateTime() : null;
+    }
+
+    public Boolean setIPAddr(String address, String mask, String gateway) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdSetIPAddr(address, mask, gateway) : null;
+    }
+
+    public Boolean resetIPAddr() {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdResetIPAddr() : null;
+    }
+
+    public Boolean setHostAddr(String jsonElement) {
+        if (!linkBoxClient_.isRunning()) {
+            return null;
+        }
+        try {
+            List<String> address = new ArrayList<>();
+            JsonArray buffer = gson_.fromJson(jsonElement, JsonArray.class);
+            if (buffer == null) {
+                return false;
+            }
+            for (JsonElement buff : buffer) {
+                address.add(buff.getAsString());
+            }
+            return linkBoxClient_.cmdSetHostAddr(address);
+        } catch (JsonSyntaxException | IllegalStateException | UnsupportedOperationException
+                | NullPointerException ex) {
+            logException(ex);
+        }
+        return false;
+    }
+
+    public Boolean resetHostAddr() {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdResetHostAddr() : null;
+    }
+
+    public Boolean reboot() {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdReboot() : null;
+    }
+
+    public Boolean sendRawCommand(String command, String frame) {
+        return linkBoxClient_.isRunning() ? linkBoxClient_.cmdRaw(command, frame) : null;
+    }
+
+    // -------------------------------------------------------------------------
+    // Parsing Helpers
+    // -------------------------------------------------------------------------
+
+    private boolean parseUnitViews(String jsonElement, List<Integer> units, List<String> views) {
+        try {
+            JsonArray buffer = gson_.fromJson(jsonElement, JsonArray.class);
+            if (buffer == null) {
+                return false;
+            }
+            for (JsonElement buff : buffer) {
+                JsonObject obj = buff.getAsJsonObject();
+                units.add(obj.get("unit").getAsInt());
+                views.add(obj.get("view").getAsString());
+            }
+            return true;
+        } catch (JsonSyntaxException | IllegalStateException | UnsupportedOperationException
+                | NullPointerException | NumberFormatException ex) {
+            logException(ex);
+            return false;
+        }
+    }
+
+    private List<String> parseAddressList(String jsonElement) {
+        if (jsonElement == null) {
+            return null;
+        }
+        String trimmed = jsonElement.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        // Accept a single address/wildcard string directly (e.g. "????" or "12??")
+        if (!trimmed.startsWith("[")) {
+            return List.of(trimmed);
+        }
+        List<String> result = new ArrayList<>();
+        try {
+            JsonArray buffer = gson_.fromJson(trimmed, JsonArray.class);
+            if (buffer == null) {
+                return null;
+            }
+            for (JsonElement elem : buffer) {
+                if (elem.isJsonPrimitive() && elem.getAsJsonPrimitive().isNumber()) {
+                    String formatted = LinkBoxProtocol.formatUnit(elem.getAsInt());
+                    if (formatted == null) {
+                        return null;
+                    }
+                    result.add(formatted);
+                } else {
+                    result.add(elem.getAsString());
+                }
+            }
+            return result;
+        } catch (JsonSyntaxException | IllegalStateException | UnsupportedOperationException
+                | NullPointerException | NumberFormatException ex) {
+            logException(ex);
+            return null;
+        }
     }
 
     static LinkBoxEnums parseDirection(String value) {
@@ -603,6 +937,54 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         }
     }
 
+    /**
+     * Parses either a composite LED name (e.g. {@code "GREEN_BLINK"}) or an independent RGB
+     * specification ({@code "RGB:<R>:<G>:<B>"}, where each token is {@code OFF}/{@code LIGHT}/
+     * {@code BLINK}/{@code FAST_BLINK}/{@code NO_CHANGE} or {@code 1}/{@code 2}/{@code 3}/{@code 4}/{@code F}).
+     *
+     * @param value LED specification string
+     * @return 3-element array {@code [R, G, B]}
+     */
+    static LinkBoxEnums[] parseRgbLed(String value) {
+        if ((value != null) && value.regionMatches(true, 0, "RGB:", 0, 4)) {
+            String[] parts = value.substring(4).split(":", -1);
+            if (parts.length == 3) {
+                return new LinkBoxEnums[] {
+                    parseSingleLed(parts[0], LinkBoxEnums.LEDR_OFF, LinkBoxEnums.LEDR_LIGHT,
+                            LinkBoxEnums.LEDR_BLINK, LinkBoxEnums.LEDR_FAST_BLINK, LinkBoxEnums.LEDR_NO_CHANGE),
+                    parseSingleLed(parts[1], LinkBoxEnums.LEDG_OFF, LinkBoxEnums.LEDG_LIGHT,
+                            LinkBoxEnums.LEDG_BLINK, LinkBoxEnums.LEDG_FAST_BLINK, LinkBoxEnums.LEDG_NO_CHANGE),
+                    parseSingleLed(parts[2], LinkBoxEnums.LEDB_OFF, LinkBoxEnums.LEDB_LIGHT,
+                            LinkBoxEnums.LEDB_BLINK, LinkBoxEnums.LEDB_FAST_BLINK, LinkBoxEnums.LEDB_NO_CHANGE)
+                };
+            }
+        }
+        return LinkBoxProtocol.ledToRgb(parseLed(value));
+    }
+
+    private static LinkBoxEnums parseSingleLed(String token, LinkBoxEnums off, LinkBoxEnums light,
+            LinkBoxEnums blink, LinkBoxEnums fastBlink, LinkBoxEnums noChange) {
+        if (token == null) {
+            return off;
+        }
+        switch (token.trim().toUpperCase(Locale.ROOT)) {
+            case "LIGHT":
+            case "2":
+                return light;
+            case "BLINK":
+            case "3":
+                return blink;
+            case "FAST_BLINK":
+            case "4":
+                return fastBlink;
+            case "NO_CHANGE":
+            case "F":
+                return noChange;
+            default:
+                return off;
+        }
+    }
+
     static LinkBoxEnums parseSeg(String value) {
         if (value == null) {
             return LinkBoxEnums.SEG_OFF;
@@ -639,206 +1021,13 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         }
     }
 
-    /**
-     *
-     * @return
-     */
-    public Boolean getAK() {
-        if (linkBoxClient_.isRunning()) {
-            return linkBoxClient_.cmdGetAK();
-        }
-        return null;
-    }
+    // -------------------------------------------------------------------------
+    // LinkBoxClientListener Implementation
+    // -------------------------------------------------------------------------
 
-    /**
-     *
-     * @param jsonElement
-     * @return
-     */
-    public Boolean startDev(String jsonElement) {
-        if (linkBoxClient_.isRunning()) {
-            if (jsonElement == null) {
-                return linkBoxClient_.cmdStartDev(null);
-            } else {
-                List<Integer> units = new ArrayList<>();
-                try {
-                    JsonArray buffer = gson_.fromJson(jsonElement, JsonArray.class);
-                    if (buffer == null) {
-                        return false;
-                    }
-                    for (JsonElement buff : buffer) {
-                        units.add(buff.getAsInt());
-                    }
-                    return linkBoxClient_.cmdStartDev(units);
-                } catch (JsonSyntaxException | IllegalStateException | UnsupportedOperationException
-                        | NullPointerException | NumberFormatException ex) {
-                    logException(ex);
-                }
-            }
-            return false;
-        }
-        return null;
-    }
-
-    /**
-     *
-     * @param unit
-     * @param view
-     * @return
-     */
-    public Boolean demoAK(int unit, String view) {
-        if (linkBoxClient_.isRunning()) {
-            return linkBoxClient_.cmdDemoAK(unit, view);
-        }
-        return null;
-    }
-
-    /**
-     *
-     * @param jsonElement
-     * @return
-     */
-    public Boolean clearAK(String jsonElement) {
-        if (linkBoxClient_.isRunning()) {
-            try {
-                List<Integer> units = new ArrayList<>();
-                JsonArray buffer = gson_.fromJson(jsonElement, JsonArray.class);
-                if (buffer == null) {
-                    return false;
-                }
-                for (JsonElement buff : buffer) {
-                    units.add(buff.getAsInt());
-                }
-                return linkBoxClient_.cmdClearAK(units);
-            } catch (JsonSyntaxException | IllegalStateException | UnsupportedOperationException
-                    | NullPointerException | NumberFormatException ex) {
-                logException(ex);
-            }
-            return false;
-        }
-        return null;
-    }
-
-    /**
-     *
-     * @param unit
-     * @return
-     */
-    public Boolean lock(int unit) {
-        if (linkBoxClient_.isRunning()) {
-            return linkBoxClient_.cmdLock(unit);
-        }
-        return null;
-    }
-
-    /**
-     *
-     * @param unit
-     * @return
-     */
-    public Boolean unLock(int unit) {
-        if (linkBoxClient_.isRunning()) {
-            return linkBoxClient_.cmdUnLock(unit);
-        }
-        return null;
-    }
-
-    /**
-     *
-     * @param unit
-     * @return
-     */
-    public Boolean getLock(int unit) {
-        if (linkBoxClient_.isRunning()) {
-            return linkBoxClient_.cmdGetLock(unit);
-        }
-        return null;
-    }
-
-    /**
-     *
-     * @param unit
-     * @return
-     */
-    public Boolean clearLock(int unit) {
-        if (linkBoxClient_.isRunning()) {
-            return linkBoxClient_.cmdClearLock(unit);
-        }
-        return null;
-    }
-
-    /**
-     *
-     * @return
-     */
-    public Boolean getErrorCode() {
-        if (linkBoxClient_.isRunning()) {
-            return linkBoxClient_.cmdGetErrCode();
-        }
-        return null;
-    }
-
-    /**
-     *
-     * @return
-     */
-    public Boolean clearErrorCode() {
-        if (linkBoxClient_.isRunning()) {
-            return linkBoxClient_.cmdClearErrCode();
-        }
-        return null;
-    }
-
-    /**
-     *
-     * @param address
-     * @param mask
-     * @param gateway
-     * @return
-     */
-    public Boolean setIPAddr(String address, String mask, String gateway) {
-        if (linkBoxClient_.isRunning()) {
-            return linkBoxClient_.cmdSetIPAddr(address, mask, gateway);
-        }
-        return null;
-    }
-
-    /**
-     *
-     * @param jsonElement
-     * @return
-     */
-    public Boolean setHostAddr(String jsonElement) {
-        if (linkBoxClient_.isRunning()) {
-            try {
-                List<String> address = new ArrayList<>();
-
-                JsonArray buffer = gson_.fromJson(jsonElement, JsonArray.class);
-                if (buffer == null) {
-                    return false;
-                }
-                for (JsonElement buff : buffer) {
-                    address.add(buff.getAsString());
-                }
-                return linkBoxClient_.cmdSetHostAddr(address);
-            } catch (JsonSyntaxException | IllegalStateException | UnsupportedOperationException
-                    | NullPointerException ex) {
-                logException(ex);
-            }
-            return false;
-        }
-        return null;
-    }
-
-    /**
-     *
-     * @return
-     */
-    public Boolean reboot() {
-        if (linkBoxClient_.isRunning()) {
-            return linkBoxClient_.cmdReboot();
-        }
-        return null;
+    @Override
+    public boolean prefersRichResponse() {
+        return true;
     }
 
     @Override
@@ -860,7 +1049,6 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     public void responseLinkBoxClient(String command, String response, Integer errorCode, String ipAddress,
             Integer unitNumber, Integer portNumber, Integer ipAddress1, String status) {
         JsonObject jsonElement = new JsonObject();
-
         jsonElement.addProperty("errorCode", errorCode);
         jsonElement.addProperty("ipAddress", ipAddress);
         jsonElement.addProperty("unitNumber", unitNumber);
@@ -868,8 +1056,16 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         jsonElement.addProperty("ipAddress1", ipAddress1);
         jsonElement.addProperty("status", status);
 
-        clientResponse_.send(ScriptValue.literal(command) + "," + ScriptValue.literal(response)
-                + "," + ScriptValue.literal(gson_.toJson(jsonElement)));
+        clientResponse_.send(ScriptValue.literal(command) + ","
+                + ScriptValue.literal(response, RESPONSE_SCRIPT_MAX_LENGTH) + ","
+                + ScriptValue.literal(gson_.toJson(jsonElement), RESPONSE_SCRIPT_MAX_LENGTH));
+    }
+
+    @Override
+    public void responseLinkBoxClient(LinkBoxResponse response) {
+        clientResponse_.send(ScriptValue.literal(response.getCommand()) + ","
+                + ScriptValue.literal(response.getRawResponse(), RESPONSE_SCRIPT_MAX_LENGTH) + ","
+                + ScriptValue.literal(response.toJson(), RESPONSE_SCRIPT_MAX_LENGTH));
     }
 
     @Override
@@ -878,10 +1074,13 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         clientError_.send(errorCode + "," + ScriptValue.literal(message));
     }
 
+    // -------------------------------------------------------------------------
+    // Plugin Lifecycle & Status
+    // -------------------------------------------------------------------------
+
     @Override
     public void initialize(WebViewerPlugin webViewer) {
         super.initialize(webViewer);
-
         clientStart_.setEngine(webEngine());
         clientStop_.setEngine(webEngine());
         clientRequest_.setEngine(webEngine());
@@ -912,7 +1111,6 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
             linkBoxClient_.stop();
         }
         linkBoxClient_.removeLinkBoxClientListener(this);
-
         clientStart_.clear();
         clientStop_.clear();
         clientRequest_.clear();
@@ -920,9 +1118,6 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         clientError_.clear();
     }
 
-    /**
-     * Closes all named child LinkBox client instances as well as the default client instance.
-     */
     public void closeAll() {
         if (registry_ != null) {
             registry_.closeAll();
@@ -939,20 +1134,10 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         }
     }
 
-    /**
-     * Returns the most recent logged error message, or {@code null} when none has occurred.
-     *
-     * @return last error message or {@code null}
-     */
     public String lastError() {
         return lastError_;
     }
 
-    /**
-     * Returns a JSON snapshot of the Link Box client state.
-     *
-     * @return JSON status object
-     */
     public String status() {
         JsonObject info = new JsonObject();
         if (instanceId_ != null) {
@@ -963,6 +1148,8 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         info.add("localAddress", (local != null) ? gson_.fromJson(local, JsonArray.class) : null);
         info.addProperty("serverAddress", linkBoxClient_.getServerAddress());
         info.addProperty("connectionPort", linkBoxClient_.getConnectionPort());
+        info.addProperty("connectPort", linkBoxClient_.getConnectPort());
+        info.addProperty("adminPort", linkBoxClient_.getAdminPort());
         info.addProperty("timeout", linkBoxClient_.getTimeout());
         info.addProperty("lastError", lastError_);
         if (registry_ != null) {
@@ -1059,6 +1246,10 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
             return LinkBoxClientPlugin.this.lastError();
         }
 
+        public String lastResponse() {
+            return LinkBoxClientPlugin.this.lastResponse();
+        }
+
         public String status() {
             return LinkBoxClientPlugin.this.status();
         }
@@ -1091,12 +1282,28 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
             return LinkBoxClientPlugin.this.setLinkBoxClientConfig(address, timeout);
         }
 
+        public Boolean setLinkBoxClientTimings(int connectCloseDelayMs, int ecoModeWaitMs) {
+            return LinkBoxClientPlugin.this.setLinkBoxClientTimings(connectCloseDelayMs, ecoModeWaitMs);
+        }
+
+        public Boolean setLinkBoxClientPorts(int connectPort, int adminPort) {
+            return LinkBoxClientPlugin.this.setLinkBoxClientPorts(connectPort, adminPort);
+        }
+
         public Boolean openLinkBoxClient() {
             return LinkBoxClientPlugin.this.openLinkBoxClient();
         }
 
         public Boolean closeLinkBoxClient() {
             return LinkBoxClientPlugin.this.closeLinkBoxClient();
+        }
+
+        public Boolean reconnect() {
+            return LinkBoxClientPlugin.this.reconnect();
+        }
+
+        public Boolean reconnect(boolean resetPorts) {
+            return LinkBoxClientPlugin.this.reconnect(resetPorts);
         }
 
         public String getLocalAddress() {
@@ -1127,8 +1334,16 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
             return LinkBoxClientPlugin.this.getPortInfo(port);
         }
 
+        public Boolean initialConfig(boolean zeroRetry, boolean autoOffBatchDisplay) {
+            return LinkBoxClientPlugin.this.initialConfig(zeroRetry, autoOffBatchDisplay);
+        }
+
         public Boolean initAK() {
             return LinkBoxClientPlugin.this.initAK();
+        }
+
+        public Boolean forceInitAK() {
+            return LinkBoxClientPlugin.this.forceInitAK();
         }
 
         public Boolean mnt() {
@@ -1137,6 +1352,18 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
 
         public Boolean mnt(int ch) {
             return LinkBoxClientPlugin.this.mnt(ch);
+        }
+
+        public Boolean mnt(String ch, boolean on) {
+            return LinkBoxClientPlugin.this.mnt(ch, on);
+        }
+
+        public Boolean chkAK(int unit) {
+            return LinkBoxClientPlugin.this.chkAK(unit);
+        }
+
+        public Boolean forceChkAK(int unit) {
+            return LinkBoxClientPlugin.this.forceChkAK(unit);
         }
 
         public Boolean addrAK(int unit) {
@@ -1151,6 +1378,82 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
             return LinkBoxClientPlugin.this.clearAutoATT();
         }
 
+        public Boolean set1AK(String addr, int normalByte, int ansByte, int keyByte, int speedByte, int canByte) {
+            return LinkBoxClientPlugin.this.set1AK(addr, normalByte, ansByte, keyByte, speedByte, canByte);
+        }
+
+        public Boolean set2AK1(String addr, String dir, String led, String seg, String buz) {
+            return LinkBoxClientPlugin.this.set2AK1(addr, dir, led, seg, buz);
+        }
+
+        public Boolean set2AK2(String addr, String dir, String led, String seg, String buz) {
+            return LinkBoxClientPlugin.this.set2AK2(addr, dir, led, seg, buz);
+        }
+
+        public Boolean set2AK3(String addr, String dir, String led, String seg, String buz) {
+            return LinkBoxClientPlugin.this.set2AK3(addr, dir, led, seg, buz);
+        }
+
+        public Boolean set2AK4(String addr, int canRedisplay, int canKey, int ansKey) {
+            return LinkBoxClientPlugin.this.set2AK4(addr, canRedisplay, canKey, ansKey);
+        }
+
+        public Boolean set2AK7(String addr, String view) {
+            return LinkBoxClientPlugin.this.set2AK7(addr, view);
+        }
+
+        public Boolean set2AK9(String addr, String ledPattern) {
+            return LinkBoxClientPlugin.this.set2AK9(addr, ledPattern);
+        }
+
+        public Boolean setM(String addr, String nmlDir, String nmlLed, String nmlSeg, String nmlBuz,
+                String ansDir, String ansLed, String ansSeg, String ansBuz,
+                String canDir, String canLed, String canSeg, String canBuz,
+                int canRedisplay, int canKey, int ansKey) {
+            return LinkBoxClientPlugin.this.setM(addr, nmlDir, nmlLed, nmlSeg, nmlBuz,
+                    ansDir, ansLed, ansSeg, ansBuz, canDir, canLed, canSeg, canBuz,
+                    canRedisplay, canKey, ansKey);
+        }
+
+        public Boolean setAm1(String addr, String dir, String led, String seg, String buz) {
+            return LinkBoxClientPlugin.this.setAm1(addr, dir, led, seg, buz);
+        }
+
+        public Boolean setAm2(String addr, String dir, String led, String seg, String buz) {
+            return LinkBoxClientPlugin.this.setAm2(addr, dir, led, seg, buz);
+        }
+
+        public Boolean setAm3(String addr, String dir, String led, String seg, String buz) {
+            return LinkBoxClientPlugin.this.setAm3(addr, dir, led, seg, buz);
+        }
+
+        public Boolean setAm4(String addr, int canRedisplay, int canKey, int ansKey) {
+            return LinkBoxClientPlugin.this.setAm4(addr, canRedisplay, canKey, ansKey);
+        }
+
+        public Boolean setAm7(String addr, String view) {
+            return LinkBoxClientPlugin.this.setAm7(addr, view);
+        }
+
+        public Boolean setAm9(String addr, String ledPattern) {
+            return LinkBoxClientPlugin.this.setAm9(addr, ledPattern);
+        }
+
+        public Boolean lightAK(int accNum, String jsonElement) {
+            return LinkBoxClientPlugin.this.lightAK(accNum, jsonElement);
+        }
+
+        public Boolean forceLightAK(int accNum, String jsonElement) {
+            return LinkBoxClientPlugin.this.forceLightAK(accNum, jsonElement);
+        }
+
+        public Boolean setLightAK1(int accNum, String normalDirection, String normalLed, String normalSeg,
+                String normalBuz, String answerDirection, String answerLed, String answerSeg,
+                String answerBuz, String jsonElement) {
+            return LinkBoxClientPlugin.this.setLightAK1(accNum, normalDirection, normalLed, normalSeg, normalBuz,
+                    answerDirection, answerLed, answerSeg, answerBuz, jsonElement);
+        }
+
         public Boolean setL1(int accNum, String normalDirection, String normalLed, String normalSeg,
                 String normalBuz, String answerDirection, String answerLed, String answerSeg,
                 String answerBuz, String jsonElement) {
@@ -1158,36 +1461,120 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
                     answerDirection, answerLed, answerSeg, answerBuz, jsonElement);
         }
 
-        public Boolean getAK() {
-            return LinkBoxClientPlugin.this.getAK();
-        }
-
-        public Boolean startDev(String jsonElement) {
-            return LinkBoxClientPlugin.this.startDev(jsonElement);
-        }
-
         public Boolean demoAK(int unit, String view) {
             return LinkBoxClientPlugin.this.demoAK(unit, view);
+        }
+
+        public Boolean demoAK(String addr, String view) {
+            return LinkBoxClientPlugin.this.demoAK(addr, view);
         }
 
         public Boolean clearAK(String jsonElement) {
             return LinkBoxClientPlugin.this.clearAK(jsonElement);
         }
 
+        public Boolean clearAKByAcc(int accNum) {
+            return LinkBoxClientPlugin.this.clearAKByAcc(accNum);
+        }
+
+        public Boolean bd(String addr, String text) {
+            return LinkBoxClientPlugin.this.bd(addr, text);
+        }
+
+        public Boolean bdRaw(String addr, String hexBytes) {
+            return LinkBoxClientPlugin.this.bdRaw(addr, hexBytes);
+        }
+
+        public Boolean lightAN(String addr, String text) {
+            return LinkBoxClientPlugin.this.lightAN(addr, text);
+        }
+
+        public Boolean bayLamp(String addr, boolean on) {
+            return LinkBoxClientPlugin.this.bayLamp(addr, on);
+        }
+
+        public Boolean dt(int unit) {
+            return LinkBoxClientPlugin.this.dt(unit);
+        }
+
+        public Boolean openIF(String addr) {
+            return LinkBoxClientPlugin.this.openIF(addr);
+        }
+
+        public Boolean closeIF(String addr) {
+            return LinkBoxClientPlugin.this.closeIF(addr);
+        }
+
+        public Boolean watchIF(String addr, int interval) {
+            return LinkBoxClientPlugin.this.watchIF(addr, interval);
+        }
+
+        public Boolean initIF(String addr, String hexData) {
+            return LinkBoxClientPlugin.this.initIF(addr, hexData);
+        }
+
+        public Boolean getAK() {
+            return LinkBoxClientPlugin.this.getAK();
+        }
+
+        public Boolean getAK(int unit) {
+            return LinkBoxClientPlugin.this.getAK(unit);
+        }
+
+        public Boolean getAKByAcc(int accNum) {
+            return LinkBoxClientPlugin.this.getAKByAcc(accNum);
+        }
+
+        public Boolean startDev(String jsonElement) {
+            return LinkBoxClientPlugin.this.startDev(jsonElement);
+        }
+
+        public Boolean getDev() {
+            return LinkBoxClientPlugin.this.getDev();
+        }
+
+        public Boolean getDev2() {
+            return LinkBoxClientPlugin.this.getDev2();
+        }
+
+        public Boolean getNum() {
+            return LinkBoxClientPlugin.this.getNum();
+        }
+
+        public Boolean getNum(String ch) {
+            return LinkBoxClientPlugin.this.getNum(ch);
+        }
+
         public Boolean lock(int unit) {
             return LinkBoxClientPlugin.this.lock(unit);
+        }
+
+        public Boolean lockAddresses(String jsonElement) {
+            return LinkBoxClientPlugin.this.lockAddresses(jsonElement);
         }
 
         public Boolean unLock(int unit) {
             return LinkBoxClientPlugin.this.unLock(unit);
         }
 
+        public Boolean unLockAddresses(String jsonElement) {
+            return LinkBoxClientPlugin.this.unLockAddresses(jsonElement);
+        }
+
         public Boolean getLock(int unit) {
             return LinkBoxClientPlugin.this.getLock(unit);
         }
 
+        public Boolean getLockAddresses(String jsonElement) {
+            return LinkBoxClientPlugin.this.getLockAddresses(jsonElement);
+        }
+
         public Boolean clearLock(int unit) {
             return LinkBoxClientPlugin.this.clearLock(unit);
+        }
+
+        public Boolean clearLockAddresses(String jsonElement) {
+            return LinkBoxClientPlugin.this.clearLockAddresses(jsonElement);
         }
 
         public Boolean getErrorCode() {
@@ -1198,16 +1585,52 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
             return LinkBoxClientPlugin.this.clearErrorCode();
         }
 
+        public Boolean logControl(boolean enable) {
+            return LinkBoxClientPlugin.this.logControl(enable);
+        }
+
+        public Boolean getDate() {
+            return LinkBoxClientPlugin.this.getDate();
+        }
+
+        public Boolean setDate(int year, int month, int day) {
+            return LinkBoxClientPlugin.this.setDate(year, month, day);
+        }
+
+        public Boolean getTime() {
+            return LinkBoxClientPlugin.this.getTime();
+        }
+
+        public Boolean setTime(int hour, int minute, int second) {
+            return LinkBoxClientPlugin.this.setTime(hour, minute, second);
+        }
+
+        public Boolean syncDateTime() {
+            return LinkBoxClientPlugin.this.syncDateTime();
+        }
+
         public Boolean setIPAddr(String address, String mask, String gateway) {
             return LinkBoxClientPlugin.this.setIPAddr(address, mask, gateway);
+        }
+
+        public Boolean resetIPAddr() {
+            return LinkBoxClientPlugin.this.resetIPAddr();
         }
 
         public Boolean setHostAddr(String jsonElement) {
             return LinkBoxClientPlugin.this.setHostAddr(jsonElement);
         }
 
+        public Boolean resetHostAddr() {
+            return LinkBoxClientPlugin.this.resetHostAddr();
+        }
+
         public Boolean reboot() {
             return LinkBoxClientPlugin.this.reboot();
+        }
+
+        public Boolean sendRawCommand(String command, String frame) {
+            return LinkBoxClientPlugin.this.sendRawCommand(command, frame);
         }
 
         public void close() {
@@ -1235,6 +1658,10 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
             return LinkBoxClientPlugin.this.lastError();
         }
 
+        public String lastResponse() {
+            return LinkBoxClientPlugin.this.lastResponse();
+        }
+
         public String status() {
             return LinkBoxClientPlugin.this.status();
         }
@@ -1267,12 +1694,28 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
             return LinkBoxClientPlugin.this.setLinkBoxClientConfig(address, timeout);
         }
 
+        public Boolean setLinkBoxClientTimings(int connectCloseDelayMs, int ecoModeWaitMs) {
+            return LinkBoxClientPlugin.this.setLinkBoxClientTimings(connectCloseDelayMs, ecoModeWaitMs);
+        }
+
+        public Boolean setLinkBoxClientPorts(int connectPort, int adminPort) {
+            return LinkBoxClientPlugin.this.setLinkBoxClientPorts(connectPort, adminPort);
+        }
+
         public Boolean openLinkBoxClient() {
             return LinkBoxClientPlugin.this.openLinkBoxClient();
         }
 
         public Boolean closeLinkBoxClient() {
             return LinkBoxClientPlugin.this.closeLinkBoxClient();
+        }
+
+        public Boolean reconnect() {
+            return LinkBoxClientPlugin.this.reconnect();
+        }
+
+        public Boolean reconnect(boolean resetPorts) {
+            return LinkBoxClientPlugin.this.reconnect(resetPorts);
         }
 
         public String getLocalAddress() {
@@ -1303,8 +1746,16 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
             return LinkBoxClientPlugin.this.getPortInfo(port);
         }
 
+        public Boolean initialConfig(boolean zeroRetry, boolean autoOffBatchDisplay) {
+            return LinkBoxClientPlugin.this.initialConfig(zeroRetry, autoOffBatchDisplay);
+        }
+
         public Boolean initAK() {
             return LinkBoxClientPlugin.this.initAK();
+        }
+
+        public Boolean forceInitAK() {
+            return LinkBoxClientPlugin.this.forceInitAK();
         }
 
         public Boolean mnt() {
@@ -1313,6 +1764,18 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
 
         public Boolean mnt(int ch) {
             return LinkBoxClientPlugin.this.mnt(ch);
+        }
+
+        public Boolean mnt(String ch, boolean on) {
+            return LinkBoxClientPlugin.this.mnt(ch, on);
+        }
+
+        public Boolean chkAK(int unit) {
+            return LinkBoxClientPlugin.this.chkAK(unit);
+        }
+
+        public Boolean forceChkAK(int unit) {
+            return LinkBoxClientPlugin.this.forceChkAK(unit);
         }
 
         public Boolean addrAK(int unit) {
@@ -1327,6 +1790,82 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
             return LinkBoxClientPlugin.this.clearAutoATT();
         }
 
+        public Boolean set1AK(String addr, int normalByte, int ansByte, int keyByte, int speedByte, int canByte) {
+            return LinkBoxClientPlugin.this.set1AK(addr, normalByte, ansByte, keyByte, speedByte, canByte);
+        }
+
+        public Boolean set2AK1(String addr, String dir, String led, String seg, String buz) {
+            return LinkBoxClientPlugin.this.set2AK1(addr, dir, led, seg, buz);
+        }
+
+        public Boolean set2AK2(String addr, String dir, String led, String seg, String buz) {
+            return LinkBoxClientPlugin.this.set2AK2(addr, dir, led, seg, buz);
+        }
+
+        public Boolean set2AK3(String addr, String dir, String led, String seg, String buz) {
+            return LinkBoxClientPlugin.this.set2AK3(addr, dir, led, seg, buz);
+        }
+
+        public Boolean set2AK4(String addr, int canRedisplay, int canKey, int ansKey) {
+            return LinkBoxClientPlugin.this.set2AK4(addr, canRedisplay, canKey, ansKey);
+        }
+
+        public Boolean set2AK7(String addr, String view) {
+            return LinkBoxClientPlugin.this.set2AK7(addr, view);
+        }
+
+        public Boolean set2AK9(String addr, String ledPattern) {
+            return LinkBoxClientPlugin.this.set2AK9(addr, ledPattern);
+        }
+
+        public Boolean setM(String addr, String nmlDir, String nmlLed, String nmlSeg, String nmlBuz,
+                String ansDir, String ansLed, String ansSeg, String ansBuz,
+                String canDir, String canLed, String canSeg, String canBuz,
+                int canRedisplay, int canKey, int ansKey) {
+            return LinkBoxClientPlugin.this.setM(addr, nmlDir, nmlLed, nmlSeg, nmlBuz,
+                    ansDir, ansLed, ansSeg, ansBuz, canDir, canLed, canSeg, canBuz,
+                    canRedisplay, canKey, ansKey);
+        }
+
+        public Boolean setAm1(String addr, String dir, String led, String seg, String buz) {
+            return LinkBoxClientPlugin.this.setAm1(addr, dir, led, seg, buz);
+        }
+
+        public Boolean setAm2(String addr, String dir, String led, String seg, String buz) {
+            return LinkBoxClientPlugin.this.setAm2(addr, dir, led, seg, buz);
+        }
+
+        public Boolean setAm3(String addr, String dir, String led, String seg, String buz) {
+            return LinkBoxClientPlugin.this.setAm3(addr, dir, led, seg, buz);
+        }
+
+        public Boolean setAm4(String addr, int canRedisplay, int canKey, int ansKey) {
+            return LinkBoxClientPlugin.this.setAm4(addr, canRedisplay, canKey, ansKey);
+        }
+
+        public Boolean setAm7(String addr, String view) {
+            return LinkBoxClientPlugin.this.setAm7(addr, view);
+        }
+
+        public Boolean setAm9(String addr, String ledPattern) {
+            return LinkBoxClientPlugin.this.setAm9(addr, ledPattern);
+        }
+
+        public Boolean lightAK(int accNum, String jsonElement) {
+            return LinkBoxClientPlugin.this.lightAK(accNum, jsonElement);
+        }
+
+        public Boolean forceLightAK(int accNum, String jsonElement) {
+            return LinkBoxClientPlugin.this.forceLightAK(accNum, jsonElement);
+        }
+
+        public Boolean setLightAK1(int accNum, String normalDirection, String normalLed, String normalSeg,
+                String normalBuz, String answerDirection, String answerLed, String answerSeg,
+                String answerBuz, String jsonElement) {
+            return LinkBoxClientPlugin.this.setLightAK1(accNum, normalDirection, normalLed, normalSeg, normalBuz,
+                    answerDirection, answerLed, answerSeg, answerBuz, jsonElement);
+        }
+
         public Boolean setL1(int accNum, String normalDirection, String normalLed, String normalSeg,
                 String normalBuz, String answerDirection, String answerLed, String answerSeg,
                 String answerBuz, String jsonElement) {
@@ -1334,36 +1873,120 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
                     answerDirection, answerLed, answerSeg, answerBuz, jsonElement);
         }
 
-        public Boolean getAK() {
-            return LinkBoxClientPlugin.this.getAK();
-        }
-
-        public Boolean startDev(String jsonElement) {
-            return LinkBoxClientPlugin.this.startDev(jsonElement);
-        }
-
         public Boolean demoAK(int unit, String view) {
             return LinkBoxClientPlugin.this.demoAK(unit, view);
+        }
+
+        public Boolean demoAK(String addr, String view) {
+            return LinkBoxClientPlugin.this.demoAK(addr, view);
         }
 
         public Boolean clearAK(String jsonElement) {
             return LinkBoxClientPlugin.this.clearAK(jsonElement);
         }
 
+        public Boolean clearAKByAcc(int accNum) {
+            return LinkBoxClientPlugin.this.clearAKByAcc(accNum);
+        }
+
+        public Boolean bd(String addr, String text) {
+            return LinkBoxClientPlugin.this.bd(addr, text);
+        }
+
+        public Boolean bdRaw(String addr, String hexBytes) {
+            return LinkBoxClientPlugin.this.bdRaw(addr, hexBytes);
+        }
+
+        public Boolean lightAN(String addr, String text) {
+            return LinkBoxClientPlugin.this.lightAN(addr, text);
+        }
+
+        public Boolean bayLamp(String addr, boolean on) {
+            return LinkBoxClientPlugin.this.bayLamp(addr, on);
+        }
+
+        public Boolean dt(int unit) {
+            return LinkBoxClientPlugin.this.dt(unit);
+        }
+
+        public Boolean openIF(String addr) {
+            return LinkBoxClientPlugin.this.openIF(addr);
+        }
+
+        public Boolean closeIF(String addr) {
+            return LinkBoxClientPlugin.this.closeIF(addr);
+        }
+
+        public Boolean watchIF(String addr, int interval) {
+            return LinkBoxClientPlugin.this.watchIF(addr, interval);
+        }
+
+        public Boolean initIF(String addr, String hexData) {
+            return LinkBoxClientPlugin.this.initIF(addr, hexData);
+        }
+
+        public Boolean getAK() {
+            return LinkBoxClientPlugin.this.getAK();
+        }
+
+        public Boolean getAK(int unit) {
+            return LinkBoxClientPlugin.this.getAK(unit);
+        }
+
+        public Boolean getAKByAcc(int accNum) {
+            return LinkBoxClientPlugin.this.getAKByAcc(accNum);
+        }
+
+        public Boolean startDev(String jsonElement) {
+            return LinkBoxClientPlugin.this.startDev(jsonElement);
+        }
+
+        public Boolean getDev() {
+            return LinkBoxClientPlugin.this.getDev();
+        }
+
+        public Boolean getDev2() {
+            return LinkBoxClientPlugin.this.getDev2();
+        }
+
+        public Boolean getNum() {
+            return LinkBoxClientPlugin.this.getNum();
+        }
+
+        public Boolean getNum(String ch) {
+            return LinkBoxClientPlugin.this.getNum(ch);
+        }
+
         public Boolean lock(int unit) {
             return LinkBoxClientPlugin.this.lock(unit);
+        }
+
+        public Boolean lockAddresses(String jsonElement) {
+            return LinkBoxClientPlugin.this.lockAddresses(jsonElement);
         }
 
         public Boolean unLock(int unit) {
             return LinkBoxClientPlugin.this.unLock(unit);
         }
 
+        public Boolean unLockAddresses(String jsonElement) {
+            return LinkBoxClientPlugin.this.unLockAddresses(jsonElement);
+        }
+
         public Boolean getLock(int unit) {
             return LinkBoxClientPlugin.this.getLock(unit);
         }
 
+        public Boolean getLockAddresses(String jsonElement) {
+            return LinkBoxClientPlugin.this.getLockAddresses(jsonElement);
+        }
+
         public Boolean clearLock(int unit) {
             return LinkBoxClientPlugin.this.clearLock(unit);
+        }
+
+        public Boolean clearLockAddresses(String jsonElement) {
+            return LinkBoxClientPlugin.this.clearLockAddresses(jsonElement);
         }
 
         public Boolean getErrorCode() {
@@ -1374,21 +1997,56 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
             return LinkBoxClientPlugin.this.clearErrorCode();
         }
 
+        public Boolean logControl(boolean enable) {
+            return LinkBoxClientPlugin.this.logControl(enable);
+        }
+
+        public Boolean getDate() {
+            return LinkBoxClientPlugin.this.getDate();
+        }
+
+        public Boolean setDate(int year, int month, int day) {
+            return LinkBoxClientPlugin.this.setDate(year, month, day);
+        }
+
+        public Boolean getTime() {
+            return LinkBoxClientPlugin.this.getTime();
+        }
+
+        public Boolean setTime(int hour, int minute, int second) {
+            return LinkBoxClientPlugin.this.setTime(hour, minute, second);
+        }
+
+        public Boolean syncDateTime() {
+            return LinkBoxClientPlugin.this.syncDateTime();
+        }
+
         public Boolean setIPAddr(String address, String mask, String gateway) {
             return LinkBoxClientPlugin.this.setIPAddr(address, mask, gateway);
+        }
+
+        public Boolean resetIPAddr() {
+            return LinkBoxClientPlugin.this.resetIPAddr();
         }
 
         public Boolean setHostAddr(String jsonElement) {
             return LinkBoxClientPlugin.this.setHostAddr(jsonElement);
         }
 
+        public Boolean resetHostAddr() {
+            return LinkBoxClientPlugin.this.resetHostAddr();
+        }
+
         public Boolean reboot() {
             return LinkBoxClientPlugin.this.reboot();
+        }
+
+        public Boolean sendRawCommand(String command, String frame) {
+            return LinkBoxClientPlugin.this.sendRawCommand(command, frame);
         }
 
         public void close() {
             LinkBoxClientPlugin.this.closeSelf();
         }
     }
-
 }

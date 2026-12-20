@@ -1,47 +1,62 @@
 package ken.mizoguch.webviewer.capai.common;
 
-import java.io.BufferedReader;
-import java.io.BufferedWriter;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.PrintWriter;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.time.DateTimeException;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import javax.swing.event.EventListenerList;
 import ken.mizoguch.webviewer.plugin.kit.PluginI18n;
 
 /**
+ * TCP protocol client implementing the Link Box III command set.
  *
  * @author mizoguch-ken
  */
 public final class LinkBoxClient {
 
-    private static final int MAX_RESPONSE_LENGTH = 8192;
+    private static final int MAX_RESPONSE_LENGTH = 65536;
+    private static final long DEFAULT_GET_NUM_TIMEOUT_MS = 600_000L;
     private static final PluginI18n.Bundle I18N = PluginI18n.bundle(LinkBoxClient.class);
 
     private final EventListenerList eventListenerList_;
     private final Object connectionLock_ = new Object();
 
     private volatile InetAddress serverAddress_;
-    private InetSocketAddress inetSocketAddress_;
     private Socket socket_;
-    private BufferedReader bufferedReader_;
-    private PrintWriter printWriter_;
+    private InputStream inputStream_;
+    private OutputStream outputStream_;
 
+    private volatile int connectPort_ = LinkBoxProtocol.DEFAULT_CONNECT_PORT;
+    private volatile int adminPort_ = LinkBoxProtocol.DEFAULT_ADMIN_PORT;
     private volatile int clientPort_;
     private volatile int clientTimeout_;
+    private volatile int connectCloseDelayMs_ = 1000;
+    private volatile int ecoModeWaitMs_ = 3000;
+    private volatile int initWaitMs_ = 100;
+    private volatile int rebootWaitMs_ = 5000;
+    private volatile long getNumTimeoutMs_ = DEFAULT_GET_NUM_TIMEOUT_MS;
+    private volatile LinkBoxResponse lastResponse_;
 
     private volatile boolean isRunning_;
+    private volatile boolean stopping_;
 
     /**
-     *
+     * Creates a new disconnected {@code LinkBoxClient}.
      */
     public LinkBoxClient() {
         eventListenerList_ = new EventListenerList();
@@ -50,8 +65,9 @@ public final class LinkBoxClient {
     }
 
     /**
+     * Registers a listener if not already registered.
      *
-     * @param listener
+     * @param listener listener instance
      */
     public void addLinkBoxClientListener(LinkBoxClientListener listener) {
         boolean isListener = false;
@@ -67,25 +83,24 @@ public final class LinkBoxClient {
     }
 
     /**
+     * Removes a previously registered listener.
      *
-     * @param listener
+     * @param listener listener instance
      */
     public void removeLinkBoxClientListener(LinkBoxClientListener listener) {
         eventListenerList_.remove(LinkBoxClientListener.class, listener);
     }
 
     /**
-     *
-     * @return
+     * @return {@code true} when connected to the work-order port
      */
     public boolean isRunning() {
         return isRunning_;
     }
 
     /**
-     *
-     * @param address
-     * @return
+     * @param address Link Box server address
+     * @return {@code true}
      */
     public boolean setServerAddress(InetAddress address) {
         serverAddress_ = address;
@@ -93,9 +108,8 @@ public final class LinkBoxClient {
     }
 
     /**
-     *
-     * @param address
-     * @return
+     * @param address Link Box hostname or IP string
+     * @return {@code true} when resolved, {@code false} on {@link UnknownHostException}
      */
     public boolean setServerAddress(String address) {
         try {
@@ -108,12 +122,11 @@ public final class LinkBoxClient {
     }
 
     /**
-     *
-     * @param address1
-     * @param address2
-     * @param address3
-     * @param address4
-     * @return
+     * @param address1 IPv4 octet 1
+     * @param address2 IPv4 octet 2
+     * @param address3 IPv4 octet 3
+     * @param address4 IPv4 octet 4
+     * @return {@code true} when accepted
      */
     public boolean setServerAddress(byte address1, byte address2, byte address3, byte address4) {
         try {
@@ -126,16 +139,7 @@ public final class LinkBoxClient {
     }
 
     /**
-     *
-     * @return
-     */
-    public int getConnectionPort() {
-        return clientPort_;
-    }
-
-    /**
-     *
-     * @return configured server IP address string, or null when unset
+     * @return configured server IP address string, or {@code null} when unset
      */
     public String getServerAddress() {
         InetAddress address = serverAddress_;
@@ -143,96 +147,204 @@ public final class LinkBoxClient {
     }
 
     /**
-     *
-     * @param port
+     * @return negotiated work-order TCP port
+     */
+    public int getConnectionPort() {
+        return clientPort_;
+    }
+
+    /**
+     * @param port work-order TCP port
      */
     public void setConnectionPort(int port) {
         clientPort_ = port;
     }
 
     /**
-     *
-     * @return configured socket timeout in milliseconds
+     * @return handshake Connect TCP port (default {@code 50001})
+     */
+    public int getConnectPort() {
+        return connectPort_;
+    }
+
+    /**
+     * @param port handshake Connect TCP port ({@code 1..65535})
+     */
+    public void setConnectPort(int port) {
+        if ((port >= 1) && (port <= 65535)) {
+            connectPort_ = port;
+        }
+    }
+
+    /**
+     * @return port-administration TCP port (default {@code 50099})
+     */
+    public int getAdminPort() {
+        return adminPort_;
+    }
+
+    /**
+     * @param port port-administration TCP port ({@code 1..65535})
+     */
+    public void setAdminPort(int port) {
+        if ((port >= 1) && (port <= 65535)) {
+            adminPort_ = port;
+        }
+    }
+
+    /**
+     * @return configured socket read timeout in milliseconds
      */
     public int getTimeout() {
         return clientTimeout_;
     }
 
     /**
-     *
-     * @param timeout
+     * @param timeout socket read timeout in milliseconds ({@code 0} = infinite)
      */
     public void setTimeout(int timeout) {
         clientTimeout_ = timeout;
     }
 
     /**
-     * ポートの接続状態を強制的に初期化します。
+     * @return post-Connect close delay in milliseconds (default {@code 1000})
+     */
+    public int getConnectCloseDelayMs() {
+        return connectCloseDelayMs_;
+    }
+
+    /**
+     * @param delayMs post-Connect close delay in milliseconds (&gt;= 0)
+     */
+    public void setConnectCloseDelayMs(int delayMs) {
+        if (delayMs >= 0) {
+            connectCloseDelayMs_ = delayMs;
+        }
+    }
+
+    /**
+     * @return eco-mode wake wait after connecting the work-order port in milliseconds (default {@code 3000})
+     */
+    public int getEcoModeWaitMs() {
+        return ecoModeWaitMs_;
+    }
+
+    /**
+     * @param waitMs eco-mode wake wait in milliseconds (&gt;= 0)
+     */
+    public void setEcoModeWaitMs(int waitMs) {
+        if (waitMs >= 0) {
+            ecoModeWaitMs_ = waitMs;
+        }
+    }
+
+    /**
+     * @return post-InitAK wait in milliseconds (default {@code 100})
+     */
+    public int getInitWaitMs() {
+        return initWaitMs_;
+    }
+
+    /**
+     * @param waitMs post-InitAK wait in milliseconds (&gt;= 0)
+     */
+    public void setInitWaitMs(int waitMs) {
+        if (waitMs >= 0) {
+            initWaitMs_ = waitMs;
+        }
+    }
+
+    /**
+     * @return post-Reboot wait in milliseconds (default {@code 5000})
+     */
+    public int getRebootWaitMs() {
+        return rebootWaitMs_;
+    }
+
+    /**
+     * @param waitMs post-Reboot wait in milliseconds (&gt;= 0)
+     */
+    public void setRebootWaitMs(int waitMs) {
+        if (waitMs >= 0) {
+            rebootWaitMs_ = waitMs;
+        }
+    }
+
+    /**
+     * @return extra read timeout applied to {@code GetNum} in milliseconds (default {@code 600000})
+     */
+    public long getGetNumTimeoutMs() {
+        return getNumTimeoutMs_;
+    }
+
+    /**
+     * @param timeoutMs extra read timeout for {@code GetNum} in milliseconds (&gt;= 0)
+     */
+    public void setGetNumTimeoutMs(long timeoutMs) {
+        if (timeoutMs >= 0L) {
+            getNumTimeoutMs_ = timeoutMs;
+        }
+    }
+
+    /**
+     * @return most recently parsed response, or {@code null} if none has been received
+     */
+    public LinkBoxResponse getLastResponse() {
+        return lastResponse_;
+    }
+
+    // -------------------------------------------------------------------------
+    // Port Administration Commands (Port 50099)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Force-resets all communication ports on the Link Box III.
      *
-     * @return
+     * @return {@code true} on success
      */
     public boolean cmdPortClose() {
         return cmdPortClose(0);
     }
 
     /**
+     * Force-resets a specific port (when {@code port > 50000}) or all ports.
      *
-     * @param port
-     * @return
+     * @param port port number (e.g. {@code 50011..50014}), or {@code <= 50000} for all ports
+     * @return {@code true} on success
      */
     public boolean cmdPortClose(int port) {
-        InetAddress address = serverAddress_;
-        if (address == null) {
-            reportMissingAddress();
-            return false;
+        String request = (port > 50000) ? ("PortClose" + port) : "PortClose";
+        boolean closed = sendAdminCommand("PortClose", request, 5000L + clientTimeout_);
+        if (closed && isRunning_ && ((port <= 50000) || (port == clientPort_))) {
+            tearDownWorkSession();
         }
-        StringBuilder request = new StringBuilder();
-        boolean result = false;
-
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(address, 50099), 5000);
-            try (BufferedReader bufferedReader = new BufferedReader(
-                    new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
-                    PrintWriter printWriter = new PrintWriter(
-                            new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8)))) {
-                request.append("PortClose");
-                if (port > 50000) {
-                    request.append(Integer.toString(port));
-                }
-
-                result = checkErrorCode(sendRequest("PortClose", request.toString(), 5000L + clientTimeout_, 0, socket,
-                        bufferedReader, printWriter));
-            }
-        } catch (IOException ex) {
-            exceptionCaught(ex);
-        }
-        return result;
+        return closed;
     }
 
     /**
-     * Link Box IIIへの制御用コンピュータの接続状態を取得します。
+     * Retrieves connection information for the specified Link Box III port.
      *
-     * @param port
-     * @return
+     * @param port port number ({@code 50011..50014})
+     * @return {@code true} on success
      */
     public boolean cmdGetPortInfo(int port) {
+        return sendAdminCommand("GetPortInfo", "GetPortInfo" + port, clientTimeout_);
+    }
+
+    private boolean sendAdminCommand(String command, String request, long timeout) {
         InetAddress address = serverAddress_;
         if (address == null) {
             reportMissingAddress();
             return false;
         }
-        StringBuilder request = new StringBuilder();
         boolean result = false;
-
         try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(address, 50099), 5000);
-            try (BufferedReader bufferedReader = new BufferedReader(
-                    new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
-                    PrintWriter printWriter = new PrintWriter(
-                            new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8)))) {
-                request.append("GetPortInfo").append(Integer.toString(port));
-                result = checkErrorCode(sendRequest("GetPortInfo", request.toString(), clientTimeout_, 0, socket,
-                        bufferedReader, printWriter));
+            socket.connect(new InetSocketAddress(address, adminPort_), 5000);
+            socket.setTcpNoDelay(true);
+            try (InputStream in = new BufferedInputStream(socket.getInputStream());
+                    OutputStream out = new BufferedOutputStream(socket.getOutputStream())) {
+                result = checkErrorCode(sendRequest(command, asciiBytes(request), request,
+                        timeout, 0, socket, in, out, false));
             }
         } catch (IOException ex) {
             exceptionCaught(ex);
@@ -240,11 +352,14 @@ public final class LinkBoxClient {
         return result;
     }
 
+    // -------------------------------------------------------------------------
+    // Connection & Session Lifecycle
+    // -------------------------------------------------------------------------
+
     /**
-     * 作業指示用ソケット ソケットの向きはLink Box III側から見て制御用コンピュータがクライアントとなります。 制御用コンピュータ側
-     * クライアントソケット(任意の空きポート) Link Box III側 サーバーソケット(50011番∼50014番ポート)
+     * Requests a work-order port from the Link Box III handshake port.
      *
-     * @return
+     * @return {@code true} when a port was assigned
      */
     public boolean cmdConnect() {
         InetAddress address = serverAddress_;
@@ -252,13 +367,14 @@ public final class LinkBoxClient {
             reportMissingAddress();
             return false;
         }
+        clientPort_ = 0;
         boolean result = false;
-
         try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(address, 50001), 30000);
-            try (BufferedReader bufferedReader = new BufferedReader(
-                    new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))) {
-                result = checkErrorCode(sendRequest("Connect", null, clientTimeout_, 1000, socket, bufferedReader, null));
+            socket.connect(new InetSocketAddress(address, connectPort_), 30000);
+            socket.setTcpNoDelay(true);
+            try (InputStream in = new BufferedInputStream(socket.getInputStream())) {
+                result = checkErrorCode(sendRequest("Connect", null, null,
+                        clientTimeout_, connectCloseDelayMs_, socket, in, null, false));
             }
         } catch (IOException ex) {
             exceptionCaught(ex);
@@ -267,101 +383,541 @@ public final class LinkBoxClient {
     }
 
     /**
-     * Link Box IIIとの接続を切断します。
+     * Sends {@code Disconnect} on the active work-order socket.
      *
-     * @return
+     * @return {@code true} on success
      */
     public boolean cmdDisconnect() {
-        return checkErrorCode(sendOnConnection("Disconnect", "Disconnect", clientTimeout_, 0));
+        return checkErrorCode(sendAsciiOnConnection("Disconnect", "Disconnect", clientTimeout_, 0));
+    }
+
+    // -------------------------------------------------------------------------
+    // Initial Config, Initialization, Maintenance & Diagnostics
+    // -------------------------------------------------------------------------
+
+    /**
+     * Sends the {@code @} initial configuration command and retrieves firmware version.
+     *
+     * @param zeroRetry {@code true} for 0 internal retries, {@code false} for default 5 retries
+     * @param autoOffBatchDisplay {@code true} to auto-off batch display, {@code false} for cap light (default)
+     * @return {@code true} on success
+     */
+    public boolean cmdInitialConfig(boolean zeroRetry, boolean autoOffBatchDisplay) {
+        String request = "@" + (zeroRetry ? "1" : "0") + "00" + (autoOffBatchDisplay ? "1" : "0") + "0";
+        return checkErrorCode(sendAsciiOnConnection("@", request, clientTimeout_, 0));
     }
 
     /**
-     * 当該Link Box IIIに接続されている全ての機器の状態を初期化します。
+     * Initializes all connected devices ({@code InitAK}).
      *
-     * @return
+     * @return {@code true} on success
      */
     public boolean cmdInitAK() {
-        return checkErrorCode(sendOnConnection("InitAK", "InitAK", 100L + clientTimeout_, 100));
+        return checkErrorCode(sendAsciiOnConnection("InitAK", "InitAK", 100L + clientTimeout_, initWaitMs_));
     }
 
     /**
-     * メンテナンスモード指定。機器が全点灯またはアドレス表示します。 アプリケーションの装置点検機能に実装してください。
-     * 業務稼動中には通常使用しません。
+     * Force-initializes all connected devices ignoring locks and auto-response mode ({@code #InitAK}).
      *
-     * @param ch
-     * @return
+     * @return {@code true} on success
      */
-    public boolean cmdMnt(int ch) {
-        StringBuilder request = new StringBuilder();
-
-        request.append("Mnt");
-        if (ch > 0) {
-            request.append(ch);
-        }
-        return checkErrorCode(sendOnConnection("Mnt", request.toString(), clientTimeout_, 0));
+    public boolean cmdForceInitAK() {
+        return checkErrorCode(sendAsciiOnConnection("#InitAK", "#InitAK", 100L + clientTimeout_, initWaitMs_));
     }
 
     /**
+     * Enters maintenance mode on all channels ({@code Mnt}).
      *
-     * @return
+     * @return {@code true} on success
      */
     public boolean cmdMnt() {
-        return cmdMnt(0);
+        return checkErrorCode(sendAsciiOnConnection("Mnt", "Mnt", clientTimeout_, 0));
     }
 
     /**
-     * 機器にアドレスを設定します。 アプリケーションから機器アドレスの設定を行なう場合は、装置点検メニューに実装してください。
-     * アドレスライターと同様の機能です。
+     * Enters maintenance mode on the specified channel (or all channels when {@code ch == 0}).
      *
-     * @param unit
-     * @return
+     * @param ch channel ({@code 0..7})
+     * @return {@code true} on success
+     */
+    public boolean cmdMnt(int ch) {
+        if (ch == 0) {
+            return cmdMnt();
+        }
+        return cmdMnt(ch, true);
+    }
+
+    /**
+     * Controls maintenance mode for a numeric channel ({@code 0..7}).
+     *
+     * @param ch channel ({@code 0..7})
+     * @param on {@code true} to turn on, {@code false} to turn off
+     * @return {@code true} on success
+     */
+    public boolean cmdMnt(int ch, boolean on) {
+        if ((ch < 0) || (ch > 7)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return cmdMnt(Integer.toString(ch), on);
+    }
+
+    /**
+     * Controls maintenance mode for a logical channel ({@code "0".."7"} or {@code "F"}).
+     *
+     * @param ch channel code
+     * @param on {@code true} to turn on, {@code false} to turn off
+     * @return {@code true} on success
+     */
+    public boolean cmdMnt(String ch, boolean on) {
+        String validCh = LinkBoxProtocol.validateChannel(ch, true);
+        if (validCh == null) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("Mnt", "Mnt" + validCh + (on ? "1" : "0"), clientTimeout_, 0));
+    }
+
+    /**
+     * Queries an Answer-Kit unit status ({@code ChkAK}).
+     *
+     * @param unit unit address ({@code 0..7999})
+     * @return {@code true} on success
+     */
+    public boolean cmdChkAK(int unit) {
+        if ((unit < 0) || (unit > 7999)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("ChkAK", "ChkAK" + String.format("%04d", unit), clientTimeout_, 0));
+    }
+
+    /**
+     * Force-queries an Answer-Kit unit status ignoring exclusive locks ({@code #ChkAK}).
+     *
+     * @param unit unit address ({@code 0..7999})
+     * @return {@code true} on success
+     */
+    public boolean cmdForceChkAK(int unit) {
+        if ((unit < 0) || (unit > 7999)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("#ChkAK", "#ChkAK" + String.format("%04d", unit), clientTimeout_, 0));
+    }
+
+    /**
+     * Assigns an address to the unit whose ANS key is currently held ({@code AddrAK}).
+     *
+     * @param unit target address ({@code 0..9999})
+     * @return {@code true} on success
      */
     public boolean cmdAddrAK(int unit) {
-        StringBuilder request = new StringBuilder();
-
-        request.append("AddrAK").append(String.format("%04d", unit));
-        return checkErrorCode(sendOnConnection("AddrAK", request.toString(), clientTimeout_, 0));
+        String formatted = LinkBoxProtocol.formatUnit(unit);
+        if (formatted == null) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("AddrAK", "AddrAK" + formatted, clientTimeout_, 0));
     }
 
+    // -------------------------------------------------------------------------
+    // Auto-Response Mode
+    // -------------------------------------------------------------------------
+
     /**
-     * 自動応答(イベントドリブン)モードを開始します。 自動応答モードを開始すると、Link Box
-     * IIIは作業中アンサーキットに作業完了などのイベントが発生したときに、 制御用コンピュータに自動的に作業結果を応答します。
+     * Enables automatic event-driven response mode ({@code SetAutoATT}).
      *
-     * @return
+     * @return {@code true} on success
      */
     public boolean cmdSetAutoATT() {
-        return checkErrorCode(sendOnConnection("SetAutoATT", "SetAutoATT", clientTimeout_, 0));
+        return checkErrorCode(sendAsciiOnConnection("SetAutoATT", "SetAutoATT", clientTimeout_, 0));
     }
 
     /**
-     * 自動応答モードを解除します
+     * Disables automatic event-driven response mode ({@code ClearAutoATT}).
      *
-     * @return
+     * @return {@code true} on success
      */
     public boolean cmdClearAutoATT() {
-        return checkErrorCode(sendOnConnection("ClearAutoATT", "ClearAutoATT", clientTimeout_, 0));
+        return checkErrorCode(sendAsciiOnConnection("ClearAutoATT", "ClearAutoATT", clientTimeout_, 0));
+    }
+
+    // -------------------------------------------------------------------------
+    // Operating Mode — Binary Commands
+    // -------------------------------------------------------------------------
+
+    /**
+     * Sends the binary batch operating mode command ({@code Set1AK}).
+     * Rejects any parameter byte equal to {@code 0x0D}.
+     *
+     * @param addr 4-char address (wildcards allowed, {@code 0000..9999})
+     * @param normalByte normal display byte
+     * @param ansByte post-ANS display byte
+     * @param keyByte ANS/CAN key configuration byte
+     * @param speedByte blink speed byte
+     * @param canByte post-CAN display byte
+     * @return {@code true} on success
+     */
+    public boolean cmdSet1AK(String addr, int normalByte, int ansByte, int keyByte, int speedByte, int canByte) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 0, 9999);
+        if ((validAddr == null) || !validBinaryByte(normalByte) || !validBinaryByte(ansByte)
+                || !validBinaryByte(keyByte) || !validBinaryByte(speedByte) || !validBinaryByte(canByte)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        ByteArrayOutputStream frame = new ByteArrayOutputStream(16);
+        writeAscii(frame, "Set1AK" + validAddr);
+        frame.write(normalByte);
+        frame.write(ansByte);
+        frame.write(keyByte);
+        frame.write(speedByte);
+        frame.write(canByte);
+        byte[] bytes = frame.toByteArray();
+        return checkErrorCode(sendBytesOnConnection("Set1AK", bytes, toDisplayString(bytes), clientTimeout_, 0));
+    }
+
+    public boolean cmdSet2AK1(String addr, LinkBoxEnums dir, LinkBoxEnums ledR, LinkBoxEnums ledG,
+            LinkBoxEnums ledB, LinkBoxEnums seg, LinkBoxEnums buz) {
+        return sendBinaryModeCommand("Set2AK1", addr, dir, ledR, ledG, ledB, seg, buz);
+    }
+
+    public boolean cmdSet2AK1(String addr, LinkBoxEnums dir, LinkBoxEnums led, LinkBoxEnums seg, LinkBoxEnums buz) {
+        LinkBoxEnums[] rgb = LinkBoxProtocol.ledToRgb(led);
+        return cmdSet2AK1(addr, dir, rgb[0], rgb[1], rgb[2], seg, buz);
+    }
+
+    public boolean cmdSet2AK2(String addr, LinkBoxEnums dir, LinkBoxEnums ledR, LinkBoxEnums ledG,
+            LinkBoxEnums ledB, LinkBoxEnums seg, LinkBoxEnums buz) {
+        return sendBinaryModeCommand("Set2AK2", addr, dir, ledR, ledG, ledB, seg, buz);
+    }
+
+    public boolean cmdSet2AK2(String addr, LinkBoxEnums dir, LinkBoxEnums led, LinkBoxEnums seg, LinkBoxEnums buz) {
+        LinkBoxEnums[] rgb = LinkBoxProtocol.ledToRgb(led);
+        return cmdSet2AK2(addr, dir, rgb[0], rgb[1], rgb[2], seg, buz);
+    }
+
+    public boolean cmdSet2AK3(String addr, LinkBoxEnums dir, LinkBoxEnums ledR, LinkBoxEnums ledG,
+            LinkBoxEnums ledB, LinkBoxEnums seg, LinkBoxEnums buz) {
+        return sendBinaryModeCommand("Set2AK3", addr, dir, ledR, ledG, ledB, seg, buz);
+    }
+
+    public boolean cmdSet2AK3(String addr, LinkBoxEnums dir, LinkBoxEnums led, LinkBoxEnums seg, LinkBoxEnums buz) {
+        LinkBoxEnums[] rgb = LinkBoxProtocol.ledToRgb(led);
+        return cmdSet2AK3(addr, dir, rgb[0], rgb[1], rgb[2], seg, buz);
+    }
+
+    private boolean sendBinaryModeCommand(String command, String addr, LinkBoxEnums dir, LinkBoxEnums ledR,
+            LinkBoxEnums ledG, LinkBoxEnums ledB, LinkBoxEnums seg, LinkBoxEnums buz) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 0, 9999);
+        byte[] mode = LinkBoxProtocol.encodeBinaryMode3(dir, ledR, ledG, ledB, seg, buz);
+        if ((validAddr == null) || (mode == null)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        ByteArrayOutputStream frame = new ByteArrayOutputStream(15);
+        writeAscii(frame, command + validAddr);
+        frame.write(mode, 0, mode.length);
+        byte[] bytes = frame.toByteArray();
+        return checkErrorCode(sendBytesOnConnection(command, bytes, toDisplayString(bytes), clientTimeout_, 0));
     }
 
     /**
-     * 表示モード(Set2AK1,2)を付けてアンサーキットに作業指示をします(ACCNo.の指定 有効)。
-     * SetLightAK1と同様の機能でパラメータをASCIIで指定可能。最大128台のアンサーキットを指定可能です。
-     *
-     * @param accNumber
-     * @param normalDirection
-     * @param normalLedR
-     * @param normalLedG
-     * @param normalLedB
-     * @param normalSeg
-     * @param normalBuz
-     * @param answerDirection
-     * @param answerLedR
-     * @param answerLedG
-     * @param answerLedB
-     * @param answerSeg
-     * @param answerBuz
-     * @param unit
-     * @param view
-     * @return
+     * Sets ANS/CAN key configuration in binary ({@code Set2AK4}).
+     */
+    public boolean cmdSet2AK4(String addr, int canRedisplay, int canKey, int ansKey) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 0, 9999);
+        int keyByte = LinkBoxProtocol.encodeKeyByte(canRedisplay, canKey, ansKey);
+        if ((validAddr == null) || (keyByte < 0)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        ByteArrayOutputStream frame = new ByteArrayOutputStream(13);
+        writeAscii(frame, "Set2AK4" + validAddr);
+        frame.write(keyByte);
+        byte[] bytes = frame.toByteArray();
+        return checkErrorCode(sendBytesOnConnection("Set2AK4", bytes, toDisplayString(bytes), clientTimeout_, 0));
+    }
+
+    /**
+     * Sets the post-CAN display text ({@code Set2AK7}).
+     */
+    public boolean cmdSet2AK7(String addr, String view) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 0, 9999);
+        String formattedView = LinkBoxProtocol.formatView5(view);
+        if ((validAddr == null) || (formattedView == null)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("Set2AK7", "Set2AK7" + validAddr + formattedView,
+                clientTimeout_, 0));
+    }
+
+    /**
+     * Sets the 9-digit per-state LED pattern ({@code Set2AK9}).
+     */
+    public boolean cmdSet2AK9(String addr, String ledPattern9) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 0, 9999);
+        if ((validAddr == null) || !LinkBoxProtocol.validateSet2AK9Pattern(ledPattern9)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("Set2AK9", "Set2AK9" + validAddr + ledPattern9,
+                clientTimeout_, 0));
+    }
+
+    // -------------------------------------------------------------------------
+    // Operating Mode — ASCII Commands
+    // -------------------------------------------------------------------------
+
+    /**
+     * Sends the ASCII batch operating mode command with independent RGB LEDs ({@code SetM}).
+     */
+    public boolean cmdSetM(String addr,
+            LinkBoxEnums nmlDir, LinkBoxEnums nmlLedR, LinkBoxEnums nmlLedG, LinkBoxEnums nmlLedB,
+            LinkBoxEnums nmlSeg, LinkBoxEnums nmlBuz,
+            LinkBoxEnums ansDir, LinkBoxEnums ansLedR, LinkBoxEnums ansLedG, LinkBoxEnums ansLedB,
+            LinkBoxEnums ansSeg, LinkBoxEnums ansBuz,
+            LinkBoxEnums canDir, LinkBoxEnums canLedR, LinkBoxEnums canLedG, LinkBoxEnums canLedB,
+            LinkBoxEnums canSeg, LinkBoxEnums canBuz,
+            int canRedisplay, int canKey, int ansKey) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 0, 9999);
+        String nml = LinkBoxProtocol.encodeAsciiMode6(nmlDir, nmlLedR, nmlLedG, nmlLedB, nmlSeg, nmlBuz);
+        String ans = LinkBoxProtocol.encodeAsciiMode6(ansDir, ansLedR, ansLedG, ansLedB, ansSeg, ansBuz);
+        String can = LinkBoxProtocol.encodeAsciiMode6(canDir, canLedR, canLedG, canLedB, canSeg, canBuz);
+        String key = LinkBoxProtocol.encodeKeyAscii8(canRedisplay, canKey, ansKey);
+        if ((validAddr == null) || (nml == null) || (ans == null) || (can == null) || (key == null)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        String request = "SetM" + validAddr + nml + ans + can + key;
+        return checkErrorCode(sendAsciiOnConnection("SetM", request, clientTimeout_, 0));
+    }
+
+    /**
+     * Sends the ASCII batch operating mode command with composite LED enums ({@code SetM}).
+     */
+    public boolean cmdSetM(String addr,
+            LinkBoxEnums nmlDir, LinkBoxEnums nmlLed, LinkBoxEnums nmlSeg, LinkBoxEnums nmlBuz,
+            LinkBoxEnums ansDir, LinkBoxEnums ansLed, LinkBoxEnums ansSeg, LinkBoxEnums ansBuz,
+            LinkBoxEnums canDir, LinkBoxEnums canLed, LinkBoxEnums canSeg, LinkBoxEnums canBuz,
+            int canRedisplay, int canKey, int ansKey) {
+        LinkBoxEnums[] nmlRgb = LinkBoxProtocol.ledToRgb(nmlLed);
+        LinkBoxEnums[] ansRgb = LinkBoxProtocol.ledToRgb(ansLed);
+        LinkBoxEnums[] canRgb = LinkBoxProtocol.ledToRgb(canLed);
+        return cmdSetM(addr,
+                nmlDir, nmlRgb[0], nmlRgb[1], nmlRgb[2], nmlSeg, nmlBuz,
+                ansDir, ansRgb[0], ansRgb[1], ansRgb[2], ansSeg, ansBuz,
+                canDir, canRgb[0], canRgb[1], canRgb[2], canSeg, canBuz,
+                canRedisplay, canKey, ansKey);
+    }
+
+    public boolean cmdSetAm1(String addr, LinkBoxEnums dir, LinkBoxEnums ledR, LinkBoxEnums ledG,
+            LinkBoxEnums ledB, LinkBoxEnums seg, LinkBoxEnums buz) {
+        return sendAsciiModeCommand("SetAm1", addr, dir, ledR, ledG, ledB, seg, buz);
+    }
+
+    public boolean cmdSetAm1(String addr, LinkBoxEnums dir, LinkBoxEnums led, LinkBoxEnums seg, LinkBoxEnums buz) {
+        LinkBoxEnums[] rgb = LinkBoxProtocol.ledToRgb(led);
+        return cmdSetAm1(addr, dir, rgb[0], rgb[1], rgb[2], seg, buz);
+    }
+
+    public boolean cmdSetAm2(String addr, LinkBoxEnums dir, LinkBoxEnums ledR, LinkBoxEnums ledG,
+            LinkBoxEnums ledB, LinkBoxEnums seg, LinkBoxEnums buz) {
+        return sendAsciiModeCommand("SetAm2", addr, dir, ledR, ledG, ledB, seg, buz);
+    }
+
+    public boolean cmdSetAm2(String addr, LinkBoxEnums dir, LinkBoxEnums led, LinkBoxEnums seg, LinkBoxEnums buz) {
+        LinkBoxEnums[] rgb = LinkBoxProtocol.ledToRgb(led);
+        return cmdSetAm2(addr, dir, rgb[0], rgb[1], rgb[2], seg, buz);
+    }
+
+    public boolean cmdSetAm3(String addr, LinkBoxEnums dir, LinkBoxEnums ledR, LinkBoxEnums ledG,
+            LinkBoxEnums ledB, LinkBoxEnums seg, LinkBoxEnums buz) {
+        return sendAsciiModeCommand("SetAm3", addr, dir, ledR, ledG, ledB, seg, buz);
+    }
+
+    public boolean cmdSetAm3(String addr, LinkBoxEnums dir, LinkBoxEnums led, LinkBoxEnums seg, LinkBoxEnums buz) {
+        LinkBoxEnums[] rgb = LinkBoxProtocol.ledToRgb(led);
+        return cmdSetAm3(addr, dir, rgb[0], rgb[1], rgb[2], seg, buz);
+    }
+
+    private boolean sendAsciiModeCommand(String command, String addr, LinkBoxEnums dir, LinkBoxEnums ledR,
+            LinkBoxEnums ledG, LinkBoxEnums ledB, LinkBoxEnums seg, LinkBoxEnums buz) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 0, 9999);
+        String mode = LinkBoxProtocol.encodeAsciiMode6(dir, ledR, ledG, ledB, seg, buz);
+        if ((validAddr == null) || (mode == null)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection(command, command + validAddr + mode, clientTimeout_, 0));
+    }
+
+    /**
+     * Sets ANS/CAN key configuration in ASCII ({@code SetAm4}).
+     */
+    public boolean cmdSetAm4(String addr, int canRedisplay, int canKey, int ansKey) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 0, 9999);
+        String key = LinkBoxProtocol.encodeKeyAscii8(canRedisplay, canKey, ansKey);
+        if ((validAddr == null) || (key == null)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("SetAm4", "SetAm4" + validAddr + key, clientTimeout_, 0));
+    }
+
+    /**
+     * Sets the post-CAN display text in ASCII ({@code SetAm7}).
+     */
+    public boolean cmdSetAm7(String addr, String view) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 0, 9999);
+        String formattedView = LinkBoxProtocol.formatView5(view);
+        if ((validAddr == null) || (formattedView == null)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("SetAm7", "SetAm7" + validAddr + formattedView,
+                clientTimeout_, 0));
+    }
+
+    /**
+     * Sets the 9-digit per-state LED pattern in ASCII ({@code SetAm9}).
+     */
+    public boolean cmdSetAm9(String addr, String ledPattern9) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 0, 9999);
+        if ((validAddr == null) || !LinkBoxProtocol.validateSet2AK9Pattern(ledPattern9)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("SetAm9", "SetAm9" + validAddr + ledPattern9,
+                clientTimeout_, 0));
+    }
+
+    // -------------------------------------------------------------------------
+    // Work Order & Display Commands
+    // -------------------------------------------------------------------------
+
+    /**
+     * Sends a work order to a single unit ({@code LightAK}).
+     */
+    public boolean cmdLightAK(int accNumber, int unit, String view) {
+        return sendLightCommand("LightAK", accNumber, List.of(unit), List.of(view == null ? "" : view), view == null);
+    }
+
+    /**
+     * Sends a work order to up to 128 units ({@code LightAK}).
+     */
+    public boolean cmdLightAK(int accNumber, List<Integer> units, List<String> views) {
+        return sendLightCommand("LightAK", accNumber, units, views, false);
+    }
+
+    /**
+     * Sends a work order without option-device control to a single unit ({@code #LightAK}).
+     */
+    public boolean cmdForceLightAK(int accNumber, int unit, String view) {
+        return sendLightCommand("#LightAK", accNumber, List.of(unit), List.of(view == null ? "" : view), view == null);
+    }
+
+    /**
+     * Sends a work order without option-device control to up to 128 units ({@code #LightAK}).
+     */
+    public boolean cmdForceLightAK(int accNumber, List<Integer> units, List<String> views) {
+        return sendLightCommand("#LightAK", accNumber, units, views, false);
+    }
+
+    private boolean sendLightCommand(String command, int accNumber, List<Integer> units, List<String> views,
+            boolean nullView) {
+        String acc = LinkBoxProtocol.formatAccNo(accNumber);
+        if (nullView || (acc == null) || (units == null) || (views == null)
+                || units.isEmpty() || (units.size() != views.size())
+                || (units.size() > LinkBoxProtocol.MAX_WORK_ORDER_ITEMS)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        StringBuilder request = new StringBuilder();
+        request.append(command).append(acc);
+        for (int i = 0; i < units.size(); i++) {
+            Integer unit = units.get(i);
+            String formattedView = LinkBoxProtocol.formatView5(views.get(i));
+            if ((unit == null) || (unit < 1) || (unit > 8199) || (formattedView == null)) {
+                return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+            }
+            request.append(String.format("%04d", unit)).append(formattedView);
+        }
+        return checkErrorCode(sendAsciiOnConnection(command, request.toString(), clientTimeout_, 0));
+    }
+
+    /**
+     * Sends a binary-mode work order to a single unit ({@code SetLightAK1}).
+     */
+    public boolean cmdSetLightAK1(
+            int accNumber,
+            LinkBoxEnums normalDirection,
+            LinkBoxEnums normalLedR, LinkBoxEnums normalLedG, LinkBoxEnums normalLedB,
+            LinkBoxEnums normalSeg, LinkBoxEnums normalBuz,
+            LinkBoxEnums answerDirection,
+            LinkBoxEnums answerLedR, LinkBoxEnums answerLedG, LinkBoxEnums answerLedB,
+            LinkBoxEnums answerSeg, LinkBoxEnums answerBuz,
+            int unit, String view) {
+        if (view == null) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return cmdSetLightAK1(accNumber,
+                normalDirection, normalLedR, normalLedG, normalLedB, normalSeg, normalBuz,
+                answerDirection, answerLedR, answerLedG, answerLedB, answerSeg, answerBuz,
+                List.of(unit), List.of(view));
+    }
+
+    /**
+     * Sends a binary-mode work order to up to 128 units ({@code SetLightAK1}).
+     */
+    public boolean cmdSetLightAK1(
+            int accNumber,
+            LinkBoxEnums normalDirection,
+            LinkBoxEnums normalLedR, LinkBoxEnums normalLedG, LinkBoxEnums normalLedB,
+            LinkBoxEnums normalSeg, LinkBoxEnums normalBuz,
+            LinkBoxEnums answerDirection,
+            LinkBoxEnums answerLedR, LinkBoxEnums answerLedG, LinkBoxEnums answerLedB,
+            LinkBoxEnums answerSeg, LinkBoxEnums answerBuz,
+            List<Integer> units, List<String> views) {
+        String acc = LinkBoxProtocol.formatAccNo(accNumber);
+        byte[] nmlMode = LinkBoxProtocol.encodeBinaryMode3(normalDirection, normalLedR, normalLedG, normalLedB,
+                normalSeg, normalBuz);
+        byte[] ansMode = LinkBoxProtocol.encodeBinaryMode3(answerDirection, answerLedR, answerLedG, answerLedB,
+                answerSeg, answerBuz);
+        if ((acc == null) || (nmlMode == null) || (ansMode == null) || (units == null) || (views == null)
+                || units.isEmpty() || (units.size() != views.size())
+                || (units.size() > LinkBoxProtocol.MAX_WORK_ORDER_ITEMS)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        ByteArrayOutputStream frame = new ByteArrayOutputStream(32 + units.size() * 9);
+        writeAscii(frame, "SetLightAK1" + acc);
+        frame.write(nmlMode, 0, nmlMode.length);
+        frame.write(ansMode, 0, ansMode.length);
+        for (int i = 0; i < units.size(); i++) {
+            Integer unit = units.get(i);
+            String formattedView = LinkBoxProtocol.formatView5(views.get(i));
+            if ((unit == null) || (unit < 1) || (unit > 8199) || (formattedView == null)) {
+                return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+            }
+            writeAscii(frame, String.format("%04d", unit) + formattedView);
+        }
+        byte[] bytes = frame.toByteArray();
+        return checkErrorCode(sendBytesOnConnection("SetLightAK1", bytes, toDisplayString(bytes), clientTimeout_, 0));
+    }
+
+    public boolean cmdSetLightAK1(
+            int accNumber,
+            LinkBoxEnums normalDirection, LinkBoxEnums normalLed, LinkBoxEnums normalSeg, LinkBoxEnums normalBuz,
+            LinkBoxEnums answerDirection, LinkBoxEnums answerLed, LinkBoxEnums answerSeg, LinkBoxEnums answerBuz,
+            int unit, String view) {
+        LinkBoxEnums[] normalRgb = LinkBoxProtocol.ledToRgb(normalLed);
+        LinkBoxEnums[] answerRgb = LinkBoxProtocol.ledToRgb(answerLed);
+        return cmdSetLightAK1(accNumber,
+                normalDirection, normalRgb[0], normalRgb[1], normalRgb[2], normalSeg, normalBuz,
+                answerDirection, answerRgb[0], answerRgb[1], answerRgb[2], answerSeg, answerBuz,
+                unit, view);
+    }
+
+    public boolean cmdSetLightAK1(
+            int accNumber,
+            LinkBoxEnums normalDirection, LinkBoxEnums normalLed, LinkBoxEnums normalSeg, LinkBoxEnums normalBuz,
+            LinkBoxEnums answerDirection, LinkBoxEnums answerLed, LinkBoxEnums answerSeg, LinkBoxEnums answerBuz,
+            List<Integer> units, List<String> views) {
+        LinkBoxEnums[] normalRgb = LinkBoxProtocol.ledToRgb(normalLed);
+        LinkBoxEnums[] answerRgb = LinkBoxProtocol.ledToRgb(answerLed);
+        return cmdSetLightAK1(accNumber,
+                normalDirection, normalRgb[0], normalRgb[1], normalRgb[2], normalSeg, normalBuz,
+                answerDirection, answerRgb[0], answerRgb[1], answerRgb[2], answerSeg, answerBuz,
+                units, views);
+    }
+
+    /**
+     * Sends an ASCII-mode work order to a single unit ({@code SetL1}).
      */
     public boolean cmdSetL1(
             int accNumber,
@@ -375,48 +931,25 @@ public final class LinkBoxClient {
         if ((normalDirection == null) || (normalLedR == null) || (normalLedG == null) || (normalLedB == null)
                 || (normalSeg == null) || (normalBuz == null)
                 || (answerDirection == null) || (answerLedR == null) || (answerLedG == null) || (answerLedB == null)
-                || (answerSeg == null) || (answerBuz == null) || !isValidView(view)) {
+                || (answerSeg == null) || (answerBuz == null) || !LinkBoxProtocol.isValidView(view)) {
             return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
         }
-        StringBuilder request = new StringBuilder();
-
-        request.append("SetL1");
-        request.append(String.format("%02d", accNumber));
-        request.append(normalDirection.getString());
-        request.append(normalLedR.getString());
-        request.append(normalLedG.getString());
-        request.append(normalLedB.getString());
-        request.append(normalSeg.getString());
-        request.append(normalBuz.getString());
-        request.append(answerDirection.getString());
-        request.append(answerLedR.getString());
-        request.append(answerLedG.getString());
-        request.append(answerLedB.getString());
-        request.append(answerSeg.getString());
-        request.append(answerBuz.getString());
-        request.append(String.format("%04d", unit));
-        request.append(String.format("%5s", view));
-        return checkErrorCode(sendOnConnection("SetL1", request.toString(), clientTimeout_, 0));
+        String acc = LinkBoxProtocol.formatAccNo(accNumber);
+        if (acc == null) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        String request = "SetL1" + acc
+                + LinkBoxProtocol.encodeAsciiMode6(normalDirection, normalLedR, normalLedG, normalLedB,
+                        normalSeg, normalBuz)
+                + LinkBoxProtocol.encodeAsciiMode6(answerDirection, answerLedR, answerLedG, answerLedB,
+                        answerSeg, answerBuz)
+                + String.format("%04d", unit)
+                + String.format("%5s", view);
+        return checkErrorCode(sendAsciiOnConnection("SetL1", request, clientTimeout_, 0));
     }
 
     /**
-     *
-     * @param accNumber
-     * @param normalDirection
-     * @param normalLedR
-     * @param normalLedG
-     * @param normalLedB
-     * @param normalSeg
-     * @param normalBuz
-     * @param answerDirection
-     * @param answerLedR
-     * @param answerLedG
-     * @param answerLedB
-     * @param answerSeg
-     * @param answerBuz
-     * @param units
-     * @param views
-     * @return
+     * Sends an ASCII-mode work order to up to 128 units ({@code SetL1}).
      */
     public boolean cmdSetL1(
             int accNumber,
@@ -427,379 +960,572 @@ public final class LinkBoxClient {
             LinkBoxEnums answerLedR, LinkBoxEnums answerLedG, LinkBoxEnums answerLedB,
             LinkBoxEnums answerSeg, LinkBoxEnums answerBuz,
             List<Integer> units, List<String> views) {
-        if ((normalDirection == null) || (normalLedR == null) || (normalLedG == null) || (normalLedB == null)
+        String acc = LinkBoxProtocol.formatAccNo(accNumber);
+        if ((acc == null)
+                || (normalDirection == null) || (normalLedR == null) || (normalLedG == null) || (normalLedB == null)
                 || (normalSeg == null) || (normalBuz == null)
                 || (answerDirection == null) || (answerLedR == null) || (answerLedG == null) || (answerLedB == null)
                 || (answerSeg == null) || (answerBuz == null)
-                || (units == null) || (views == null) || (units.size() != views.size())) {
+                || (units == null) || (views == null) || (units.size() != views.size())
+                || (units.size() > LinkBoxProtocol.MAX_WORK_ORDER_ITEMS)) {
             return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
         }
         StringBuilder request = new StringBuilder();
-
-        request.append("SetL1");
-        request.append(String.format("%02d", accNumber));
-        request.append(normalDirection.getString());
-        request.append(normalLedR.getString());
-        request.append(normalLedG.getString());
-        request.append(normalLedB.getString());
-        request.append(normalSeg.getString());
-        request.append(normalBuz.getString());
-        request.append(answerDirection.getString());
-        request.append(answerLedR.getString());
-        request.append(answerLedG.getString());
-        request.append(answerLedB.getString());
-        request.append(answerSeg.getString());
-        request.append(answerBuz.getString());
+        request.append("SetL1").append(acc);
+        request.append(LinkBoxProtocol.encodeAsciiMode6(normalDirection, normalLedR, normalLedG, normalLedB,
+                normalSeg, normalBuz));
+        request.append(LinkBoxProtocol.encodeAsciiMode6(answerDirection, answerLedR, answerLedG, answerLedB,
+                answerSeg, answerBuz));
         for (int i = 0; i < units.size(); i++) {
             Integer unit = units.get(i);
             String view = views.get(i);
-            if ((unit == null) || !isValidView(view)) {
+            if ((unit == null) || !LinkBoxProtocol.isValidView(view)) {
                 return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
             }
             request.append(String.format("%04d", unit));
             request.append(String.format("%5s", view));
         }
-        return checkErrorCode(sendOnConnection("SetL1", request.toString(), clientTimeout_, 0));
+        return checkErrorCode(sendAsciiOnConnection("SetL1", request.toString(), clientTimeout_, 0));
     }
 
-    /**
-     *
-     * @param accNumber
-     * @param normalDirection
-     * @param normalLed
-     * @param normalSeg
-     * @param normalBuz
-     * @param answerDirection
-     * @param answerLed
-     * @param answerSeg
-     * @param answerBuz
-     * @param unit
-     * @param view
-     * @return
-     */
     public boolean cmdSetL1(
             int accNumber,
             LinkBoxEnums normalDirection, LinkBoxEnums normalLed, LinkBoxEnums normalSeg, LinkBoxEnums normalBuz,
             LinkBoxEnums answerDirection, LinkBoxEnums answerLed, LinkBoxEnums answerSeg, LinkBoxEnums answerBuz,
             int unit, String view) {
-        LinkBoxEnums[] normalRgb = ledToRgb(normalLed);
-        LinkBoxEnums[] answerRgb = ledToRgb(answerLed);
-
-        return cmdSetL1(
-                accNumber,
-                normalDirection,
-                normalRgb[0], normalRgb[1], normalRgb[2],
-                normalSeg, normalBuz,
-                answerDirection,
-                answerRgb[0], answerRgb[1], answerRgb[2],
-                answerSeg, answerBuz,
+        LinkBoxEnums[] normalRgb = LinkBoxProtocol.ledToRgb(normalLed);
+        LinkBoxEnums[] answerRgb = LinkBoxProtocol.ledToRgb(answerLed);
+        return cmdSetL1(accNumber,
+                normalDirection, normalRgb[0], normalRgb[1], normalRgb[2], normalSeg, normalBuz,
+                answerDirection, answerRgb[0], answerRgb[1], answerRgb[2], answerSeg, answerBuz,
                 unit, view);
     }
 
-    /**
-     *
-     * @param accNumber
-     * @param normalDirection
-     * @param normalLed
-     * @param normalSeg
-     * @param normalBuz
-     * @param answerDirection
-     * @param answerLed
-     * @param answerSeg
-     * @param answerBuz
-     * @param units
-     * @param views
-     * @return
-     */
     public boolean cmdSetL1(
             int accNumber,
             LinkBoxEnums normalDirection, LinkBoxEnums normalLed, LinkBoxEnums normalSeg, LinkBoxEnums normalBuz,
             LinkBoxEnums answerDirection, LinkBoxEnums answerLed, LinkBoxEnums answerSeg, LinkBoxEnums answerBuz,
             List<Integer> units, List<String> views) {
-        LinkBoxEnums[] normalRgb = ledToRgb(normalLed);
-        LinkBoxEnums[] answerRgb = ledToRgb(answerLed);
-
-        return cmdSetL1(
-                accNumber,
-                normalDirection,
-                normalRgb[0], normalRgb[1], normalRgb[2],
-                normalSeg, normalBuz,
-                answerDirection,
-                answerRgb[0], answerRgb[1], answerRgb[2],
-                answerSeg, answerBuz,
+        LinkBoxEnums[] normalRgb = LinkBoxProtocol.ledToRgb(normalLed);
+        LinkBoxEnums[] answerRgb = LinkBoxProtocol.ledToRgb(answerLed);
+        return cmdSetL1(accNumber,
+                normalDirection, normalRgb[0], normalRgb[1], normalRgb[2], normalSeg, normalBuz,
+                answerDirection, answerRgb[0], answerRgb[1], answerRgb[2], answerSeg, answerBuz,
                 units, views);
     }
 
-    private static LinkBoxEnums[] ledToRgb(LinkBoxEnums led) {
-        if (led == null) {
-            return new LinkBoxEnums[] {
-                LinkBoxEnums.LEDR_NO_CHANGE, LinkBoxEnums.LEDG_NO_CHANGE, LinkBoxEnums.LEDB_NO_CHANGE
-            };
-        }
-        switch (led) {
-            case LED_OFF:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_OFF, LinkBoxEnums.LEDG_OFF, LinkBoxEnums.LEDB_OFF
-                };
-            case LED_RED:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_LIGHT, LinkBoxEnums.LEDG_OFF, LinkBoxEnums.LEDB_OFF
-                };
-            case LED_GREEN:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_OFF, LinkBoxEnums.LEDG_LIGHT, LinkBoxEnums.LEDB_OFF
-                };
-            case LED_BLUE:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_OFF, LinkBoxEnums.LEDG_OFF, LinkBoxEnums.LEDB_LIGHT
-                };
-            case LED_YELLOW:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_LIGHT, LinkBoxEnums.LEDG_LIGHT, LinkBoxEnums.LEDB_OFF
-                };
-            case LED_CYAN:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_OFF, LinkBoxEnums.LEDG_LIGHT, LinkBoxEnums.LEDB_LIGHT
-                };
-            case LED_MAGENTA:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_LIGHT, LinkBoxEnums.LEDG_OFF, LinkBoxEnums.LEDB_LIGHT
-                };
-            case LED_WHITE:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_LIGHT, LinkBoxEnums.LEDG_LIGHT, LinkBoxEnums.LEDB_LIGHT
-                };
-            case LED_RED_BLINK:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_BLINK, LinkBoxEnums.LEDG_OFF, LinkBoxEnums.LEDB_OFF
-                };
-            case LED_GREEN_BLINK:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_OFF, LinkBoxEnums.LEDG_BLINK, LinkBoxEnums.LEDB_OFF
-                };
-            case LED_BLUE_BLINK:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_OFF, LinkBoxEnums.LEDG_OFF, LinkBoxEnums.LEDB_BLINK
-                };
-            case LED_YELLOW_BLINK:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_BLINK, LinkBoxEnums.LEDG_BLINK, LinkBoxEnums.LEDB_OFF
-                };
-            case LED_CYAN_BLINK:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_OFF, LinkBoxEnums.LEDG_BLINK, LinkBoxEnums.LEDB_BLINK
-                };
-            case LED_MAGENTA_BLINK:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_BLINK, LinkBoxEnums.LEDG_OFF, LinkBoxEnums.LEDB_BLINK
-                };
-            case LED_WHITE_BLINK:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_BLINK, LinkBoxEnums.LEDG_BLINK, LinkBoxEnums.LEDB_BLINK
-                };
-            case LED_RED_FAST_BLINK:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_FAST_BLINK, LinkBoxEnums.LEDG_OFF, LinkBoxEnums.LEDB_OFF
-                };
-            case LED_GREEN_FAST_BLINK:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_OFF, LinkBoxEnums.LEDG_FAST_BLINK, LinkBoxEnums.LEDB_OFF
-                };
-            case LED_BLUE_FAST_BLINK:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_OFF, LinkBoxEnums.LEDG_OFF, LinkBoxEnums.LEDB_FAST_BLINK
-                };
-            case LED_YELLOW_FAST_BLINK:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_FAST_BLINK, LinkBoxEnums.LEDG_FAST_BLINK, LinkBoxEnums.LEDB_OFF
-                };
-            case LED_CYAN_FAST_BLINK:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_OFF, LinkBoxEnums.LEDG_FAST_BLINK, LinkBoxEnums.LEDB_FAST_BLINK
-                };
-            case LED_MAGENTA_FAST_BLINK:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_FAST_BLINK, LinkBoxEnums.LEDG_OFF, LinkBoxEnums.LEDB_FAST_BLINK
-                };
-            case LED_WHITE_FAST_BLINK:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_FAST_BLINK, LinkBoxEnums.LEDG_FAST_BLINK, LinkBoxEnums.LEDB_FAST_BLINK
-                };
-            case LED_NO_CHANGE:
-            default:
-                return new LinkBoxEnums[] {
-                    LinkBoxEnums.LEDR_NO_CHANGE, LinkBoxEnums.LEDG_NO_CHANGE, LinkBoxEnums.LEDB_NO_CHANGE
-                };
-        }
-    }
-
     /**
-     * 通信状態を問い合わせる。(自動応答モード中であること) 自動応答モード下で運用中に一定周期（推奨60秒～120秒程度）で送信してください。
-     * アンサーキットの作業状態を問い合わせる。(自動応答モード下では使用しない) アンサーキットの作業状態を取得する必要がある場合。
-     *
-     * @return
-     */
-    public boolean cmdGetAK() {
-        return checkErrorCode(sendOnConnection("GetAK", "GetAK", clientTimeout_, 0),
-                LinkBoxEnums.ERROR_AUTO_MODE_OPERATION.getNumber());
-    }
-
-    /**
-     * Link Box III 内に機器情報を登録します。 任意。 ただし、以前のLink Box
-     * （ACC10171）と混在して使用する場合には、旧Link Box
-     * の仕様どおり、機器の初期セットアップ時または機器の追加、削除など構成変更時に送信してください。
-     *
-     * @param units
-     * @return
-     */
-    public boolean cmdStartDev(List<Integer> units) {
-        StringBuilder request = new StringBuilder();
-        long count = 0L;
-
-        request.append("StartDev");
-        if (units != null) {
-            for (Integer unit : units) {
-                if (unit == null) {
-                    return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
-                }
-                request.append(String.format("%04d", unit));
-            }
-            count = 1000L * units.size();
-        }
-        return checkErrorCode(sendOnConnection("StartDev", request.toString(), count + clientTimeout_, 0));
-    }
-
-    /**
-     * 指定アドレスのアンサーキットに表示データを表示させます。 動作モードは直前に指定されているモードが適用されます。
-     *
-     * @param unit
-     * @param view
-     * @return
+     * Displays demo text on a numeric unit address ({@code DemoAK}).
      */
     public boolean cmdDemoAK(int unit, String view) {
-        if (!isValidView(view)) {
+        String formattedView = LinkBoxProtocol.formatView5(view);
+        if ((unit < 1) || (unit > 9999) || (formattedView == null)) {
             return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
         }
-        StringBuilder request = new StringBuilder();
-
-        request.append("DemoAK").append(String.format("%04d", unit)).append(String.format("%5s", view));
-        return checkErrorCode(sendOnConnection("DemoAK", request.toString(), clientTimeout_, 0));
+        return checkErrorCode(sendAsciiOnConnection("DemoAK",
+                "DemoAK" + String.format("%04d", unit) + formattedView, clientTimeout_, 0));
     }
 
     /**
-     * アドレス指定で、アンサーキットの作業指示を終了させる。 Link Box
-     * IIIはこのコマンドを受信すると、指定されたアンサーキットを消灯し正常終了したものとします。
-     * ACC-No.を利用した一括消灯ができます。最大128台の機器を指定可能です。
-     *
-     * @param unit
-     * @return
+     * Displays demo text on a unit address or wildcard pattern ({@code DemoAK}).
+     */
+    public boolean cmdDemoAK(String addr, String view) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 1, 9999);
+        String formattedView = LinkBoxProtocol.formatView5(view);
+        if ((validAddr == null) || (formattedView == null)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("DemoAK", "DemoAK" + validAddr + formattedView,
+                clientTimeout_, 0));
+    }
+
+    /**
+     * Clears a single unit's work order ({@code ClearAK}).
      */
     public boolean cmdClearAK(int unit) {
-        StringBuilder request = new StringBuilder();
-
-        request.append("ClearAK").append(String.format("%04d", unit));
-        return checkErrorCode(sendOnConnection("ClearAK", request.toString(), clientTimeout_, 0));
+        String formatted = LinkBoxProtocol.formatUnit(unit);
+        if ((formatted == null) || (unit < 1)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("ClearAK", "ClearAK" + formatted, clientTimeout_, 0));
     }
 
     /**
-     *
-     * @param units
-     * @return
+     * Clears up to 128 units' work orders ({@code ClearAK}).
      */
     public boolean cmdClearAK(List<Integer> units) {
-        if (units == null) {
+        if ((units == null) || units.isEmpty() || (units.size() > LinkBoxProtocol.MAX_WORK_ORDER_ITEMS)) {
             return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
         }
         StringBuilder request = new StringBuilder();
-
         request.append("ClearAK");
         for (Integer unit : units) {
-            if (unit == null) {
+            if ((unit == null) || (unit < 1) || (unit > 9999)) {
                 return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
             }
             request.append(String.format("%04d", unit));
         }
-        return checkErrorCode(sendOnConnection("ClearAK", request.toString(), clientTimeout_, 0));
+        return checkErrorCode(sendAsciiOnConnection("ClearAK", request.toString(), clientTimeout_, 0));
     }
 
     /**
-     * 指定された機器をロックします。 ロックされた機器に対しては、ロック発行元以外のホストからのコマンド発行が禁止されます。(#InitAK,
-     * #ChkAKは除く)
-     *
-     * @param unit
-     * @return
+     * Clears a unit or wildcard pattern ({@code ClearAK}).
      */
+    public boolean cmdClearAK(String addr) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 1, 9999);
+        if (validAddr == null) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("ClearAK", "ClearAK" + validAddr, clientTimeout_, 0));
+    }
+
+    /**
+     * Clears up to 128 unit addresses or wildcard patterns ({@code ClearAK}).
+     */
+    public boolean cmdClearAKAddresses(List<String> addrs) {
+        return sendAddressListCommand("ClearAK", addrs, true, 1, 9999, LinkBoxProtocol.MAX_WORK_ORDER_ITEMS);
+    }
+
+    /**
+     * Clears all work orders associated with an ACC block number ({@code ClearAK<ACC-No:2>}).
+     */
+    public boolean cmdClearAKByAcc(int accNumber) {
+        String acc = LinkBoxProtocol.formatAccNo(accNumber);
+        if (acc == null) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("ClearAK", "ClearAK" + acc, clientTimeout_, 0));
+    }
+
+    // -------------------------------------------------------------------------
+    // Batch Display, CapLight & Option Devices
+    // -------------------------------------------------------------------------
+
+    /**
+     * Sends 12-byte MS932 display text to a batch display or 10-digit alphanumeric unit ({@code BD}).
+     */
+    public boolean cmdBD(String addr, String text) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 1, 9999);
+        byte[] data = LinkBoxProtocol.encodeFixedShiftJis(text, 12);
+        if ((validAddr == null) || (data == null)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return cmdBDRaw(validAddr, data);
+    }
+
+    /**
+     * Sends exact 12 raw bytes (e.g. {@code 0xFF x 12} full-dot test) to a batch display ({@code BD}).
+     */
+    public boolean cmdBDRaw(String addr, byte[] data12) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 1, 9999);
+        if ((validAddr == null) || (data12 == null) || (data12.length != 12)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        for (byte b : data12) {
+            if (b == LinkBoxProtocol.CR) {
+                return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+            }
+        }
+        ByteArrayOutputStream frame = new ByteArrayOutputStream(18);
+        writeAscii(frame, "BD" + validAddr);
+        frame.write(data12, 0, 12);
+        byte[] bytes = frame.toByteArray();
+        return checkErrorCode(sendBytesOnConnection("BD", bytes, toDisplayString(bytes), clientTimeout_, 0));
+    }
+
+    /**
+     * Sends a 10-byte alphanumeric display work order ({@code LightAN}).
+     */
+    public boolean cmdLightAN(int unit, String text) {
+        if ((unit < 1) || (unit > 9999)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return cmdLightAN(String.format("%04d", unit), text);
+    }
+
+    /**
+     * Sends a 10-byte alphanumeric display work order ({@code LightAN}).
+     */
+    public boolean cmdLightAN(String addr, String text) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, false, 1, 9999);
+        byte[] data = LinkBoxProtocol.encodeFixedShiftJis(text, 10);
+        if ((validAddr == null) || (data == null)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        ByteArrayOutputStream frame = new ByteArrayOutputStream(21);
+        writeAscii(frame, "LightAN" + validAddr);
+        frame.write(data, 0, 10);
+        byte[] bytes = frame.toByteArray();
+        return checkErrorCode(sendBytesOnConnection("LightAN", bytes, toDisplayString(bytes), clientTimeout_, 0));
+    }
+
+    /**
+     * Turns a CapLight / signal tower on or off ({@code BayLamp}).
+     */
+    public boolean cmdBayLamp(String addr, boolean on) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 8001, 8099);
+        if (validAddr == null) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("BayLamp", "BayLamp" + (on ? "1" : "0") + validAddr,
+                clientTimeout_, 0));
+    }
+
+    /**
+     * Toggles an optional sensor/accessory device ({@code DT}).
+     */
+    public boolean cmdDT(int unit) {
+        if ((unit < 1) || (unit > 9999)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("DT", "DT" + String.format("%04d", unit), clientTimeout_, 0));
+    }
+
+    // -------------------------------------------------------------------------
+    // Barcode Reader Interface Commands
+    // -------------------------------------------------------------------------
+
+    /**
+     * Opens a barcode reader interface ({@code OpenIF}).
+     */
+    public boolean cmdOpenIF(String addr) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 9101, 9199);
+        if (validAddr == null) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("OpenIF", "OpenIF" + validAddr, clientTimeout_, 0));
+    }
+
+    /**
+     * Closes a barcode reader interface ({@code CloseIF}).
+     */
+    public boolean cmdCloseIF(String addr) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 9101, 9199);
+        if (validAddr == null) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("CloseIF", "CloseIF" + validAddr, clientTimeout_, 0));
+    }
+
+    /**
+     * Sets the barcode reader interface polling interval ({@code WatchIF}).
+     *
+     * @param addr interface address ({@code 9101..9199}, wildcards allowed)
+     * @param interval polling interval ({@code 1..99})
+     * @return {@code true} on success
+     */
+    public boolean cmdWatchIF(String addr, int interval) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 9101, 9199);
+        if ((validAddr == null) || (interval < 1) || (interval > 99)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("WatchIF",
+                "WatchIF" + validAddr + String.format("%02d", interval), clientTimeout_, 0));
+    }
+
+    /**
+     * Sends raw configuration bytes to a barcode reader interface ({@code InitIF}).
+     */
+    public boolean cmdInitIF(String addr, byte[] data) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, true, 9101, 9199);
+        if ((validAddr == null) || (data == null) || (data.length > LinkBoxProtocol.MAX_INIT_IF_BYTES)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        for (byte b : data) {
+            if (b == LinkBoxProtocol.CR) {
+                return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+            }
+        }
+        ByteArrayOutputStream frame = new ByteArrayOutputStream(12 + data.length);
+        writeAscii(frame, "InitIF" + validAddr);
+        writeAscii(frame, String.format("%02X", data.length));
+        frame.write(data, 0, data.length);
+        byte[] bytes = frame.toByteArray();
+        return checkErrorCode(sendBytesOnConnection("InitIF", bytes, toDisplayString(bytes), clientTimeout_, 0));
+    }
+
+    /**
+     * Sends hex-encoded configuration bytes to a barcode reader interface ({@code InitIF}).
+     */
+    public boolean cmdInitIF(String addr, String hexData) {
+        byte[] data = (hexData == null) ? new byte[0] : LinkBoxProtocol.parseHexBytes(hexData);
+        if (data == null) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return cmdInitIF(addr, data);
+    }
+
+    // -------------------------------------------------------------------------
+    // Polling, Registration & Device Info
+    // -------------------------------------------------------------------------
+
+    /**
+     * Checks session status (auto-response mode, returns {@code 0x80}) or polls work progress
+     * (polling mode, returns {@code 0x00}) ({@code GetAK}).
+     */
+    public boolean cmdGetAK() {
+        return checkErrorCode(sendAsciiOnConnection("GetAK", "GetAK", clientTimeout_, 0),
+                LinkBoxEnums.ERROR_AUTO_MODE_OPERATION.getNumber());
+    }
+
+    /**
+     * Polls work progress for a specific Answer-Kit unit ({@code GetAK<unit:4>}).
+     */
+    public boolean cmdGetAK(int unit) {
+        if ((unit < 1) || (unit > 7999)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("GetAK", "GetAK" + String.format("%04d", unit), clientTimeout_, 0),
+                LinkBoxEnums.ERROR_AUTO_MODE_OPERATION.getNumber());
+    }
+
+    /**
+     * Polls work progress for all units in an ACC block ({@code GetAK<ACC-No:2>}).
+     */
+    public boolean cmdGetAKByAcc(int accNumber) {
+        String acc = LinkBoxProtocol.formatAccNo(accNumber);
+        if (acc == null) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("GetAK", "GetAK" + acc, clientTimeout_, 0),
+                LinkBoxEnums.ERROR_AUTO_MODE_OPERATION.getNumber());
+    }
+
+    /**
+     * Clears all registered device information on the Link Box III ({@code StartDev}).
+     */
+    public boolean cmdStartDev() {
+        return cmdStartDev(null);
+    }
+
+    /**
+     * Registers up to 400 devices, or clears all registrations when {@code units} is {@code null} or empty.
+     */
+    public boolean cmdStartDev(List<Integer> units) {
+        if ((units == null) || units.isEmpty()) {
+            return checkErrorCode(sendAsciiOnConnection("StartDev", "StartDev", 5000L + clientTimeout_, 0));
+        }
+        if (units.size() > LinkBoxProtocol.MAX_START_DEV_ITEMS) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        Set<Integer> seen = new HashSet<>();
+        StringBuilder request = new StringBuilder();
+        request.append("StartDev");
+        for (Integer unit : units) {
+            if ((unit == null) || (unit < 1) || (unit > 9998) || !seen.add(unit)) {
+                return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+            }
+            request.append(String.format("%04d", unit));
+        }
+        long extraTimeout = 1000L * units.size();
+        return checkErrorCode(sendAsciiOnConnection("StartDev", request.toString(),
+                extraTimeout + clientTimeout_, 0));
+    }
+
+    /**
+     * Retrieves registered device information in legacy format ({@code GetDev}).
+     */
+    public boolean cmdGetDev() {
+        return checkErrorCode(sendAsciiOnConnection("GetDev", "GetDev", clientTimeout_, 0));
+    }
+
+    /**
+     * Retrieves registered device information in extended format ({@code GetDev2}).
+     */
+    public boolean cmdGetDev2() {
+        return checkErrorCode(sendAsciiOnConnection("GetDev2", "GetDev2", clientTimeout_, 0));
+    }
+
+    /**
+     * Retrieves connected device counts for all channels ({@code GetNum}).
+     */
+    public boolean cmdGetNum() {
+        return checkErrorCode(sendAsciiOnConnection("GetNum", "GetNum", getNumTimeoutMs_ + clientTimeout_, 0));
+    }
+
+    /**
+     * Retrieves connected device count for a single channel ({@code "1".."7"} or {@code "F"}) ({@code GetNum}).
+     */
+    public boolean cmdGetNum(String ch) {
+        String validCh = LinkBoxProtocol.validateChannel(ch, false);
+        if (validCh == null) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("GetNum", "GetNum" + validCh,
+                getNumTimeoutMs_ + clientTimeout_, 0));
+    }
+
+    // -------------------------------------------------------------------------
+    // Exclusive Lock Control
+    // -------------------------------------------------------------------------
+
     public boolean cmdLock(int unit) {
-        StringBuilder request = new StringBuilder();
-
-        request.append("Lock").append(String.format("%04d", unit));
-        return checkErrorCode(sendOnConnection("Lock", request.toString(), clientTimeout_, 0));
+        String formatted = LinkBoxProtocol.formatUnit(unit);
+        if ((formatted == null) || (unit < 1)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("Lock", "Lock" + formatted, clientTimeout_, 0));
     }
 
-    /**
-     * 指定された機器のロックを解除します。ロックを発行したホストのみ有効です。
-     *
-     * @param unit
-     * @return
-     */
+    public boolean cmdLock(String addr) {
+        return sendSingleAddressCommand("Lock", addr, true, 1, 9999);
+    }
+
+    public boolean cmdLock(List<String> addrs) {
+        return sendAddressListCommand("Lock", addrs, true, 1, 9999, Integer.MAX_VALUE);
+    }
+
     public boolean cmdUnLock(int unit) {
-        StringBuilder request = new StringBuilder();
-
-        request.append("UnLock").append(String.format("%04d", unit));
-        return checkErrorCode(sendOnConnection("UnLock", request.toString(), clientTimeout_, 0));
+        String formatted = LinkBoxProtocol.formatUnit(unit);
+        if ((formatted == null) || (unit < 1)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("UnLock", "UnLock" + formatted, clientTimeout_, 0));
     }
 
-    /**
-     * 指定された機器のロック状態を取得します。どのホストからでも有効です。
-     *
-     * @param unit
-     * @return
-     */
+    public boolean cmdUnLock(String addr) {
+        return sendSingleAddressCommand("UnLock", addr, true, 1, 9999);
+    }
+
+    public boolean cmdUnLock(List<String> addrs) {
+        return sendAddressListCommand("UnLock", addrs, true, 1, 9999, Integer.MAX_VALUE);
+    }
+
     public boolean cmdGetLock(int unit) {
-        StringBuilder request = new StringBuilder();
-
-        request.append("GetLock").append(String.format("%04d", unit));
-        return checkErrorCode(sendOnConnection("GetLock", request.toString(), clientTimeout_, 0));
+        String formatted = LinkBoxProtocol.formatUnit(unit);
+        if ((formatted == null) || (unit < 1)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("GetLock", "GetLock" + formatted, clientTimeout_, 0));
     }
 
-    /**
-     * 指定された機器のロックを無条件で解除します。どのホストからでも有効です。
-     *
-     * @param unit
-     * @return
-     */
+    public boolean cmdGetLock(String addr) {
+        return sendSingleAddressCommand("GetLock", addr, true, 1, 9999);
+    }
+
+    public boolean cmdGetLock(List<String> addrs) {
+        return sendAddressListCommand("GetLock", addrs, true, 1, 9999, Integer.MAX_VALUE);
+    }
+
     public boolean cmdClearLock(int unit) {
-        StringBuilder request = new StringBuilder();
-
-        request.append("ClearLock").append(String.format("%04d", unit));
-        return checkErrorCode(sendOnConnection("ClearLock", request.toString(), clientTimeout_, 0));
+        String formatted = LinkBoxProtocol.formatUnit(unit);
+        if ((formatted == null) || (unit < 1)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection("ClearLock", "ClearLock" + formatted, clientTimeout_, 0));
     }
 
+    public boolean cmdClearLock(String addr) {
+        return sendSingleAddressCommand("ClearLock", addr, true, 1, 9999);
+    }
+
+    public boolean cmdClearLock(List<String> addrs) {
+        return sendAddressListCommand("ClearLock", addrs, true, 1, 9999, Integer.MAX_VALUE);
+    }
+
+    private boolean sendSingleAddressCommand(String command, String addr, boolean allowWildcard, int min, int max) {
+        String validAddr = LinkBoxProtocol.validateAddress(addr, allowWildcard, min, max);
+        if (validAddr == null) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        return checkErrorCode(sendAsciiOnConnection(command, command + validAddr, clientTimeout_, 0));
+    }
+
+    private boolean sendAddressListCommand(String command, List<String> addrs, boolean allowWildcard,
+            int min, int max, int maxItems) {
+        if ((addrs == null) || addrs.isEmpty() || (addrs.size() > maxItems)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        StringBuilder request = new StringBuilder();
+        request.append(command);
+        for (String addr : addrs) {
+            String validAddr = LinkBoxProtocol.validateAddress(addr, allowWildcard, min, max);
+            if (validAddr == null) {
+                return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+            }
+            request.append(validAddr);
+        }
+        return checkErrorCode(sendAsciiOnConnection(command, request.toString(), clientTimeout_, 0));
+    }
+
+    // -------------------------------------------------------------------------
+    // Error, Log, Date/Time, Network, Reboot & Raw
+    // -------------------------------------------------------------------------
+
     /**
-     * 指定された機器のロックを無条件で解除します。どのホストからでも有効です。
-     *
-     * @return
+     * Reads the latest error code displayed on the Link Box III board ({@code GetErrCode}).
      */
     public boolean cmdGetErrCode() {
-        return checkErrorCode(sendOnConnection("GetErrCode", "GetErrCode", clientTimeout_, 0));
+        return checkErrorCode(sendAsciiOnConnection("GetErrCode", "GetErrCode", clientTimeout_, 0));
     }
 
     /**
-     * Link Box IIIが基板上及び外部セグメントに表示しているエラーコードを初期表示に戻します。(エラー発生履歴は全て消去されます。)
-     *
-     * @return
+     * Clears the error code display and history on the Link Box III ({@code ClearErrCode}).
      */
     public boolean cmdClearErrCode() {
-        return checkErrorCode(sendOnConnection("ClearErrCode", "ClearErrCode", clientTimeout_, 0));
+        return checkErrorCode(sendAsciiOnConnection("ClearErrCode", "ClearErrCode", clientTimeout_, 0));
     }
 
     /**
-     * Link Box III にIP アドレス及びサブネットマスク、デフォルトゲートウェイを設定する。
-     *
-     * @param address
-     * @param mask
-     * @param gateway
-     * @return
+     * Enables or disables local RS-232C communication log output ({@code LogControl}).
+     */
+    public boolean cmdLogControl(boolean enable) {
+        return checkErrorCode(sendAsciiOnConnection("LogControl",
+                "LogControl" + (enable ? "1" : "0"), clientTimeout_, 0));
+    }
+
+    /**
+     * Reads the current date configured on the Link Box III ({@code GetDate}).
+     */
+    public boolean cmdGetDate() {
+        return checkErrorCode(sendAsciiOnConnection("GetDate", "GetDate", clientTimeout_, 0));
+    }
+
+    /**
+     * Sets the date on the Link Box III ({@code SetDate}; year {@code 2001..2099}).
+     */
+    public boolean cmdSetDate(int year, int month, int day) {
+        if ((year < 2001) || (year > 2099)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        try {
+            LocalDate.of(year, month, day);
+        } catch (DateTimeException ex) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        String request = String.format("SetDate%04d%02d%02d", year, month, day);
+        return checkErrorCode(sendAsciiOnConnection("SetDate", request, clientTimeout_, 0));
+    }
+
+    /**
+     * Reads the current time configured on the Link Box III ({@code GetTime}).
+     */
+    public boolean cmdGetTime() {
+        return checkErrorCode(sendAsciiOnConnection("GetTime", "GetTime", clientTimeout_, 0));
+    }
+
+    /**
+     * Sets the time on the Link Box III ({@code SetTime}).
+     */
+    public boolean cmdSetTime(int hour, int minute, int second) {
+        if ((hour < 0) || (hour > 23) || (minute < 0) || (minute > 59) || (second < 0) || (second > 59)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        String request = String.format("SetTime%02d%02d%02d", hour, minute, second);
+        return checkErrorCode(sendAsciiOnConnection("SetTime", request, clientTimeout_, 0));
+    }
+
+    /**
+     * Synchronizes both date and time on the Link Box III to the local system clock.
+     */
+    public boolean cmdSyncDateTime() {
+        LocalDateTime now = LocalDateTime.now();
+        return cmdSetDate(now.getYear(), now.getMonthValue(), now.getDayOfMonth())
+                && cmdSetTime(now.getHour(), now.getMinute(), now.getSecond());
+    }
+
+    /**
+     * Configures Link Box III IPv4 address, subnet mask, and default gateway ({@code SetIPAddr}).
      */
     public boolean cmdSetIPAddr(String address, String mask, String gateway) {
         if ((address == null) || (mask == null) || (gateway == null)) {
@@ -807,25 +1533,15 @@ public final class LinkBoxClient {
             return false;
         }
         try {
-            StringBuilder request = new StringBuilder();
-            byte[] adr = InetAddress.getByName(address).getAddress();
-            byte[] msk = InetAddress.getByName(mask).getAddress();
-            byte[] gwy = InetAddress.getByName(gateway).getAddress();
-
-            if ((adr.length != 4) || (msk.length != 4) || (gwy.length != 4)) {
+            String adr = LinkBoxProtocol.ipv4To12Digits(address);
+            String msk = LinkBoxProtocol.ipv4To12Digits(mask);
+            String gwy = LinkBoxProtocol.ipv4To12Digits(gateway);
+            if ((adr == null) || (msk == null) || (gwy == null)) {
                 exceptionCaught(new IllegalArgumentException(I18N.get("capai.arg.ipv4Required")));
                 return false;
             }
-
-            request.append("SetIPAddr");
-            request.append("<").append(String.format("%03d%03d%03d%03d", Byte.toUnsignedInt(adr[0]),
-                    Byte.toUnsignedInt(adr[1]), Byte.toUnsignedInt(adr[2]), Byte.toUnsignedInt(adr[3]))).append(">");
-            request.append("<").append(String.format("%03d%03d%03d%03d", Byte.toUnsignedInt(msk[0]),
-                    Byte.toUnsignedInt(msk[1]), Byte.toUnsignedInt(msk[2]), Byte.toUnsignedInt(msk[3]))).append(">");
-            request.append("<").append(String.format("%03d%03d%03d%03d", Byte.toUnsignedInt(gwy[0]),
-                    Byte.toUnsignedInt(gwy[1]), Byte.toUnsignedInt(gwy[2]), Byte.toUnsignedInt(gwy[3]))).append(">");
-
-            return checkErrorCode(sendOnConnection("SetIPAddr", request.toString(), clientTimeout_, 0));
+            String request = "SetIPAddr<" + adr + "><" + msk + "><" + gwy + ">";
+            return checkErrorCode(sendAsciiOnConnection("SetIPAddr", request, clientTimeout_, 0));
         } catch (UnknownHostException ex) {
             exceptionCaught(ex);
         }
@@ -833,38 +1549,39 @@ public final class LinkBoxClient {
     }
 
     /**
-     * Link Box III にホストPC のIP アドレス（以下、ホストIP アドレス）を登録する。
-     *
-     * @param address
-     * @return
+     * Resets Link Box III network settings to factory defaults ({@code SetIPAddr}).
+     */
+    public boolean cmdResetIPAddr() {
+        return checkErrorCode(sendAsciiOnConnection("SetIPAddr", "SetIPAddr", clientTimeout_, 0));
+    }
+
+    /**
+     * Registers up to 15 allowed host PC IPv4 addresses ({@code SetHostAddr}).
      */
     public boolean cmdSetHostAddr(List<String> address) {
         if (address == null) {
             exceptionCaught(new IllegalArgumentException(I18N.get("capai.arg.hostAddrListNull")));
             return false;
         }
+        if (address.size() > LinkBoxProtocol.MAX_HOST_ADDRESSES) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
         try {
             StringBuilder request = new StringBuilder();
-
             request.append("SetHostAddr");
-            for (int i = 0; i < address.size(); i++) {
-                String host = address.get(i);
+            for (String host : address) {
                 if (host == null) {
                     exceptionCaught(new IllegalArgumentException(I18N.get("capai.arg.hostAddrNull")));
                     return false;
                 }
-                byte[] adr = InetAddress.getByName(host).getAddress();
-                if (adr.length != 4) {
+                String adr = LinkBoxProtocol.ipv4To12Digits(host);
+                if (adr == null) {
                     exceptionCaught(new IllegalArgumentException(I18N.get("capai.arg.ipv4Required")));
                     return false;
                 }
-
-                request.append("<")
-                        .append(String.format("%03d%03d%03d%03d", Byte.toUnsignedInt(adr[0]),
-                                Byte.toUnsignedInt(adr[1]), Byte.toUnsignedInt(adr[2]), Byte.toUnsignedInt(adr[3])))
-                        .append(">");
+                request.append("<").append(adr).append(">");
             }
-            return checkErrorCode(sendOnConnection("SetHostAddr", request.toString(), clientTimeout_, 0));
+            return checkErrorCode(sendAsciiOnConnection("SetHostAddr", request.toString(), clientTimeout_, 0));
         } catch (UnknownHostException ex) {
             exceptionCaught(ex);
         }
@@ -872,54 +1589,111 @@ public final class LinkBoxClient {
     }
 
     /**
-     * Link Box III をリモートで再起動する。
-     *
-     * @return
+     * Resets allowed host PC IPv4 addresses to factory defaults ({@code SetHostAddr}).
+     */
+    public boolean cmdResetHostAddr() {
+        return checkErrorCode(sendAsciiOnConnection("SetHostAddr", "SetHostAddr", clientTimeout_, 0));
+    }
+
+    /**
+     * Remotely reboots the Link Box III using the two-step confirmation sequence ({@code Reboot}).
      */
     public boolean cmdReboot() {
-        if (checkErrorCode(sendOnConnection("Reboot", "Reboot", clientTimeout_, 0))) {
-            return checkErrorCode(sendOnConnection("Reboot", "RebootR5F70855", clientTimeout_, 5000));
+        if (checkErrorCode(sendAsciiOnConnection("Reboot", "Reboot", clientTimeout_, 0))) {
+            boolean ok = checkErrorCode(sendAsciiOnConnection("Reboot",
+                    "Reboot" + LinkBoxProtocol.REBOOT_PASSWORD, clientTimeout_, rebootWaitMs_));
+            if (ok) {
+                tearDownWorkSession();
+            }
+            return ok;
         }
         return false;
     }
 
     /**
+     * Sends an arbitrary ASCII command frame (without trailing CR) over the active connection.
+     */
+    public boolean cmdRaw(String command, String frame) {
+        if ((frame == null) || frame.isEmpty()) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        byte[] bytes = frame.getBytes(StandardCharsets.ISO_8859_1);
+        for (byte b : bytes) {
+            if (b == LinkBoxProtocol.CR) {
+                return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+            }
+        }
+        String cmdName = (command != null) ? command : frame;
+        return checkErrorCode(sendBytesOnConnection(cmdName, bytes, frame, clientTimeout_, 0));
+    }
+
+    /**
+     * Sends an arbitrary raw byte frame (without trailing CR) over the active connection.
+     */
+    public boolean cmdRawBytes(String command, byte[] frame) {
+        if ((frame == null) || (frame.length == 0)) {
+            return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+        }
+        for (byte b : frame) {
+            if (b == LinkBoxProtocol.CR) {
+                return checkErrorCode(LinkBoxEnums.ERROR_REQUEST_DATA.getNumber());
+            }
+        }
+        String cmdName = (command != null) ? command : "RAW";
+        return checkErrorCode(sendBytesOnConnection(cmdName, frame, toDisplayString(frame), clientTimeout_, 0));
+    }
+
+    // -------------------------------------------------------------------------
+    // Start / Stop
+    // -------------------------------------------------------------------------
+
+    /**
+     * Performs the port-50001 handshake and connects to the assigned work-order port.
      *
-     * @return
+     * @return {@code true} when connected
      */
     public boolean start() {
         InetAddress address = serverAddress_;
         if (address != null) {
             if (cmdConnect()) {
+                if (clientPort_ <= 0) {
+                    for (LinkBoxClientListener listener : eventListenerList_
+                            .getListeners(LinkBoxClientListener.class)) {
+                        listener.errorLinkBoxClient(LinkBoxEnums.ERROR_WORK_ORDER_PORT_ACQUISITION.getNumber(),
+                                CapAiSystemEnums.FAILED_WORK_ORDER_PORT_ACQUISITION.toString());
+                    }
+                    isRunning_ = false;
+                    return false;
+                }
                 Socket sock = null;
                 try {
                     InetSocketAddress endpoint = new InetSocketAddress(address, clientPort_);
                     sock = new Socket();
                     sock.connect(endpoint, 30000);
+                    sock.setTcpNoDelay(true);
+                    sock.setKeepAlive(true);
 
-                    // Wait for eco mode
-                    try {
-                        TimeUnit.MILLISECONDS.sleep(3000);
-                    } catch (InterruptedException ex) {
-                        Thread.currentThread().interrupt();
-                        exceptionCaught(ex);
-                        closeQuietly(sock);
-                        closeConnectionResources();
-                        isRunning_ = false;
-                        return false;
+                    if (ecoModeWaitMs_ > 0) {
+                        try {
+                            TimeUnit.MILLISECONDS.sleep(ecoModeWaitMs_);
+                        } catch (InterruptedException ex) {
+                            Thread.currentThread().interrupt();
+                            exceptionCaught(ex);
+                            closeQuietly(sock);
+                            closeConnectionResources();
+                            isRunning_ = false;
+                            return false;
+                        }
                     }
 
-                    BufferedReader br = new BufferedReader(
-                            new InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8));
-                    PrintWriter pw = new PrintWriter(
-                            new BufferedWriter(new OutputStreamWriter(sock.getOutputStream(), StandardCharsets.UTF_8)));
+                    InputStream in = new BufferedInputStream(sock.getInputStream());
+                    OutputStream out = new BufferedOutputStream(sock.getOutputStream());
 
                     synchronized (connectionLock_) {
                         closeConnectionResources();
-                        inetSocketAddress_ = endpoint;
                         socket_ = sock;
-                        bufferedReader_ = br;
-                        printWriter_ = pw;
+                        inputStream_ = in;
+                        outputStream_ = out;
                         isRunning_ = true;
                     }
                     for (LinkBoxClientListener listener : eventListenerList_
@@ -946,18 +1720,77 @@ public final class LinkBoxClient {
     }
 
     /**
-     *
+     * Disconnects cleanly (sending {@code Disconnect} if running) and closes all resources.
      */
     public void stop() {
-        if (isRunning_) {
-            cmdDisconnect();
+        stopping_ = true;
+        try {
+            if (isRunning_) {
+                cmdDisconnect();
+            }
+
+            synchronized (connectionLock_) {
+                isRunning_ = false;
+                clientPort_ = 0;
+                closeConnectionResources();
+            }
+
+            for (LinkBoxClientListener listener : eventListenerList_.getListeners(LinkBoxClientListener.class)) {
+                listener.stopLinkBoxClient();
+            }
+        } finally {
+            stopping_ = false;
         }
+    }
 
-        isRunning_ = false;
-        closeConnectionResources();
+    /**
+     * Convenience recovery method: stops any active session, optionally resets all ports via
+     * {@code PortClose} on the admin port, and establishes a fresh connection via {@link #start()}.
+     *
+     * @param resetPorts {@code true} to run {@link #cmdPortClose()} before reconnecting
+     * @return {@code true} when reconnected
+     */
+    public boolean reconnect(boolean resetPorts) {
+        if (isRunning_) {
+            stop();
+        }
+        if (resetPorts && !cmdPortClose()) {
+            return false;
+        }
+        return start();
+    }
 
-        for (LinkBoxClientListener listener : eventListenerList_.getListeners(LinkBoxClientListener.class)) {
-            listener.stopLinkBoxClient();
+    private void handleWorkConnectionLost() {
+        boolean notify;
+        synchronized (connectionLock_) {
+            if (!isRunning_) {
+                closeConnectionResources();
+                return;
+            }
+            isRunning_ = false;
+            clientPort_ = 0;
+            closeConnectionResources();
+            notify = !stopping_;
+        }
+        if (notify) {
+            for (LinkBoxClientListener listener : eventListenerList_.getListeners(LinkBoxClientListener.class)) {
+                listener.stopLinkBoxClient();
+            }
+        }
+    }
+
+    private void tearDownWorkSession() {
+        boolean wasRunning;
+        synchronized (connectionLock_) {
+            wasRunning = isRunning_;
+            isRunning_ = false;
+            clientPort_ = 0;
+            closeConnectionResources();
+        }
+        if (wasRunning) {
+            for (LinkBoxClientListener listener : eventListenerList_.getListeners(LinkBoxClientListener.class)) {
+                listener.stopLinkBoxClient();
+            }
         }
     }
 
@@ -980,24 +1813,24 @@ public final class LinkBoxClient {
 
     private void closeConnectionResources() {
         synchronized (connectionLock_) {
-            if (bufferedReader_ != null) {
+            if (inputStream_ != null) {
                 try {
-                    bufferedReader_.close();
+                    inputStream_.close();
                 } catch (IOException ex) {
                     exceptionCaught(ex);
                 } finally {
-                    bufferedReader_ = null;
+                    inputStream_ = null;
                 }
             }
-
-            if (printWriter_ != null) {
+            if (outputStream_ != null) {
                 try {
-                    printWriter_.close();
+                    outputStream_.close();
+                } catch (IOException ex) {
+                    exceptionCaught(ex);
                 } finally {
-                    printWriter_ = null;
+                    outputStream_ = null;
                 }
             }
-
             if (socket_ != null) {
                 try {
                     socket_.close();
@@ -1011,8 +1844,9 @@ public final class LinkBoxClient {
     }
 
     /**
+     * Reports an unexpected exception to all listeners.
      *
-     * @param cause
+     * @param cause exception instance
      */
     public void exceptionCaught(Throwable cause) {
         String message = (cause == null) ? "" : ((cause.getMessage() != null) ? cause.getMessage() : cause.toString());
@@ -1021,75 +1855,119 @@ public final class LinkBoxClient {
         }
     }
 
-    private static boolean isValidView(String view) {
-        if ((view == null) || (view.length() > 5)) {
-            return false;
-        }
-        for (int i = 0; i < view.length(); i++) {
-            char c = view.charAt(i);
-            if ((c < 0x20) || (c == 0x7f)) {
-                return false;
-            }
-        }
-        return true;
+    // -------------------------------------------------------------------------
+    // Internal Binary I/O & Response Dispatch
+    // -------------------------------------------------------------------------
+
+    private static boolean validBinaryByte(int value) {
+        return (value >= 0) && (value <= 0xFF) && (value != LinkBoxProtocol.CR);
     }
 
-    private int sendOnConnection(String command, String request, long timeout, int wait) {
+    private static byte[] asciiBytes(String text) {
+        return text.getBytes(StandardCharsets.ISO_8859_1);
+    }
+
+    private static void writeAscii(ByteArrayOutputStream out, String text) {
+        byte[] b = text.getBytes(StandardCharsets.ISO_8859_1);
+        out.write(b, 0, b.length);
+    }
+
+    private static String toDisplayString(byte[] bytes) {
+        return new String(bytes, StandardCharsets.ISO_8859_1);
+    }
+
+    private int sendAsciiOnConnection(String command, String request, long timeout, int wait) {
+        return sendBytesOnConnection(command, asciiBytes(request), request, timeout, wait);
+    }
+
+    private int sendBytesOnConnection(String command, byte[] requestBytes, String displayRequest,
+            long timeout, int wait) {
         Socket sock;
-        BufferedReader br;
-        PrintWriter pw;
+        InputStream in;
+        OutputStream out;
         synchronized (connectionLock_) {
             sock = socket_;
-            br = bufferedReader_;
-            pw = printWriter_;
+            in = inputStream_;
+            out = outputStream_;
         }
-        return sendRequest(command, request, timeout, wait, sock, br, pw);
+        return sendRequest(command, requestBytes, displayRequest, timeout, wait, sock, in, out, true);
     }
 
-    synchronized private int sendRequest(String command, String request, long timeout, int wait, Socket sock,
-            BufferedReader br, PrintWriter pw) {
-        StringBuilder buffer = new StringBuilder();
+    private synchronized int sendRequest(String command, byte[] requestBytes, String displayRequest,
+            long timeout, int wait, Socket sock, InputStream in, OutputStream out, boolean isWorkConnection) {
+        if ((sock == null) || (in == null)) {
+            return LinkBoxEnums.ERROR_NOT_CONNECTED.getNumber();
+        }
+
         int effectiveTimeout = (int) Math.min(Integer.MAX_VALUE, Math.max(0L, timeout));
         int result = LinkBoxEnums.ERROR_REQUEST.getNumber();
 
         for (LinkBoxClientListener listener : eventListenerList_.getListeners(LinkBoxClientListener.class)) {
-            listener.requestLinkBoxClient(command, request);
+            listener.requestLinkBoxClient(command, displayRequest);
         }
 
         try {
             sock.setSoTimeout(effectiveTimeout);
 
-            if (pw != null) {
-                pw.write(request + "\r");
-                pw.flush();
-                if (pw.checkError()) {
-                    exceptionCaught(new IOException(I18N.get("capai.io.writeFailed", command)));
-                    return result;
+            if ((out != null) && (requestBytes != null)) {
+                if (isWorkConnection) {
+                    while (in.available() > 0) {
+                        if (in.read() == -1) {
+                            handleWorkConnectionLost();
+                            return LinkBoxEnums.ERROR_HOST_DISCONNECTION.getNumber();
+                        }
+                    }
                 }
+                out.write(requestBytes);
+                out.write(LinkBoxProtocol.CR);
+                out.flush();
             }
 
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream(128);
+            boolean timedOut = false;
+            boolean eof = false;
+            boolean overflow = false;
             while (!Thread.currentThread().isInterrupted()) {
                 int data;
                 try {
-                    data = br.read();
+                    data = in.read();
                 } catch (SocketTimeoutException ex) {
-                    buffer.setLength(0);
+                    timedOut = true;
+                    buffer.reset();
                     break;
                 }
-                if ((data == -1) || (data == 0x0d)) {
+                if (data == -1) {
+                    eof = true;
                     break;
                 }
-                if (buffer.length() >= MAX_RESPONSE_LENGTH) {
-                    buffer.setLength(0);
+                if (data == LinkBoxProtocol.CR) {
                     break;
                 }
-                buffer.append((char) data);
+                if (buffer.size() >= MAX_RESPONSE_LENGTH) {
+                    overflow = true;
+                    buffer.reset();
+                    break;
+                }
+                buffer.write(data);
             }
 
-            if (buffer.length() == 0) {
+            if (eof) {
+                if (isWorkConnection) {
+                    handleWorkConnectionLost();
+                    result = LinkBoxEnums.ERROR_HOST_DISCONNECTION.getNumber();
+                } else {
+                    result = LinkBoxEnums.ERROR_NO_RESPONSE.getNumber();
+                }
+            } else if (overflow) {
+                if (isWorkConnection) {
+                    handleWorkConnectionLost();
+                }
+                result = LinkBoxEnums.ERROR_REQUEST.getNumber();
+            } else if (timedOut || (buffer.size() == 0)) {
                 result = LinkBoxEnums.ERROR_NO_RESPONSE.getNumber();
             } else {
-                result = checkResponse(command, buffer.toString());
+                String raw = buffer.toString(StandardCharsets.ISO_8859_1);
+                result = dispatchResponse(command, raw);
             }
 
             if (wait > 0) {
@@ -1100,362 +1978,53 @@ public final class LinkBoxClient {
                     exceptionCaught(ex);
                 }
             }
-        } catch (IOException | NullPointerException ex) {
-            exceptionCaught(ex);
+        } catch (IOException ex) {
+            exceptionCaught(new IOException(I18N.get("capai.io.writeFailed", command), ex));
+            if (isWorkConnection) {
+                handleWorkConnectionLost();
+            }
+            result = LinkBoxEnums.ERROR_EXCEPTION.getNumber();
         }
         return result;
     }
 
-    synchronized private int checkResponse(String command, String response) {
-        int errorCode;
-        String ipAddress = null;
-        Integer unitNumber = null;
-        Integer portNumber = null;
-        Integer ipAddress1 = null;
-        String status = null;
-
-        try {
-        if (response.startsWith("PortClose")) {
-            switch (response.length()) {
-                case 11:
-                    errorCode = Integer.parseInt(response.substring(9, 11), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("GetPortInfo")) {
-            switch (response.length()) {
-                case 13:
-                    errorCode = Integer.parseInt(response.substring(11, 13), 16);
-                    break;
-                case 21:
-                    errorCode = Integer.parseInt(response.substring(11, 13), 16);
-                    ipAddress = response.substring(13, 21);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("Connect")) {
-            switch (response.length()) {
-                case 9:
-                    errorCode = Integer.parseInt(response.substring(7, 9), 16);
-                    break;
-                case 13:
-                    errorCode = Integer.parseInt(response.substring(7, 9), 16);
-                    clientPort_ = Integer.parseInt(response.substring(9, 13), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("Disconnect")) {
-            switch (response.length()) {
-                case 12:
-                    errorCode = Integer.parseInt(response.substring(10, 12), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("InitAK")) {
-            switch (response.length()) {
-                case 8:
-                    errorCode = Integer.parseInt(response.substring(6, 8), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("Mnt")) {
-            switch (response.length()) {
-                case 5:
-                    errorCode = Integer.parseInt(response.substring(3, 5), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("AddrAK")) {
-            switch (response.length()) {
-                case 8:
-                    errorCode = Integer.parseInt(response.substring(6, 8), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("SetAutoATT")) {
-            switch (response.length()) {
-                case 12:
-                    errorCode = Integer.parseInt(response.substring(10, 12), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("ClearAutoATT")) {
-            switch (response.length()) {
-                case 14:
-                    errorCode = Integer.parseInt(response.substring(12, 14), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("SetL1")) {
-            switch (response.length()) {
-                case 7:
-                    errorCode = Integer.parseInt(response.substring(5, 7), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("GetAK")) {
-            switch (response.length()) {
-                case 8:
-                    errorCode = Integer.parseInt(response.substring(5, 7), 16);
-                    status = response.substring(7, 8);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-            // ※追加予定(自動応答モード以外)
-        } else if (response.startsWith("StartDev")) {
-            switch (response.length()) {
-                case 10:
-                    errorCode = Integer.parseInt(response.substring(8, 10), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("DemoAK")) {
-            switch (response.length()) {
-                case 8:
-                    errorCode = Integer.parseInt(response.substring(6, 8), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("ClearAK")) {
-            switch (response.length()) {
-                case 9:
-                    errorCode = Integer.parseInt(response.substring(7, 9), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("Lock")) {
-            switch (response.length()) {
-                case 6:
-                    errorCode = Integer.parseInt(response.substring(4, 6), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("UnLock")) {
-            switch (response.length()) {
-                case 8:
-                    errorCode = Integer.parseInt(response.substring(6, 8), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("GetLock")) {
-            switch (response.length()) {
-                case 9:
-                    errorCode = Integer.parseInt(response.substring(7, 9), 16);
-                    break;
-                case 25:
-                    errorCode = Integer.parseInt(response.substring(7, 9), 16);
-                    unitNumber = Integer.parseInt(response.substring(9, 13), 10);
-                    ipAddress = response.substring(13, 21);
-                    portNumber = Integer.parseInt(response.substring(21, 25), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("ClearLock")) {
-            switch (response.length()) {
-                case 11:
-                    errorCode = Integer.parseInt(response.substring(9, 11), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("GetErrCode")) {
-            switch (response.length()) {
-                case 13:
-                    ipAddress1 = Integer.parseInt(response.substring(10, 11), 10);
-                    errorCode = Integer.parseInt(response.substring(11, 13), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("ClearErrCode")) {
-            switch (response.length()) {
-                case 14:
-                    errorCode = Integer.parseInt(response.substring(12, 14), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("SetIPAddr")) {
-            switch (response.length()) {
-                case 11:
-                    errorCode = Integer.parseInt(response.substring(9, 11), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("SetHostAddr")) {
-            switch (response.length()) {
-                case 13:
-                    errorCode = Integer.parseInt(response.substring(11, 13), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else if (response.startsWith("Reboot")) {
-            switch (response.length()) {
-                case 8:
-                    errorCode = Integer.parseInt(response.substring(6, 8), 16);
-                    break;
-                case 15:
-                    errorCode = Integer.parseInt(response.substring(13, 15), 16);
-                    break;
-                default:
-                    errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-                    break;
-            }
-        } else {
-            errorCode = LinkBoxEnums.ERROR_REQUEST.getNumber();
+    private synchronized int dispatchResponse(String command, String raw) {
+        LinkBoxResponse parsed = LinkBoxResponseParser.parse(command, raw);
+        lastResponse_ = parsed;
+        if ("Connect".equalsIgnoreCase(command) && (parsed.getPortNumber() != null)) {
+            clientPort_ = parsed.getPortNumber();
         }
-        } catch (NumberFormatException ex) {
-            errorCode = LinkBoxEnums.ERROR_REQUEST_DATA.getNumber();
-        }
-
         for (LinkBoxClientListener listener : eventListenerList_.getListeners(LinkBoxClientListener.class)) {
-            listener.responseLinkBoxClient(command, response, errorCode, ipAddress, unitNumber, portNumber, ipAddress1,
-                    status);
+            if (listener.prefersRichResponse()) {
+                listener.responseLinkBoxClient(parsed);
+            } else {
+                listener.responseLinkBoxClient(
+                        command,
+                        raw,
+                        parsed.getErrorCode(),
+                        parsed.getIpAddress(),
+                        parsed.getUnitNumber(),
+                        parsed.getPortNumber(),
+                        parsed.getIpAddress1(),
+                        parsed.getStatus());
+            }
         }
-        return errorCode;
+        return parsed.getErrorCode();
     }
 
     private boolean checkErrorCode(int errorCode) {
-        return checkErrorCode(errorCode, LinkBoxEnums.ERROR_NONE.getNumber());
+        return checkErrorCode(errorCode, -1);
     }
 
-    private boolean checkErrorCode(int errorCode, int nonErrorCode) {
-        if (errorCode == nonErrorCode) {
+    private boolean checkErrorCode(int errorCode, int alternateOkCode) {
+        if ((errorCode == LinkBoxEnums.ERROR_NONE.getNumber())
+                || ((alternateOkCode >= 0) && (errorCode == alternateOkCode))) {
             return true;
         }
-
-        String message;
-
-        if (errorCode == LinkBoxEnums.ERROR_DEVICE_REGISTER.getNumber()) {
-            message = CapAiSystemEnums.DEVICE_REGISTRATION_EXECUTION.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_ZERO_ADDRESS.getNumber()) {
-            message = CapAiSystemEnums.NO_0_ADDRESSING.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_WILDCARD_ADDRESS.getNumber()) {
-            message = CapAiSystemEnums.WILD_CARD_ADDRESSING.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_DEVICE_LOCKED.getNumber()) {
-            message = CapAiSystemEnums.SPECIFY_LOCKED_EQUIPMENT.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_DEVICE_PARTLY_LOCKED.getNumber()) {
-            message = CapAiSystemEnums.SPECIFY_PART_LOCKED_EQUIPMENT.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_NOT_CONNECTED.getNumber()) {
-            message = CapAiSystemEnums.DISCONNECTED.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_DUPLICATE_CONNECTION.getNumber()) {
-            message = CapAiSystemEnums.OVERLAPPING_CONNECTION.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_CONNECTIONS_OVER.getNumber()) {
-            message = CapAiSystemEnums.OVER_CONNECTIONS.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_DEVICE_ADDRESS.getNumber()) {
-            message = CapAiSystemEnums.ABNORMAL_EQUIPMENT_ADDRESS.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_DEVICE_MAINTENANCE.getNumber()) {
-            message = CapAiSystemEnums.SPECIFY_DURING_MAINTENANCE_EQUIPMENT.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_DEVICE_WORKING.getNumber()) {
-            message = CapAiSystemEnums.SPECIFY_WORK_ORDERS_EQUIPMENT.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_DEVICE_OPENING.getNumber()) {
-            message = CapAiSystemEnums.SPECIFY_OPEN_EQUIPMENT.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_POLLING_ADDRESS.getNumber()) {
-            message = CapAiSystemEnums.ABNORMAL_POLLING_RESPONSE_ADDRESS.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_BARCODE_READER.getNumber()) {
-            message = CapAiSystemEnums.ABNORMAL_BARCODE_READER_INTERFACE.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_STATUS.getNumber()) {
-            message = CapAiSystemEnums.STATUS_ERROR.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_ADDRESSING.getNumber()) {
-            message = CapAiSystemEnums.ABNORMAL_ADDRESSING.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_LOCAL_TIMEOUT.getNumber()) {
-            message = CapAiSystemEnums.LOCAL_COMMUNICATION_RECEIVE_TIMEOUT.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_LOCAL_INTERRUPT.getNumber()) {
-            message = CapAiSystemEnums.LOCAL_COMMUNICATION_ERROR_INTERRUPT_OCCURS.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_LOCAL_BCC.getNumber()) {
-            message = CapAiSystemEnums.LOCAL_COMMUNICATION_ABNORMAL_BCC.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_LOCAL_FORMAT.getNumber()) {
-            message = CapAiSystemEnums.LOCAL_COMMUNICATION_ABNORMAL_RECEPTION_DENBUN_FORMAT.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_LOCAL_STATUS.getNumber()) {
-            message = CapAiSystemEnums.LOCAL_COMMUNICATION_ANN_CIRCUIT_STATUS_ERROR.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_HOST_NO_FREE_PORT.getNumber()) {
-            message = CapAiSystemEnums.HOST_COMMUNICATION_NO_FREE_CONNECTION_PORT.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_HOST_INVALID_COMMAND.getNumber()) {
-            message = CapAiSystemEnums.HOST_COMMUNICATION_DISABLE_COMMAND.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_HOST_COMMAND_PARAMETER.getNumber()) {
-            message = CapAiSystemEnums.HOST_COMMUNICATION_COMMAND_PARAMETER_ERROR.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_HOST_INVALID_IP.getNumber()) {
-            message = CapAiSystemEnums.HOST_COMMUNICATION_INVALID_HOST_IP.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_NOT_HOST_COMMAND.getNumber()) {
-            message = CapAiSystemEnums.HOST_COMMAND_NOT_EXECUTABLE.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_HOST_NOT_AKATT.getNumber()) {
-            message = CapAiSystemEnums.HOST_COMMUNICATION_AKATT_NOT_ACCEPTED.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_HOST_SOCKET.getNumber()) {
-            message = CapAiSystemEnums.HOST_COMMUNICATION_SOCKET_CONNECTION_ERROR.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_LOCAL_CH1_OVERCURRENT.getNumber()) {
-            message = CapAiSystemEnums.LOCAL_COMMUNICATION_CH1_OVERCURRENT.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_LOCAL_CH2_OVERCURRENT.getNumber()) {
-            message = CapAiSystemEnums.LOCAL_COMMUNICATION_CH2_OVERCURRENT.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_LOCAL_CH3_OVERCURRENT.getNumber()) {
-            message = CapAiSystemEnums.LOCAL_COMMUNICATION_CH3_OVERCURRENT.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_LOCAL_CH4_OVERCURRENT.getNumber()) {
-            message = CapAiSystemEnums.LOCAL_COMMUNICATION_CH4_OVERCURRENT.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_LOCAL_CH5_OVERCURRENT.getNumber()) {
-            message = CapAiSystemEnums.LOCAL_COMMUNICATION_CH5_OVERCURRENT.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_LOCAL_CH6_OVERCURRENT.getNumber()) {
-            message = CapAiSystemEnums.LOCAL_COMMUNICATION_CH6_OVERCURRENT.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_AUTO_MODE_OPERATION.getNumber()) {
-            message = CapAiSystemEnums.OPERATION_AUTOMATIC_COMMUNICATION_MODE.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_DUPLICATE_CONTROL1.getNumber()) {
-            message = CapAiSystemEnums.DUPLICATION_CONTROL_1.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_DUPLICATE_CONTROL2.getNumber()) {
-            message = CapAiSystemEnums.DUPLICATION_CONTROL_2.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_CONTROL_DISABLED1.getNumber()) {
-            message = CapAiSystemEnums.INVALID_CONTROL_1.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_CONTROL_DISABLED2.getNumber()) {
-            message = CapAiSystemEnums.INVALID_CONTROL_2.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_HOST_DISCONNECTION.getNumber()) {
-            message = CapAiSystemEnums.HOST_COMMUNICATION_FORCED_DISCONNECTION.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_REQUEST.getNumber()) {
-            message = CapAiSystemEnums.ABNORMAL_REQUEST_RECEIVING.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_REQUEST_DATA.getNumber()) {
-            message = CapAiSystemEnums.REQUEST_SENDING_RECEIVING_DATA_ERROR.toString();
-        } else if (errorCode == LinkBoxEnums.ERROR_NO_RESPONSE.getNumber()) {
-            message = CapAiSystemEnums.NO_RESPONSE.toString();
-        } else {
-            message = "???";
+        if (errorCode == LinkBoxEnums.ERROR_EXCEPTION.getNumber()) {
+            return false;
         }
+        String message = LinkBoxProtocol.errorMessage(errorCode);
         for (LinkBoxClientListener listener : eventListenerList_.getListeners(LinkBoxClientListener.class)) {
             listener.errorLinkBoxClient(errorCode, message);
         }
