@@ -19,18 +19,18 @@ Modular plug-ins and shared libraries for the `WebViewer` in [DecoTofu](https://
 
 ## Overview / 概要
 
-* **WebPlugins** comprises **13 shaded plug-in modules** and **4 unshaded support libraries** built cleanly as Maven submodules ([pom.xml](pom.xml)).
-* **WebPlugins** は **13 個の shaded プラグインモジュール** と **4 個の共通サポートライブラリ** で構成されています（[pom.xml](pom.xml)）。
+* **WebPlugins** comprises **14 shaded plug-in modules** and **4 unshaded support libraries** built cleanly as Maven submodules ([pom.xml](pom.xml)).
+* **WebPlugins** は **14 個の shaded プラグインモジュール** と **4 個の共通サポートライブラリ** で構成されています（[pom.xml](pom.xml)）。
 * DevTools (`Dbg` / `window.dbg`) has been integrated directly into [DecoTofu](https://github.com/mizoguch-ken/DecoTofu) as a built-in feature.
   * 開発者ツール（`Dbg` / `window.dbg`）は [DecoTofu](https://github.com/mizoguch-ken/DecoTofu) 本体へ組み込まれました。
-* Every plug-in exposes a dedicated **`JsApi` facade** to trusted page JavaScript under `window.<objectName>`, keeping host lifecycle callbacks (`initialize`, `state`, `close`, `stage`, etc.) isolated from scripts, participating explicitly in popup windows via **`WebViewerPlugin.PopupPolicy`**, and providing **`<plugin>.licenses()`** (plus **`lastError()`** / **`status()`** diagnostics across the plug-in suite; `CapAiClient`, `CapAiServer`, and `Serial` additionally support arbitrary named instances via **`create(id)` / `create()` / `get(id)` / `has(id)` / `list()` / `remove(id)` / `closeAll()`**).
-* 各プラグインは専用の **`JsApi` ファサード** を通じて信頼済みページの `window.<オブジェクト名>` へ安全に API を公開し、ホスト用メソッドをスクリプトから隔離します。また **`PopupPolicy`** によるポップアップ分離・共有制御および **`licenses()`**（さらに **`lastError()`** / **`status()`** 診断）を備えています（`CapAiClient`・`CapAiServer`・`Serial` は **`create(id)` / `create()` / `get(id)` / `has(id)` / `list()` / `remove(id)` / `closeAll()`** による複数インスタンス生成にも対応しています）。
+* Every plug-in exposes a dedicated **`JsApi` facade** to trusted page JavaScript under `window.<objectName>`, keeping host lifecycle callbacks (`initialize`, `state`, `close`, `stage`, etc.) isolated from scripts, participating explicitly in popup windows via **`WebViewerPlugin.PopupPolicy`**, and providing **`<plugin>.licenses()`** (plus **`lastError()`** / **`status()`** diagnostics across the plug-in suite; `CapAiClient`, `CapAiServer`, `NcSim`, and `Serial` additionally support arbitrary named instances via **`create(id)` / `create()` / `get(id)` / `has(id)` / `list()` / `remove(id)` / `closeAll()`**).
+* 各プラグインは専用の **`JsApi` ファサード** を通じて信頼済みページの `window.<オブジェクト名>` へ安全に API を公開し、ホスト用メソッドをスクリプトから隔離します。また **`PopupPolicy`** によるポップアップ分離・共有制御および **`licenses()`**（さらに **`lastError()`** / **`status()`** 診断）を備えています（`CapAiClient`・`CapAiServer`・`NcSim`・`Serial` は **`create(id)` / `create()` / `get(id)` / `has(id)` / `list()` / `remove(id)` / `closeAll()`** による複数インスタンス生成にも対応しています）。
 
 ---
 
 ## Modules / モジュール一覧
 
-### Plug-ins / プラグイン (13 Shaded Modules)
+### Plug-ins / プラグイン (14 Shaded Modules)
 
 Built as self-contained shaded JARs (`<Module>/target/<Module>.jar`, no version suffix in filename) and deployed into `DecoTofu`'s `web/plugins/` folder.
 
@@ -41,6 +41,7 @@ Built as self-contained shaded JARs (`<Module>/target/<Module>.jar`, no version 
 | **Db** | `Db.jar` | `db` | `ISOLATED` | Local-origin-gated JDBC database client & parameterized queries / JDBC 接続・SQL 実行 | [Db](Db/README.md) |
 | **File** | `File.jar` | `file` | `ISOLATED` | Sandboxed local file, directory, Base64, streaming reader/writer & file dialogs / Web 配下ファイル操作 | [File](File/README.md) |
 | **Ftp** | `Ftp.jar` | `ftp` | `ISOLATED` | FTP & explicit/implicit FTPS client (Apache Commons Net) / FTP・FTPS クライアント | [Ftp](Ftp/README.md) |
+| **NcSim** | `NcSim.jar` | `ncsim` | `ISOLATED` | Multi-template NC simulator, mutual converter (Fanuc/ISO/Siemens/Heidenhain/Okuma/HOMAG/Biesse/SCM), virtual controller & 2D/3D viewer (`create(id)`) / マルチNCシミュレータ・相互変換・仮想コントローラ・2D/3D ビューア | [NcSim](NcSim/README.md) |
 | **Jasper** | `Jasper.jar` | `jasper` | `ISOLATED` | Local-origin-gated & filter-hardened JasperReports compiler, renderer, printer & exporter / JasperReports 帳票生成・印刷 | [Jasper](Jasper/README.md) |
 | **Llm** | `Llm.jar` | `llm` | `ISOLATED` | Local `LlmCore` Transformer, 3-tier CLS continual learning & memory, multi-provider SSE remote APIs, sessions, RAG & tasks / ローカル LLM・継続学習・RAG・外部 API | [Llm](Llm/README.md) |
 | **Office** | `Office.jar` | `office` | `ISOLATED` | Sandboxed `.xlsx`/`.xlsm`/`.xls`(RO) / `.docx`/`.docm` / `.pptx`/`.pptm`, CSV, Agile encryption, VBA macro inspection/COM automation, templates & 41 `office_*` tools (`Apache POI`) / Excel・Word・PowerPoint 操作・暗号化・VBA マクロ・テンプレート・41種ツール | [Office](Office/README.md) |
@@ -84,7 +85,7 @@ Unshaded plain JARs. `PluginApi` is supplied by the host `WebViewer` (`<scope>pr
   * **`JsApi` カプセル化**: 全プラグインが `jsApi()` を実装し、ライフサイクル管理メソッドやホスト参照をスクリプトから隠蔽しています。
 * **Local-Origin Enforcement (`isLocalOrigin()`)**: High-privilege plug-ins that dynamically load code, deserialize templates, or drive desktop Office COM automation (**`Db`** driver JARs; **`Jasper`** `.jrxml` / `.jasper` templates + `ObjectInputFilter` allowlist deserialization; **`Office`** desktop COM macro execution/injection, PDF/format conversion & printing) reject calls when displayed in a remote/HTTP(S) page.
   * **ローカルオリジン限定ガード (`isLocalOrigin()`)**: JDBC ドライバ動的ロード（`Db`）、レポートテンプレート・デシリアライズ処理（`Jasper`、`ObjectInputFilter` ホワイトリスト併用）、およびデスクトップ Office COM マクロ実行・注入・PDF変換・印刷（`Office`）は、ローカル `file://` ページ以外では拒否されます。
-* **Path Sandboxing (`SandboxPath`)**: File paths in `File`, `Ftp` (local paths), `Jasper`, `Llm`, `Office`, `Printer`, and `WebAuto` canonicalize and verify ancestor symlinks so traversal (`..`) outside `webPath()` is blocked.
+* **Path Sandboxing (`SandboxPath`)**: File paths in `File`, `Ftp` (local paths), `NcSim`, `Jasper`, `Llm`, `Office`, `Printer`, and `WebAuto` canonicalize and verify ancestor symlinks so traversal (`..`) outside `webPath()` is blocked.
   * **パスサンドボックス (`SandboxPath`)**: `webPath()` 外へのアクセスやシンボリックリンク脱出を防止します。
 * **JavaScript Injection Prevention (`ScriptFunction` & `ScriptValue`)**: Callback names in `setNotify*` / `onEvent` must match strict JS identifier paths (`ScriptFunction.isValid`), and string payloads are escaped and length-bounded (`ScriptValue`).
 * **Bounded Queues & Payloads**:
@@ -96,8 +97,8 @@ Unshaded plain JARs. `PluginApi` is supplied by the host `WebViewer` (`<scope>pr
 
 ## Internationalization & Theme Sync / 多言語対応・テーマ同期
 
-* **Bilingual Support (`en` / `ja`)**: All modules (`PluginKit`, `CapAiCommon`, `LlmCore`, and all 13 plug-ins) ship UTF-8 English and Japanese bundles (`PluginI18n`), resolving `-Ddecotofu.language`, `WebViewerPlugin.locale()`, and OS display locale. Runtime updates dispatch via `onLanguageChanged(Locale)` (`LicenseDialog`, `WebCam` window, `WebAuto`).
-* **Light / Dark Theme Sync (`PluginTheme`)**: `PluginTheme` provides built-in `plugin-light.css` and `plugin-dark.css` stylesheets and synchronizes open `LicenseDialog`s, `WebCam` preview stage, and `WebAuto` via `WebViewerPlugin.onThemeChanged(String)`.
+* **Bilingual Support (`en` / `ja`)**: All modules (`PluginKit`, `CapAiCommon`, `LlmCore`, and all 14 plug-ins) ship UTF-8 English and Japanese bundles (`PluginI18n`), resolving `-Ddecotofu.language`, `WebViewerPlugin.locale()`, and OS display locale. Runtime updates dispatch via `onLanguageChanged(Locale)` (`LicenseDialog`, `NcSim` viewer, `WebCam` window, `WebAuto`).
+* **Light / Dark Theme Sync (`PluginTheme`)**: `PluginTheme` provides built-in `plugin-light.css` and `plugin-dark.css` stylesheets and synchronizes open `LicenseDialog`s, `NcSim` viewer, `WebCam` preview stage, and `WebAuto` via `WebViewerPlugin.onThemeChanged(String)`.
 
 ---
 
