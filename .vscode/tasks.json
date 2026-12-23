@@ -1,0 +1,238 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "WebPlugins: Compile",
+            "type": "process",
+            "command": "${workspaceFolder}/../apache-maven-3.9.15/bin/mvn.cmd",
+            "args": ["compile"],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "JAVA_HOME": "C:\\Program Files\\BellSoft\\LibericaJDK-21-Full"
+                }
+            },
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": {
+                "owner": "maven-javac",
+                "fileLocation": ["absolute"],
+                "pattern": {
+                    "regexp": "^\\[(ERROR|WARNING)\\] /?([A-Za-z]:[^:]+):\\[(\\d+),(\\d+)\\] (.*)$",
+                    "severity": 1,
+                    "file": 2,
+                    "line": 3,
+                    "column": 4,
+                    "message": 5
+                }
+            }
+        },
+        {
+            "label": "WebPlugins: Test Compile",
+            "type": "process",
+            "command": "${workspaceFolder}/../apache-maven-3.9.15/bin/mvn.cmd",
+            "args": ["test-compile"],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "JAVA_HOME": "C:\\Program Files\\BellSoft\\LibericaJDK-21-Full"
+                }
+            },
+            "group": "build",
+            "problemMatcher": {
+                "owner": "maven-javac",
+                "fileLocation": ["absolute"],
+                "pattern": {
+                    "regexp": "^\\[(ERROR|WARNING)\\] /?([A-Za-z]:[^:]+):\\[(\\d+),(\\d+)\\] (.*)$",
+                    "severity": 1,
+                    "file": 2,
+                    "line": 3,
+                    "column": 4,
+                    "message": 5
+                }
+            }
+        },
+        {
+            "label": "WebPlugins: Package (All JARs)",
+            "type": "process",
+            "command": "${workspaceFolder}/../apache-maven-3.9.15/bin/mvn.cmd",
+            "args": ["package", "-DskipTests"],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "JAVA_HOME": "C:\\Program Files\\BellSoft\\LibericaJDK-21-Full"
+                }
+            },
+            "group": "build",
+            "problemMatcher": {
+                "owner": "maven-javac",
+                "fileLocation": ["absolute"],
+                "pattern": {
+                    "regexp": "^\\[(ERROR|WARNING)\\] /?([A-Za-z]:[^:]+):\\[(\\d+),(\\d+)\\] (.*)$",
+                    "severity": 1,
+                    "file": 2,
+                    "line": 3,
+                    "column": 4,
+                    "message": 5
+                }
+            }
+        },
+        {
+            "label": "WebPlugins: Clean & Package (All JARs)",
+            "type": "process",
+            "command": "${workspaceFolder}/../apache-maven-3.9.15/bin/mvn.cmd",
+            "args": ["clean", "package", "-DskipTests"],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "JAVA_HOME": "C:\\Program Files\\BellSoft\\LibericaJDK-21-Full"
+                }
+            },
+            "group": "build",
+            "problemMatcher": {
+                "owner": "maven-javac",
+                "fileLocation": ["absolute"],
+                "pattern": {
+                    "regexp": "^\\[(ERROR|WARNING)\\] /?([A-Za-z]:[^:]+):\\[(\\d+),(\\d+)\\] (.*)$",
+                    "severity": 1,
+                    "file": 2,
+                    "line": 3,
+                    "column": 4,
+                    "message": 5
+                }
+            }
+        },
+        {
+            "label": "WebPlugins: Test",
+            "type": "process",
+            "command": "${workspaceFolder}/../apache-maven-3.9.15/bin/mvn.cmd",
+            "args": ["test"],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "JAVA_HOME": "C:\\Program Files\\BellSoft\\LibericaJDK-21-Full"
+                }
+            },
+            "group": {
+                "kind": "test",
+                "isDefault": true
+            },
+            "problemMatcher": {
+                "owner": "maven-javac",
+                "fileLocation": ["absolute"],
+                "pattern": {
+                    "regexp": "^\\[(ERROR|WARNING)\\] /?([A-Za-z]:[^:]+):\\[(\\d+),(\\d+)\\] (.*)$",
+                    "severity": 1,
+                    "file": 2,
+                    "line": 3,
+                    "column": 4,
+                    "message": 5
+                }
+            }
+        },
+        {
+            "label": "WebPlugins: Compile Module",
+            "type": "process",
+            "command": "${workspaceFolder}/../apache-maven-3.9.15/bin/mvn.cmd",
+            "args": ["-pl", "${input:webPluginModule}", "-am", "compile"],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "JAVA_HOME": "C:\\Program Files\\BellSoft\\LibericaJDK-21-Full"
+                }
+            },
+            "group": "build",
+            "problemMatcher": {
+                "owner": "maven-javac",
+                "fileLocation": ["absolute"],
+                "pattern": {
+                    "regexp": "^\\[(ERROR|WARNING)\\] /?([A-Za-z]:[^:]+):\\[(\\d+),(\\d+)\\] (.*)$",
+                    "severity": 1,
+                    "file": 2,
+                    "line": 3,
+                    "column": 4,
+                    "message": 5
+                }
+            }
+        },
+        {
+            "label": "WebPlugins: Package Module (JAR)",
+            "type": "process",
+            "command": "${workspaceFolder}/../apache-maven-3.9.15/bin/mvn.cmd",
+            "args": ["-pl", "${input:webPluginModule}", "-am", "package", "-DskipTests"],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "JAVA_HOME": "C:\\Program Files\\BellSoft\\LibericaJDK-21-Full"
+                }
+            },
+            "group": "build",
+            "problemMatcher": {
+                "owner": "maven-javac",
+                "fileLocation": ["absolute"],
+                "pattern": {
+                    "regexp": "^\\[(ERROR|WARNING)\\] /?([A-Za-z]:[^:]+):\\[(\\d+),(\\d+)\\] (.*)$",
+                    "severity": 1,
+                    "file": 2,
+                    "line": 3,
+                    "column": 4,
+                    "message": 5
+                }
+            }
+        },
+        {
+            "label": "WebPlugins: Test Module",
+            "type": "process",
+            "command": "${workspaceFolder}/../apache-maven-3.9.15/bin/mvn.cmd",
+            "args": ["-pl", "${input:webPluginModule}", "-am", "test"],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "JAVA_HOME": "C:\\Program Files\\BellSoft\\LibericaJDK-21-Full"
+                }
+            },
+            "group": "test",
+            "problemMatcher": {
+                "owner": "maven-javac",
+                "fileLocation": ["absolute"],
+                "pattern": {
+                    "regexp": "^\\[(ERROR|WARNING)\\] /?([A-Za-z]:[^:]+):\\[(\\d+),(\\d+)\\] (.*)$",
+                    "severity": 1,
+                    "file": 2,
+                    "line": 3,
+                    "column": 4,
+                    "message": 5
+                }
+            }
+        }
+    ],
+    "inputs": [
+        {
+            "id": "webPluginModule",
+            "type": "pickString",
+            "description": "Select WebPlugins module",
+            "options": [
+                "PluginApi",
+                "PluginKit",
+                "CapAiCommon",
+                "CapAiClient",
+                "CapAiServer",
+                "Db",
+                "File",
+                "Ftp",
+                "NcSim",
+                "Jasper",
+                "LlmCore",
+                "Llm",
+                "Office",
+                "OnlineArt",
+                "Printer",
+                "Serial",
+                "WebAuto",
+                "WebCam"
+            ]
+        }
+    ]
+}

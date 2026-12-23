@@ -1,0 +1,23 @@
+{
+    "java.configuration.updateBuildConfiguration": "automatic",
+    "java.jdt.ls.java.home": "C:\\Program Files\\BellSoft\\LibericaJDK-21-Full",
+    "java.configuration.runtimes": [
+        {
+            "name": "JavaSE-21",
+            "path": "C:\\Program Files\\BellSoft\\LibericaJDK-21-Full",
+            "default": true
+        }
+    ],
+    "java.import.maven.enabled": true,
+    "java.import.gradle.enabled": false,
+    "maven.executable.path": "${workspaceFolder}/../apache-maven-3.9.15/bin/mvn.cmd",
+    "maven.terminal.useJavaHome": true,
+    "java.test.config": {
+        "vmArgs": [
+            "--add-modules",
+            "javafx.base,javafx.controls,javafx.graphics,javafx.web,javafx.fxml,javafx.swing",
+            "-Duser.language=en",
+            "-Duser.country=US"
+        ]
+    }
+}
