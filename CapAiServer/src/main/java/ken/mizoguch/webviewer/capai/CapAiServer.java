@@ -29,6 +29,7 @@ import ken.mizoguch.webviewer.plugin.kit.ScriptValue;
 public class CapAiServer extends PluginSupport implements LinkBoxServerListener {
 
     private static final String FUNCTION_NAME = "capaiserver";
+    public static final String PROPERTY_ALLOW_REMOTE_ORIGIN = "decotofu.capaiserver.allowRemoteOrigin";
     private static final int SCRIPT_MAX_LENGTH = 65536;
     private static final PluginI18n.Bundle I18N = PluginI18n.bundle(CapAiServer.class);
 
@@ -280,7 +281,18 @@ public class CapAiServer extends PluginSupport implements LinkBoxServerListener 
         return true;
     }
 
+    private boolean requireLocalOrigin() {
+        if (isLocalOrigin() || Boolean.getBoolean(PROPERTY_ALLOW_REMOTE_ORIGIN)) {
+            return true;
+        }
+        logError(I18N.get(this, "capaiserver.origin.remoteBlocked"));
+        return false;
+    }
+
     public Boolean openLinkBoxServer() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxServer_.isServerRunning()) {
             syncServerListener();
             if (linkBoxServer_.getState() == State.READY) {

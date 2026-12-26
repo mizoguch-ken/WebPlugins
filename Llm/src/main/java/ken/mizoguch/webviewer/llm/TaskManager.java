@@ -168,6 +168,9 @@ final class TaskManager {
     }
 
     private void recordOutcomeLocked(ActiveTask task, TaskRecord record, String payloadJson) {
+        if (closed_) {
+            return;
+        }
         history_.put(task.taskId_, record);
         latestResult_ = payloadJson;
         if (LANE_LOCAL.equals(task.lane_)) {
@@ -266,7 +269,9 @@ final class TaskManager {
     }
 
     void clearLocalResult() {
-        lastLocalResult_ = null;
+        synchronized (stateLock_) {
+            lastLocalResult_ = null;
+        }
     }
 
     String latestResult() {
@@ -357,9 +362,9 @@ final class TaskManager {
             }
             activeTasks_.clear();
             localTask_ = null;
+            latestResult_ = null;
+            lastLocalResult_ = null;
         }
-        latestResult_ = null;
-        lastLocalResult_ = null;
     }
 
     private static final class ActiveTask {

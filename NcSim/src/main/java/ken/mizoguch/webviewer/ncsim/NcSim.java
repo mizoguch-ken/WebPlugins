@@ -8,8 +8,10 @@ import com.google.gson.JsonParser;
 import com.google.gson.JsonSyntaxException;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -457,7 +459,7 @@ public class NcSim extends PluginSupport {
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            Files.writeString(resolved, gson_.toJson(tpl.toJsonObject()), StandardCharsets.UTF_8);
+            atomicWriteString(resolved, gson_.toJson(tpl.toJsonObject()));
             clearError();
             return true;
         } catch (IOException ex) {
@@ -2122,13 +2124,43 @@ public class NcSim extends PluginSupport {
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            Files.writeString(resolved, json, StandardCharsets.UTF_8);
+            atomicWriteString(resolved, json);
             settingsManager_.markSaved(snap);
             clearError();
             return true;
         } catch (IOException ex) {
             recordError(I18N.get(this, "gcode.error.io", ex.getMessage()));
             return false;
+        }
+    }
+
+    static void atomicWriteString(Path target, String content) throws IOException {
+        Path normalized = target.toAbsolutePath().normalize();
+        Path parent = normalized.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        String baseName = (normalized.getFileName() != null) ? normalized.getFileName().toString() : "ncsim";
+        Path temp = Files.createTempFile((parent != null) ? parent : Path.of("."), "." + baseName + ".", ".tmp");
+        boolean moved = false;
+        try {
+            Files.writeString(temp, (content != null) ? content : "", StandardCharsets.UTF_8);
+            if (Files.isSymbolicLink(normalized)) {
+                throw new IOException("Refusing to overwrite symbolic link: " + normalized);
+            }
+            try {
+                Files.move(temp, normalized, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException ex) {
+                Files.move(temp, normalized, StandardCopyOption.REPLACE_EXISTING);
+            }
+            moved = true;
+        } finally {
+            if (!moved) {
+                try {
+                    Files.deleteIfExists(temp);
+                } catch (IOException ignored) {
+                }
+            }
         }
     }
 
@@ -2767,7 +2799,37 @@ public class NcSim extends PluginSupport {
         public String exportSettings() { return NcSim.this.exportSettings(); }
         public Boolean importSettings(String json) { return NcSim.this.importSettings(json); }
         public Boolean saveSettingsFile(String path) { return NcSim.this.saveSettingsFile(path); }
-        public Boolean loadSettingsFile(String path) { return NcSim.this.loadSettingsFile(path); }
+        static void atomicWriteString(Path target, String content) throws IOException {
+        Path normalized = target.toAbsolutePath().normalize();
+        Path parent = normalized.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        String baseName = (normalized.getFileName() != null) ? normalized.getFileName().toString() : "ncsim";
+        Path temp = Files.createTempFile((parent != null) ? parent : Path.of("."), "." + baseName + ".", ".tmp");
+        boolean moved = false;
+        try {
+            Files.writeString(temp, (content != null) ? content : "", StandardCharsets.UTF_8);
+            if (Files.isSymbolicLink(normalized)) {
+                throw new IOException("Refusing to overwrite symbolic link: " + normalized);
+            }
+            try {
+                Files.move(temp, normalized, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException ex) {
+                Files.move(temp, normalized, StandardCopyOption.REPLACE_EXISTING);
+            }
+            moved = true;
+        } finally {
+            if (!moved) {
+                try {
+                    Files.deleteIfExists(temp);
+                } catch (IOException ignored) {
+                }
+            }
+        }
+    }
+
+    public Boolean loadSettingsFile(String path) { return NcSim.this.loadSettingsFile(path); }
         public Boolean saveDefaultSettings() { return NcSim.this.saveDefaultSettings(); }
         public Boolean loadDefaultSettings() { return NcSim.this.loadDefaultSettings(); }
         public Boolean restoreSavedSettings() { return NcSim.this.restoreSavedSettings(); }

@@ -2237,6 +2237,11 @@ public final class GCodeEngine {
             }
             int executed = 0;
             while ((executed < steps) && !liveCursor_.ended && (liveCursor_.pc < liveCursor_.activeLines.size())) {
+                if (checkLiveMacroLimitLocked(liveCursor_)) {
+                    alarmCode = liveCursor_.state.alarmCode();
+                    alarmMessage = liveCursor_.state.alarmMessage();
+                    break;
+                }
                 int beforeSeg = liveCursor_.segments.size();
                 liveCursor_.stopRequested = false;
                 liveCursor_.stopReason = "";
@@ -2299,6 +2304,9 @@ public final class GCodeEngine {
                 liveCursor_ = newEntryCursorLocked(template_);
                 while ((liveCursor_.stepCount < targetSteps) && !liveCursor_.ended
                         && (liveCursor_.pc < liveCursor_.activeLines.size())) {
+                    if (checkLiveMacroLimitLocked(liveCursor_)) {
+                        break;
+                    }
                     StepRecord rec = executeTrackedStepLocked(liveCursor_);
                     if (rec != null) {
                         liveCursor_.lastStepRecord = rec;
@@ -2325,6 +2333,8 @@ public final class GCodeEngine {
         MachineState snapshot;
         List<ToolpathSegment> newlyExecuted = new ArrayList<>();
         boolean completedNow = false;
+        Integer alarmCode = null;
+        String alarmMessage = null;
 
         synchronized (lock_) {
             if (sourceLines_.isEmpty()) {
@@ -2336,6 +2346,11 @@ public final class GCodeEngine {
                     resetWorkpieceLocked();
                 }
                 while (!liveCursor_.ended && (liveCursor_.pc < liveCursor_.activeLines.size())) {
+                    if (checkLiveMacroLimitLocked(liveCursor_)) {
+                        alarmCode = liveCursor_.state.alarmCode();
+                        alarmMessage = liveCursor_.state.alarmMessage();
+                        break;
+                    }
                     int nextNative = resolveDisplayLineLocked(liveCursor_, liveCursor_.pc);
                     if (nextNative > line) {
                         break;
@@ -2349,6 +2364,8 @@ public final class GCodeEngine {
                         newlyExecuted.add(liveCursor_.segments.get(i));
                     }
                     if (liveCursor_.state.status() == MachineState.ControllerStatus.ALARM) {
+                        alarmCode = liveCursor_.state.alarmCode();
+                        alarmMessage = liveCursor_.state.alarmMessage();
                         break;
                     }
                 }
@@ -2358,6 +2375,11 @@ public final class GCodeEngine {
                     resetWorkpieceLocked();
                 }
                 while (!liveCursor_.ended && (liveCursor_.pc < Math.min(line, liveCursor_.activeLines.size()))) {
+                    if (checkLiveMacroLimitLocked(liveCursor_)) {
+                        alarmCode = liveCursor_.state.alarmCode();
+                        alarmMessage = liveCursor_.state.alarmMessage();
+                        break;
+                    }
                     int beforeSeg = liveCursor_.segments.size();
                     StepRecord rec = executeTrackedStepLocked(liveCursor_);
                     if (rec != null) {
@@ -2367,6 +2389,8 @@ public final class GCodeEngine {
                         newlyExecuted.add(liveCursor_.segments.get(i));
                     }
                     if (liveCursor_.state.status() == MachineState.ControllerStatus.ALARM) {
+                        alarmCode = liveCursor_.state.alarmCode();
+                        alarmMessage = liveCursor_.state.alarmMessage();
                         break;
                     }
                 }
@@ -2385,6 +2409,9 @@ public final class GCodeEngine {
             listener_.onSegmentExecuted(seg);
         }
         listener_.onStateChanged(snapshot);
+        if (alarmCode != null) {
+            listener_.onAlarm(alarmCode, alarmMessage);
+        }
         if (completedNow) {
             listener_.onComplete(getSummary());
         }
@@ -3967,6 +3994,9 @@ public final class GCodeEngine {
                 && !cursor.inMemoryProgram && (execToNativeLine_ != null)
                 && (cursor.pc < cursor.activeLines.size())
                 && (resolveDisplayLineLocked(cursor, cursor.pc) == displayLine)) {
+            if (checkLiveMacroLimitLocked(cursor)) {
+                break;
+            }
             executeNextProgramLineLocked(cursor);
         }
 
@@ -3986,6 +4016,19 @@ public final class GCodeEngine {
                 stepProgId, stepProgNum, stepProgSource, stepCallStack);
         cursor.lastStepRecord = rec;
         return rec;
+    }
+
+    private boolean checkLiveMacroLimitLocked(ExecutionCursor cursor) {
+        if (cursor.macroSteps >= MAX_MACRO_STEPS) {
+            String msg = "Execution aborted after " + MAX_MACRO_STEPS + " blocks (infinite loop guard)";
+            int line = Math.min(Math.max(0, cursor.pc), Math.max(0, cursor.activeLines.size() - 1));
+            String raw = cursor.activeLines.isEmpty() ? "" : cursor.activeLines.get(line);
+            addDiagnosticLocked(cursor, line + 1, GCodeDiagnostic.Severity.ERROR, "LOOP_LIMIT", msg, raw);
+            cursor.state.setAlarm(2, msg);
+            cursor.ended = true;
+            return true;
+        }
+        return false;
     }
 
     private static void diffMaps(Map<Integer, Double> before, Map<Integer, Double> after,

@@ -89,4 +89,18 @@ public class SandboxPathTest {
         assertNull(SandboxPath.resolve(directory.resolve("outside-link"), null, "~/"));
         assertNull(SandboxPath.resolve(directory.resolve("outside-link").resolve("deep"), null, "file.txt"));
     }
+
+    @Test
+    public void aSymbolicLinkInsideSandboxResolvesToCanonicalRealPath() throws IOException {
+        Path targetDir = Files.createDirectories(directory.resolve("real"));
+        Path targetFile = targetDir.resolve("inside.txt");
+        Files.writeString(targetFile, "ok");
+        Path link = directory.resolve("inside-link");
+        try {
+            Files.createSymbolicLink(link, targetDir);
+        } catch (UnsupportedOperationException | IOException ex) {
+            Assumptions.assumeTrue(false, "symbolic links are not permitted: " + ex.getMessage());
+        }
+        assertEquals(targetFile.toRealPath(), SandboxPath.resolve(directory, null, "inside-link/inside.txt"));
+    }
 }

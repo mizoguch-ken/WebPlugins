@@ -821,6 +821,19 @@ class DbTest {
         Db detached = new Db();
         assertFalse(detached.isLocalOrigin());
         assertNull(detached.connect("plugins/lib/any.jar", "jdbc:fake:ok", "u", "p"));
+        assertNull(detached.query("SELECT 1"));
+        assertNull(detached.update("DELETE FROM t"));
+        assertEquals(Boolean.FALSE, detached.ping());
+
+        // Switching host to remote origin blocks queries/updates even after initialization
+        recorder.localOrigin = false;
+        try {
+            assertNull(db.query("SELECT 1"));
+            assertNull(db.update("DELETE FROM t"));
+            assertEquals(Boolean.FALSE, db.ping());
+        } finally {
+            recorder.localOrigin = true;
+        }
     }
 
     @Test

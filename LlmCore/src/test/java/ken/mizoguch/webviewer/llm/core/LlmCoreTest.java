@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -1655,6 +1656,71 @@ class LlmCoreTest {
             total -= Math.log(Math.max(row[tokens[position + 1]], 1e-9d));
         }
         return total / (length - 1);
+    }
+
+    @Test
+    void samplerLargestAndPickReturnNegativeOneForAllNaN() {
+        float[] allNan = new float[] { Float.NaN, Float.NaN, Float.NaN };
+        assertEquals(-1, Sampler.largest(allNan));
+        assertEquals(-1, new Sampler().pick(allNan));
+    }
+
+    @Test
+    void tensorBlocksJoinsAllTasksWhenTailThrows() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger completed = new java.util.concurrent.atomic.AtomicInteger(0);
+        int units = 4;
+        long values = Tensor.PART_VALUES * 4L;
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> Tensor.blocks(units, values, (from, to) -> {
+            if (to == units) {
+                throw new IllegalStateException("tail-boom");
+            }
+            try {
+                Thread.sleep(50L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            completed.addAndGet(to - from);
+        }));
+        assertEquals("tail-boom", ex.getMessage());
+        assertEquals(units - 1, completed.get(), "All non-tail tasks must finish before blocks() exits");
+    }
+
+    @Test
+    void transformerModelStepAndRestoreWeightsAreThreadSafe() throws Exception {
+        TransformerModel model = new TransformerModel(aModel());
+        float[][] saved = model.copyWeights();
+        int vocab = model.vocabulary();
+        java.util.concurrent.atomic.AtomicReference<Throwable> error = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        Thread reader = new Thread(() -> {
+            try {
+                start.await();
+                for (int i = 0; i < 40; i++) {
+                    TransformerModel.KvCache cache = model.newCache();
+                    float[] logits = model.step(i % vocab, 0, cache);
+                    assertEquals(vocab, logits.length);
+                }
+            } catch (Throwable t) {
+                error.compareAndSet(null, t);
+            }
+        });
+        Thread writer = new Thread(() -> {
+            try {
+                start.await();
+                for (int i = 0; i < 40; i++) {
+                    model.restoreWeights(vocab, saved);
+                    assertEquals(saved.length, model.copyWeights().length);
+                }
+            } catch (Throwable t) {
+                error.compareAndSet(null, t);
+            }
+        });
+        reader.start();
+        writer.start();
+        start.countDown();
+        reader.join(10_000L);
+        writer.join(10_000L);
+        assertNull(error.get(), () -> "Unexpected concurrency error: " + error.get());
     }
 }
 

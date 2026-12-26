@@ -81,16 +81,17 @@ public final class SandboxPath {
             }
         }
         // also refuse a symbolic link inside the sandbox pointing outside of it
+        Path realFile;
         try {
             Path realBase = resolveRealAgainstExistingAncestor(base);
-            Path realFile = resolveRealAgainstExistingAncestor(file);
+            realFile = resolveRealAgainstExistingAncestor(file);
             if ((realBase == null) || (realFile == null) || !realFile.startsWith(realBase)) {
                 return null;
             }
         } catch (IOException ex) {
             return null;
         }
-        return file;
+        return realFile;
     }
 
     private static Path resolveRealAgainstExistingAncestor(Path target) throws IOException {

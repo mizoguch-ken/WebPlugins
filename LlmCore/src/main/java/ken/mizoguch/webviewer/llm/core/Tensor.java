@@ -115,11 +115,34 @@ public final class Tensor {
             ForkJoinPool.commonPool().execute(task);
         }
         int tailFrom = Math.min(units, (parts - 1) * size);
-        if (tailFrom < units) {
-            action.run(tailFrom, units);
+        Throwable failure = null;
+        try {
+            if (tailFrom < units) {
+                action.run(tailFrom, units);
+            }
+        } catch (Throwable ex) {
+            failure = ex;
+        } finally {
+            for (ForkJoinTask<?> task : tasks) {
+                try {
+                    task.join();
+                } catch (Throwable ex) {
+                    if (failure == null) {
+                        failure = ex;
+                    } else if (failure != ex) {
+                        failure.addSuppressed(ex);
+                    }
+                }
+            }
         }
-        for (ForkJoinTask<?> task : tasks) {
-            task.join();
+        if (failure instanceof RuntimeException runtime) {
+            throw runtime;
+        }
+        if (failure instanceof Error error) {
+            throw error;
+        }
+        if (failure != null) {
+            throw new RuntimeException(failure);
         }
     }
 

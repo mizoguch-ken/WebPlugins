@@ -375,18 +375,31 @@ public class Db extends PluginSupport {
      *
      * @return {@code true} when connected and valid
      */
+    private boolean requireLocalOrigin() {
+        if (isLocalOrigin() || Boolean.getBoolean(PROPERTY_ALLOW_REMOTE_ORIGIN)) {
+            return true;
+        }
+        logError(I18N.get(this, "db.origin.remoteDenied"));
+        return false;
+    }
+
     public Boolean ping() {
-        Connection conn = conn_;
-        if (conn == null) {
-            logError(I18N.get(this, "db.notConnected"));
+        if (!requireLocalOrigin()) {
             return false;
         }
-        try {
-            int timeout = Math.max(1, (queryTimeout_ > 0) ? queryTimeout_ : 5);
-            return !conn.isClosed() && conn.isValid(timeout);
-        } catch (SQLException ex) {
-            logException(ex);
-            return false;
+        synchronized (connLock_) {
+            Connection conn = conn_;
+            if (conn == null) {
+                logError(I18N.get(this, "db.notConnected"));
+                return false;
+            }
+            try {
+                int timeout = Math.max(1, (queryTimeout_ > 0) ? queryTimeout_ : 5);
+                return !conn.isClosed() && conn.isValid(timeout);
+            } catch (SQLException ex) {
+                logException(ex);
+                return false;
+            }
         }
     }
 
@@ -397,17 +410,22 @@ public class Db extends PluginSupport {
      * @throws java.sql.SQLException
      */
     public Boolean setAutoCommit(Boolean autoCommit) throws SQLException {
-        Connection conn = conn_;
-        if (conn == null) {
-            logError(I18N.get(this, "db.notConnected"));
+        if (!requireLocalOrigin()) {
             return false;
         }
-        if (autoCommit == null) {
-            logError(I18N.get(this, "db.arg.incorrect"));
-            return false;
+        synchronized (connLock_) {
+            Connection conn = conn_;
+            if (conn == null) {
+                logError(I18N.get(this, "db.notConnected"));
+                return false;
+            }
+            if (autoCommit == null) {
+                logError(I18N.get(this, "db.arg.incorrect"));
+                return false;
+            }
+            conn.setAutoCommit(autoCommit);
+            return true;
         }
-        conn.setAutoCommit(autoCommit);
-        return true;
     }
 
     /**
@@ -416,12 +434,17 @@ public class Db extends PluginSupport {
      * @throws java.sql.SQLException
      */
     public Boolean getAutoCommit() throws SQLException {
-        Connection conn = conn_;
-        if (conn == null) {
-            logError(I18N.get(this, "db.notConnected"));
+        if (!requireLocalOrigin()) {
             return null;
         }
-        return conn.getAutoCommit();
+        synchronized (connLock_) {
+            Connection conn = conn_;
+            if (conn == null) {
+                logError(I18N.get(this, "db.notConnected"));
+                return null;
+            }
+            return conn.getAutoCommit();
+        }
     }
 
     /**
@@ -430,13 +453,18 @@ public class Db extends PluginSupport {
      * @throws java.sql.SQLException
      */
     public Boolean commit() throws SQLException {
-        Connection conn = conn_;
-        if (conn == null) {
-            logError(I18N.get(this, "db.notConnected"));
+        if (!requireLocalOrigin()) {
             return false;
         }
-        conn.commit();
-        return true;
+        synchronized (connLock_) {
+            Connection conn = conn_;
+            if (conn == null) {
+                logError(I18N.get(this, "db.notConnected"));
+                return false;
+            }
+            conn.commit();
+            return true;
+        }
     }
 
     /**
@@ -445,13 +473,18 @@ public class Db extends PluginSupport {
      * @throws java.sql.SQLException
      */
     public Boolean rollback() throws SQLException {
-        Connection conn = conn_;
-        if (conn == null) {
-            logError(I18N.get(this, "db.notConnected"));
+        if (!requireLocalOrigin()) {
             return false;
         }
-        conn.rollback();
-        return true;
+        synchronized (connLock_) {
+            Connection conn = conn_;
+            if (conn == null) {
+                logError(I18N.get(this, "db.notConnected"));
+                return false;
+            }
+            conn.rollback();
+            return true;
+        }
     }
 
     /**
@@ -567,19 +600,24 @@ public class Db extends PluginSupport {
     }
 
     private String executeQuery(String sql, boolean typed) throws SQLException {
-        Connection conn = conn_;
-        if (conn == null) {
-            logError(I18N.get(this, "db.notConnected"));
+        if (!requireLocalOrigin()) {
             return null;
         }
-        if (sql == null) {
-            logError(I18N.get(this, "db.arg.incorrect"));
-            return null;
-        }
-        try (Statement stmt = conn.createStatement()) {
-            configureStatement(stmt);
-            try (ResultSet rs = stmt.executeQuery(sql)) {
-                return typed ? resultSetToTypedJson(rs) : resultSetToJson(rs);
+        synchronized (connLock_) {
+            Connection conn = conn_;
+            if (conn == null) {
+                logError(I18N.get(this, "db.notConnected"));
+                return null;
+            }
+            if (sql == null) {
+                logError(I18N.get(this, "db.arg.incorrect"));
+                return null;
+            }
+            try (Statement stmt = conn.createStatement()) {
+                configureStatement(stmt);
+                try (ResultSet rs = stmt.executeQuery(sql)) {
+                    return typed ? resultSetToTypedJson(rs) : resultSetToJson(rs);
+                }
             }
         }
     }
@@ -608,24 +646,29 @@ public class Db extends PluginSupport {
     }
 
     private String executeQueryParams(String sql, String paramsJson, boolean typed) throws SQLException {
-        Connection conn = conn_;
-        if (conn == null) {
-            logError(I18N.get(this, "db.notConnected"));
+        if (!requireLocalOrigin()) {
             return null;
         }
-        if (sql == null) {
-            logError(I18N.get(this, "db.arg.incorrect"));
-            return null;
-        }
-        JsonArray params = parseParameters(paramsJson);
-        if (params == null) {
-            return null;
-        }
-        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
-            configureStatement(stmt);
-            bindParameters(stmt, params);
-            try (ResultSet rs = stmt.executeQuery()) {
-                return typed ? resultSetToTypedJson(rs) : resultSetToJson(rs);
+        synchronized (connLock_) {
+            Connection conn = conn_;
+            if (conn == null) {
+                logError(I18N.get(this, "db.notConnected"));
+                return null;
+            }
+            if (sql == null) {
+                logError(I18N.get(this, "db.arg.incorrect"));
+                return null;
+            }
+            JsonArray params = parseParameters(paramsJson);
+            if (params == null) {
+                return null;
+            }
+            try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+                configureStatement(stmt);
+                bindParameters(stmt, params);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    return typed ? resultSetToTypedJson(rs) : resultSetToJson(rs);
+                }
             }
         }
     }
@@ -637,20 +680,25 @@ public class Db extends PluginSupport {
      * @throws java.sql.SQLException
      */
     public Integer update(String sql) throws SQLException {
-        Connection conn = conn_;
-        if (conn != null) {
-            if (sql != null) {
-                try (Statement stmt = conn.createStatement()) {
-                    configureStatement(stmt);
-                    return stmt.executeUpdate(sql);
+        if (!requireLocalOrigin()) {
+            return null;
+        }
+        synchronized (connLock_) {
+            Connection conn = conn_;
+            if (conn != null) {
+                if (sql != null) {
+                    try (Statement stmt = conn.createStatement()) {
+                        configureStatement(stmt);
+                        return stmt.executeUpdate(sql);
+                    }
+                } else {
+                    logError(I18N.get(this, "db.arg.incorrect"));
                 }
             } else {
-                logError(I18N.get(this, "db.arg.incorrect"));
+                logError(I18N.get(this, "db.notConnected"));
             }
-        } else {
-            logError(I18N.get(this, "db.notConnected"));
+            return null;
         }
-        return null;
     }
 
     /**
@@ -661,23 +709,28 @@ public class Db extends PluginSupport {
      * @throws java.sql.SQLException
      */
     public Integer updateParams(String sql, String paramsJson) throws SQLException {
-        Connection conn = conn_;
-        if (conn == null) {
-            logError(I18N.get(this, "db.notConnected"));
+        if (!requireLocalOrigin()) {
             return null;
         }
-        if (sql == null) {
-            logError(I18N.get(this, "db.arg.incorrect"));
-            return null;
-        }
-        JsonArray params = parseParameters(paramsJson);
-        if (params == null) {
-            return null;
-        }
-        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
-            configureStatement(stmt);
-            bindParameters(stmt, params);
-            return stmt.executeUpdate();
+        synchronized (connLock_) {
+            Connection conn = conn_;
+            if (conn == null) {
+                logError(I18N.get(this, "db.notConnected"));
+                return null;
+            }
+            if (sql == null) {
+                logError(I18N.get(this, "db.arg.incorrect"));
+                return null;
+            }
+            JsonArray params = parseParameters(paramsJson);
+            if (params == null) {
+                return null;
+            }
+            try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+                configureStatement(stmt);
+                bindParameters(stmt, params);
+                return stmt.executeUpdate();
+            }
         }
     }
 

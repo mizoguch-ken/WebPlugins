@@ -40,6 +40,7 @@ import org.apache.commons.net.ftp.FTPSClient;
 public class Ftp extends PluginSupport {
 
     private static final String FUNCTION_NAME = "ftp";
+    public static final String PROPERTY_ALLOW_REMOTE_ORIGIN = "decotofu.ftp.allowRemoteOrigin";
     private static final PluginI18n.Bundle I18N = PluginI18n.bundle(Ftp.class);
     private static final int FTP_TIMEOUT_MILLIS = 30000;
     private static final int TEXT_MAX_LENGTH = 16 * 1024 * 1024;
@@ -252,8 +253,19 @@ public class Ftp extends PluginSupport {
         return openConnection(host, port, username, password, true, implicit);
     }
 
+    private boolean requireLocalOrigin() {
+        if (isLocalOrigin() || Boolean.getBoolean(PROPERTY_ALLOW_REMOTE_ORIGIN)) {
+            return true;
+        }
+        logError(I18N.get(this, "ftp.origin.remoteBlocked"));
+        return false;
+    }
+
     private Boolean openConnection(String host, int port, String username, String password,
             boolean useTls, boolean implicit) throws IOException {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if ((host == null) || host.isEmpty()) {
             logError(I18N.get(this, "ftp.arg.incorrect"));
             return false;
@@ -547,6 +559,9 @@ public class Ftp extends PluginSupport {
      * @throws java.io.IOException
      */
     public Boolean mkdir(String path) throws IOException {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         synchronized (ftpLock_) {
             if (ftpClient_.isConnected()) {
                 if ((path == null) || path.isEmpty()) {
@@ -571,6 +586,9 @@ public class Ftp extends PluginSupport {
      * @throws java.io.IOException
      */
     public Boolean rmdir(String path) throws IOException {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         synchronized (ftpLock_) {
             if (ftpClient_.isConnected()) {
                 if ((path == null) || path.isEmpty()) {
@@ -595,6 +613,9 @@ public class Ftp extends PluginSupport {
      * @throws java.io.IOException
      */
     public Boolean delete(String path) throws IOException {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         synchronized (ftpLock_) {
             if (ftpClient_.isConnected()) {
                 if ((path == null) || path.isEmpty()) {
@@ -620,6 +641,9 @@ public class Ftp extends PluginSupport {
      * @throws java.io.IOException
      */
     public Boolean rename(String from, String to) throws IOException {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         synchronized (ftpLock_) {
             if (ftpClient_.isConnected()) {
                 if ((from == null) || from.isEmpty() || (to == null) || to.isEmpty()) {
@@ -645,6 +669,9 @@ public class Ftp extends PluginSupport {
      * @throws java.io.IOException
      */
     public Boolean get(String from, String to) throws IOException {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         synchronized (ftpLock_) {
             if (!ftpClient_.isConnected()) {
                 logError(I18N.get(this, "ftp.notConnected"));
@@ -729,6 +756,9 @@ public class Ftp extends PluginSupport {
      * @throws java.io.IOException
      */
     public Boolean put(String from, String to) throws IOException {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         synchronized (ftpLock_) {
             if (!ftpClient_.isConnected()) {
                 logError(I18N.get(this, "ftp.notConnected"));

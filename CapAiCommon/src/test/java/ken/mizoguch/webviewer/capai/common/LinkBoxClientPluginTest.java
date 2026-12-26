@@ -465,4 +465,26 @@ public class LinkBoxClientPluginTest {
         assertFalse(plugin_.reconnect());
         assertFalse(plugin_.reconnect(true));
     }
+
+    @Test
+    @DisplayName("remote origin is blocked unless opt-in property is enabled")
+    public void testRemoteOriginBlockedUnlessOptedIn() {
+        TestClient detached = new TestClient();
+        try {
+            assertFalse(detached.isLocalOrigin());
+            assertEquals(Boolean.FALSE, detached.openLinkBoxClient());
+            assertEquals(Boolean.FALSE, detached.reboot());
+            assertEquals(Boolean.FALSE, detached.sendRawCommand("CMD", ""));
+            assertNotNull(detached.lastError());
+
+            System.setProperty(LinkBoxClientPlugin.PROPERTY_ALLOW_REMOTE_ORIGIN, "true");
+            try {
+                assertNull(detached.reboot());
+            } finally {
+                System.clearProperty(LinkBoxClientPlugin.PROPERTY_ALLOW_REMOTE_ORIGIN);
+            }
+        } finally {
+            detached.close();
+        }
+    }
 }

@@ -255,6 +255,27 @@ public final class Mesh3D {
         return new Mesh3D(name, role, color, verts, idx);
     }
 
+    private static double parseFiniteDouble(String raw, String label) {
+        double value;
+        try {
+            value = Double.parseDouble(raw);
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException("Invalid " + label + ": " + raw, ex);
+        }
+        if (!Double.isFinite(value)) {
+            throw new IllegalArgumentException("Non-finite " + label + ": " + raw);
+        }
+        return value;
+    }
+
+    private static int parseFaceIndex(String raw) {
+        try {
+            return Integer.parseInt(raw);
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException("Invalid OBJ vertex index: " + raw, ex);
+        }
+    }
+
     private static Mesh3D parseAsciiStl(String name, Role role, String text, String color) {
         List<Double> vertsList = new ArrayList<>();
         String[] lines = text.split("\\r?\\n");
@@ -264,9 +285,9 @@ public final class Mesh3D {
                     && (trimmed.length() > 6) && Character.isWhitespace(trimmed.charAt(6))) {
                 String[] parts = trimmed.substring(6).trim().split("\\s+");
                 if (parts.length >= 3) {
-                    vertsList.add(Double.parseDouble(parts[0]));
-                    vertsList.add(Double.parseDouble(parts[1]));
-                    vertsList.add(Double.parseDouble(parts[2]));
+                    vertsList.add(parseFiniteDouble(parts[0], "STL vertex X"));
+                    vertsList.add(parseFiniteDouble(parts[1], "STL vertex Y"));
+                    vertsList.add(parseFiniteDouble(parts[2], "STL vertex Z"));
                     if ((vertsList.size() / 9) > MAX_TRIANGLES) {
                         throw new IllegalArgumentException("STL triangle count exceeds maximum (" + MAX_TRIANGLES + ")");
                     }
@@ -304,9 +325,9 @@ public final class Mesh3D {
             if (trimmed.startsWith("v ") || trimmed.startsWith("v\t")) {
                 String[] parts = trimmed.substring(1).trim().split("\\s+");
                 if (parts.length >= 3) {
-                    vertsList.add(Double.parseDouble(parts[0]));
-                    vertsList.add(Double.parseDouble(parts[1]));
-                    vertsList.add(Double.parseDouble(parts[2]));
+                    vertsList.add(parseFiniteDouble(parts[0], "OBJ vertex X"));
+                    vertsList.add(parseFiniteDouble(parts[1], "OBJ vertex Y"));
+                    vertsList.add(parseFiniteDouble(parts[2], "OBJ vertex Z"));
                 }
             } else if (trimmed.startsWith("f ") || trimmed.startsWith("f\t")) {
                 String[] parts = trimmed.substring(1).trim().split("\\s+");
@@ -317,7 +338,7 @@ public final class Mesh3D {
                         String tok = parts[i];
                         int slash = tok.indexOf('/');
                         String vStr = (slash >= 0) ? tok.substring(0, slash) : tok;
-                        int rawIdx = Integer.parseInt(vStr);
+                        int rawIdx = parseFaceIndex(vStr);
                         int resolved = (rawIdx > 0) ? (rawIdx - 1) : (totalVerts + rawIdx);
                         if ((resolved < 0) || (resolved >= totalVerts)) {
                             throw new IllegalArgumentException("OBJ vertex index out of range: " + rawIdx);

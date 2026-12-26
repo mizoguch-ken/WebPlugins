@@ -181,6 +181,37 @@ class ExcelEngineTest {
 
             // Cannot delete last sheet
             assertFalse(OfficeTestSupport.parse(excel.deleteSheet("csv/reimported.xlsx", "Imported")).get("ok").getAsBoolean());
+
+            // Formula neutralization is opt-in via sanitizeFormulas
+            Path formulaFile = tempDir.resolve("csv/formula.xlsx");
+            Files.createDirectories(formulaFile.getParent());
+            try (XSSFWorkbook wb = new XSSFWorkbook()) {
+                var sheet = wb.createSheet("F");
+                String[] vals = { "Cmd", "=SUM(1,2)", "+cmd", "-1+2", "@foo", "normal" };
+                for (int r = 0; r < vals.length; r++) {
+                    sheet.createRow(r).createCell(0).setCellValue(vals[r]);
+                }
+                try (var out = Files.newOutputStream(formulaFile)) {
+                    wb.write(out);
+                }
+            }
+            assertTrue(OfficeTestSupport.parse(
+                    excel.toCsv("csv/formula.xlsx", "F", "csv/formula_raw.csv", "{\"evaluateFormulas\":false}")).get("ok").getAsBoolean());
+            String rawCsv = Files.readString(tempDir.resolve("csv/formula_raw.csv"));
+            assertTrue(rawCsv.contains("=SUM(1,2)"));
+            assertTrue(rawCsv.contains("+cmd"));
+            assertTrue(rawCsv.contains("-1+2"));
+            assertTrue(rawCsv.contains("@foo"));
+
+            assertTrue(OfficeTestSupport.parse(
+                    excel.toCsv("csv/formula.xlsx", "F", "csv/formula_safe.csv",
+                            "{\"evaluateFormulas\":false,\"sanitizeFormulas\":true}")).get("ok").getAsBoolean());
+            String safeCsv = Files.readString(tempDir.resolve("csv/formula_safe.csv"));
+            assertTrue(safeCsv.contains("'=SUM(1,2)"));
+            assertTrue(safeCsv.contains("'+cmd"));
+            assertTrue(safeCsv.contains("'-1+2"));
+            assertTrue(safeCsv.contains("'@foo"));
+            assertTrue(safeCsv.contains("normal"));
         } finally {
             office.close();
         }

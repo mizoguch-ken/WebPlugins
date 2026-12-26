@@ -213,30 +213,28 @@ public final class ScriptNotifier {
             if ((function_ == null) || (state_ != Worker.State.SUCCEEDED) || (engine_ == null)) {
                 return;
             }
-            if (pendingNoArg_.compareAndSet(true, false)) {
-                String function = function_;
-                WebEngine engine = engine_;
-                if ((function != null) && (engine != null) && (state_ == Worker.State.SUCCEEDED)) {
-                    try {
-                        engine.executeScript(function + "();");
-                    } catch (JSException ex) {
-                        host_.writeStackTrace(host_.functionName(), ex);
-                    }
+            String noArgFunc = function_;
+            WebEngine noArgEngine = engine_;
+            if ((noArgFunc != null) && (noArgEngine != null) && (state_ == Worker.State.SUCCEEDED)
+                    && pendingNoArg_.compareAndSet(true, false)) {
+                try {
+                    noArgEngine.executeScript(noArgFunc + "();");
+                } catch (JSException ex) {
+                    host_.writeStackTrace(host_.functionName(), ex);
                 }
             }
             int processed = 0;
-            while ((processed < DRAIN_BATCH_MAX)
-                    && (function_ != null) && (engine_ != null) && (state_ == Worker.State.SUCCEEDED)) {
-                String value = queue_.poll();
-                if (value == null) {
-                    break;
-                }
-                processed++;
+            while (processed < DRAIN_BATCH_MAX) {
                 String function = function_;
                 WebEngine engine = engine_;
                 if ((function == null) || (engine == null) || (state_ != Worker.State.SUCCEEDED)) {
                     break;
                 }
+                String value = queue_.poll();
+                if (value == null) {
+                    break;
+                }
+                processed++;
                 try {
                     engine.executeScript(function + "(" + value + ");");
                 } catch (JSException ex) {

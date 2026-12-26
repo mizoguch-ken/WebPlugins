@@ -210,4 +210,54 @@ class GCodeMacroDisplayAndJumpTest {
         assertArrayEquals(new int[]{3, 5}, GCodeViewerStage.lineCharRange(crlf, 2));
         assertArrayEquals(new int[]{7, 10}, GCodeViewerStage.lineCharRange(crlf, 3));
     }
+
+    @Test
+    void parserRejectsOverflowingMacroIntegersAndDeepNesting() {
+        GCodeTemplate tpl = new TemplateRegistry().get("fanuc-mill");
+        assertNotNull(GCodeParser.parse(1, "#999999999999999 = 1", tpl, null).parseError);
+        assertNotNull(GCodeParser.parse(2, "IF [#1 EQ 1] GOTO 999999999999999", tpl, null).parseError);
+        assertNotNull(GCodeParser.parse(3, "WHILE [#1 EQ 1] DO999999999999999", tpl, null).parseError);
+        assertNotNull(GCodeParser.parse(4, "END999999999999999", tpl, null).parseError);
+
+        String deep = "[".repeat(80) + "1" + "]".repeat(80);
+        assertThrows(IllegalArgumentException.class, () -> GCodeParser.evaluateExpression(deep, null));
+        assertThrows(IllegalArgumentException.class, () -> GCodeParser.evaluateExpression("#999999999999999", null));
+    }
+
+    @Test
+    void liveExecutionGuardsAgainstInfiniteGotoLoop() {
+        GCodeEngine engine = new GCodeEngine(new TemplateRegistry(), null);
+        try {
+            assertTrue(engine.useTemplate("fanuc-mill"));
+            engine.load("""
+                    O1000
+                    #100 = 1
+                    N10 #100 = #100 + 1
+                    IF [#100 GT 0] GOTO 10
+                    M30
+                    """);
+            MachineState s = engine.stepToLine(5);
+            assertEquals(MachineState.ControllerStatus.ALARM, s.status());
+            assertTrue(s.alarmMessage().contains("infinite loop guard"));
+        } finally {
+            engine.close();
+        }
+    }
+
+    @Test
+    void mesh3DRejectsMalformedAndNonFiniteCoordinates() {
+        String badStl = "solid x\nfacet normal 0 0 1\nouter loop\n"
+                + "vertex NaN 0 0\nvertex 1 0 0\nvertex 0 1 0\n"
+                + "endloop\nendfacet\nendsolid x\n";
+        assertThrows(IllegalArgumentException.class,
+                () -> Mesh3D.parseStl("bad", Mesh3D.Role.TARGET, badStl.getBytes(java.nio.charset.StandardCharsets.UTF_8), null));
+
+        String badObj = "v abc 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+        assertThrows(IllegalArgumentException.class,
+                () -> Mesh3D.parseObj("bad", Mesh3D.Role.TARGET, badObj, null));
+
+        String badFaceObj = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 99999999999999 2 3\n";
+        assertThrows(IllegalArgumentException.class,
+                () -> Mesh3D.parseObj("bad", Mesh3D.Role.TARGET, badFaceObj, null));
+    }
 }

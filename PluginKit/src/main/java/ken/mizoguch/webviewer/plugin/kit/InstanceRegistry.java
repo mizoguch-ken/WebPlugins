@@ -271,11 +271,13 @@ public final class InstanceRegistry<T extends WebViewerPlugin> {
      * @param host host {@link WebViewerPlugin}
      */
     public void initialize(WebViewerPlugin host) {
+        List<T> snapshot;
         synchronized (lock_) {
             host_ = host;
-            for (T child : instances_.values()) {
-                child.initialize(host);
-            }
+            snapshot = List.copyOf(instances_.values());
+        }
+        for (T child : snapshot) {
+            child.initialize(host);
         }
     }
 
@@ -285,11 +287,13 @@ public final class InstanceRegistry<T extends WebViewerPlugin> {
      * @param state JavaFX {@link Worker.State}
      */
     public void state(Worker.State state) {
+        List<T> snapshot;
         synchronized (lock_) {
             state_ = state;
-            for (T child : instances_.values()) {
-                child.state(state);
-            }
+            snapshot = List.copyOf(instances_.values());
+        }
+        for (T child : snapshot) {
+            child.state(state);
         }
     }
 

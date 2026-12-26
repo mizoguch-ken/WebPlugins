@@ -88,6 +88,7 @@ import org.bytedeco.videoinput.videoInput;
 public class WebCam extends ServiceSupport<Void> {
 
     private static final String FUNCTION_NAME = "webcam";
+    public static final String PROPERTY_ALLOW_REMOTE_ORIGIN = "decotofu.webcam.allowRemoteOrigin";
     private static final PluginI18n.Bundle I18N = PluginI18n.bundle(WebCam.class);
     private static final double DEFAULT_VIEW_WIDTH = 640.0d;
     private static final double DEFAULT_VIEW_HEIGHT = 480.0d;
@@ -1269,7 +1270,18 @@ public class WebCam extends ServiceSupport<Void> {
      * @return {@code true} on success, {@code false} if already open
      * @throws FrameGrabber.Exception if opening the device fails
      */
+    private boolean requireLocalOrigin() {
+        if (isLocalOrigin() || Boolean.getBoolean(PROPERTY_ALLOW_REMOTE_ORIGIN)) {
+            return true;
+        }
+        writeError(I18N.get(this, "webcam.origin.remoteBlocked"));
+        return false;
+    }
+
     public Boolean open(int deviceNumber) throws FrameGrabber.Exception {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (webcam_ == null) {
             Map<Integer, Double> initialProps = new LinkedHashMap<>();
             synchronized (configuredProperties_) {

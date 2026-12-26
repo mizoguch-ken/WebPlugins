@@ -19,7 +19,68 @@ import java.util.concurrent.TimeUnit;
 final class MacroComBridge {
 
     static final long DEFAULT_TIMEOUT_MS = 60_000L;
+    static final int MAX_PROCESS_OUTPUT_BYTES = 4 * 1024 * 1024;
     private static final String SCRIPT_RESOURCE = "/ken/mizoguch/webviewer/office/office-com.ps1";
+
+    record ProcessResult(int exitCode, String output) {
+    }
+
+    static ProcessResult runProcessWithTimeout(Process proc, long timeoutMs, int maxOutputBytes) throws IOException {
+        java.io.ByteArrayOutputStream captured = new java.io.ByteArrayOutputStream();
+        Thread reader = new Thread(() -> {
+            byte[] buf = new byte[4096];
+            try (InputStream in = proc.getInputStream()) {
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    int remaining = maxOutputBytes - captured.size();
+                    if (remaining > 0) {
+                        captured.write(buf, 0, Math.min(remaining, n));
+                    }
+                }
+            } catch (IOException ignored) {
+                // Stream closed when process exits or is forcibly terminated.
+            }
+        }, "office-proc-drain");
+        reader.setDaemon(true);
+        reader.start();
+
+        boolean finished;
+        try {
+            finished = proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ex) {
+            proc.destroyForcibly();
+            reader.interrupt();
+            try {
+                reader.join(1000L);
+            } catch (InterruptedException suppressed) {
+                ex.addSuppressed(suppressed);
+            }
+            Thread.currentThread().interrupt();
+            throw new IOException(ex.getMessage(), ex);
+        }
+        if (!finished) {
+            proc.destroyForcibly();
+            try {
+                proc.waitFor(2, TimeUnit.SECONDS);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
+            reader.interrupt();
+            try {
+                reader.join(1000L);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
+            throw new IOException(OfficeI18n.get("office.macro.timeout", timeoutMs));
+        }
+        try {
+            reader.join(2000L);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IOException(ex.getMessage(), ex);
+        }
+        return new ProcessResult(proc.exitValue(), captured.toString(StandardCharsets.UTF_8));
+    }
 
     interface ComExecutor {
         JsonObject execute(JsonObject request, long timeoutMs) throws IOException;
@@ -91,20 +152,9 @@ final class MacroComBridge {
                     sourceFile.toAbsolutePath().toString());
             pb.redirectErrorStream(true);
             Process proc = pb.start();
-            String output = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            try {
-                boolean finished = proc.waitFor(Math.max(10_000L, timeoutMs), TimeUnit.MILLISECONDS);
-                if (!finished) {
-                    proc.destroyForcibly();
-                    throw new IOException(OfficeI18n.get("office.macro.timeout", timeoutMs));
-                }
-            } catch (InterruptedException ex) {
-                proc.destroyForcibly();
-                Thread.currentThread().interrupt();
-                throw new IOException(ex.getMessage(), ex);
-            }
-            if (proc.exitValue() != 0) {
-                throw new IOException(OfficeI18n.get("office.macro.comFailed", output));
+            ProcessResult result = runProcessWithTimeout(proc, Math.max(10_000L, timeoutMs), MAX_PROCESS_OUTPUT_BYTES);
+            if (result.exitCode() != 0) {
+                throw new IOException(OfficeI18n.get("office.macro.comFailed", result.output()));
             }
             String srcName = sourceFile.getFileName().toString();
             int dot = srcName.lastIndexOf('.');
@@ -170,23 +220,12 @@ final class MacroComBridge {
                         "-ResponsePath", resFile.toString());
                 pb.redirectErrorStream(true);
                 Process proc = pb.start();
-                String consoleOutput = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-
-                try {
-                    boolean finished = proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
-                    if (!finished) {
-                        proc.destroyForcibly();
-                        throw new IOException(OfficeI18n.get("office.macro.timeout", timeoutMs));
-                    }
-                } catch (InterruptedException ex) {
-                    proc.destroyForcibly();
-                    Thread.currentThread().interrupt();
-                    throw new IOException(ex.getMessage(), ex);
-                }
+                ProcessResult result = runProcessWithTimeout(proc, timeoutMs, MAX_PROCESS_OUTPUT_BYTES);
+                String consoleOutput = result.output();
 
                 if (!Files.isRegularFile(resFile)) {
                     String errDetail = consoleOutput.isBlank()
-                            ? ("exitCode=" + proc.exitValue())
+                            ? ("exitCode=" + result.exitCode())
                             : consoleOutput.trim();
                     throw new IOException(OfficeI18n.get("office.macro.comFailed", errDetail));
                 }

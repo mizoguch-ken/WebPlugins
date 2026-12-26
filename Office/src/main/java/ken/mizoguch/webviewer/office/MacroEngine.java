@@ -712,13 +712,29 @@ final class MacroEngine {
         return path + "." + newExt;
     }
 
-    private static byte[] stripVbaFromZip(Path source, String targetExt) throws IOException {
+    static final int MAX_ZIP_ENTRIES = 10_000;
+    static final long MAX_ZIP_ENTRY_BYTES = 50L * 1024 * 1024;
+    static final long MAX_ZIP_TOTAL_BYTES = 100L * 1024 * 1024;
+
+    static byte[] stripVbaFromZip(Path source, String targetExt) throws IOException {
+        return stripVbaFromZip(source, targetExt, MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES);
+    }
+
+    static byte[] stripVbaFromZip(Path source, String targetExt, int maxEntries, long maxEntryBytes,
+            long maxTotalBytes) throws IOException {
         Map<String, byte[]> entries = new LinkedHashMap<>();
+        int entryCount = 0;
+        long totalBytes = 0L;
+        byte[] buf = new byte[8192];
         try (ZipInputStream zis = new ZipInputStream(Files.newInputStream(source))) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 if (entry.isDirectory()) {
                     continue;
+                }
+                entryCount++;
+                if (entryCount > maxEntries) {
+                    throw new IOException("ZIP archive exceeds maximum entry count (" + maxEntries + ")");
                 }
                 String name = entry.getName();
                 String lower = name.toLowerCase(Locale.ROOT);
@@ -728,7 +744,24 @@ final class MacroEngine {
                         || lower.endsWith("/vbaprojectsignature.bin")) {
                     continue;
                 }
-                byte[] data = zis.readAllBytes();
+                if (entries.containsKey(name)) {
+                    throw new IOException("Duplicate ZIP entry rejected: " + name);
+                }
+                ByteArrayOutputStream entryOut = new ByteArrayOutputStream();
+                long entryBytes = 0L;
+                int n;
+                while ((n = zis.read(buf)) != -1) {
+                    entryBytes += n;
+                    totalBytes += n;
+                    if (entryBytes > maxEntryBytes) {
+                        throw new IOException("ZIP entry exceeds maximum uncompressed size: " + name);
+                    }
+                    if (totalBytes > maxTotalBytes) {
+                        throw new IOException("ZIP archive exceeds maximum total uncompressed size");
+                    }
+                    entryOut.write(buf, 0, n);
+                }
+                byte[] data = entryOut.toByteArray();
                 if ("[content_types].xml".equals(lower)) {
                     data = rewriteContentTypes(data, targetExt);
                 } else if (lower.endsWith(".rels")) {

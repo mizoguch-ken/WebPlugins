@@ -808,6 +808,9 @@ final class LlmAgentClient implements AutoCloseable {
         if ((port != -1) && ((port < 1) || (port > 65535))) {
             throw new WebAutoException("llm", WebAutoI18n.get("webauto.policy.invalidUrl", rawBase));
         }
+        if (isMetadataOrLinkLocalHost(uri.getHost())) {
+            throw new WebAutoException("policy", WebAutoI18n.get("webauto.policy.hostBlocked", uri.getHost()));
+        }
         if (policy_ != null) {
             policy_.checkHostBlockedOnly(uri.getHost());
         }
@@ -825,6 +828,45 @@ final class LlmAgentClient implements AutoCloseable {
         } catch (URISyntaxException ex) {
             throw new WebAutoException("llm", WebAutoI18n.get("webauto.policy.invalidUrl", rawBase), ex);
         }
+    }
+
+    private static final Set<String> METADATA_HOSTS = Set.of(
+            "metadata.google.internal",
+            "metadata.goog",
+            "metadata",
+            "169.254.169.254",
+            "169.254.170.2",
+            "100.100.100.200",
+            "fd00:ec2::254");
+
+    private static boolean isMetadataOrLinkLocalHost(String rawHost) {
+        if (rawHost == null) {
+            return true;
+        }
+        String host = rawHost.trim().toLowerCase(Locale.ROOT);
+        if (host.startsWith("[") && host.endsWith("]")) {
+            host = host.substring(1, host.length() - 1);
+        }
+        while (host.endsWith(".")) {
+            host = host.substring(0, host.length() - 1);
+        }
+        if (METADATA_HOSTS.contains(host)) {
+            return true;
+        }
+        try {
+            if (host.startsWith("169.254.")) {
+                return true;
+            }
+            java.net.InetAddress[] addrs = java.net.InetAddress.getAllByName(host);
+            for (java.net.InetAddress addr : addrs) {
+                if (addr.isLinkLocalAddress() || METADATA_HOSTS.contains(addr.getHostAddress().toLowerCase(Locale.ROOT))) {
+                    return true;
+                }
+            }
+        } catch (java.net.UnknownHostException ignored) {
+            // Do not fail offline unit tests using synthetic hostnames.
+        }
+        return false;
     }
 
     private static String normalizeBaseUrl(String raw) {

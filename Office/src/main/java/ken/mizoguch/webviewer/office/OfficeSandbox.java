@@ -155,6 +155,9 @@ final class OfficeSandbox {
             try (OutputStream out = Files.newOutputStream(temp)) {
                 writer.accept(out);
             }
+            if (Files.isSymbolicLink(normalized)) {
+                throw new IOException(OfficeI18n.get("office.path.incorrect", normalized.toString()));
+            }
             try {
                 Files.move(temp, normalized, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (AtomicMoveNotSupportedException ex) {

@@ -3,6 +3,7 @@ package ken.mizoguch.webviewer.webauto;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.gson.JsonArray;
@@ -405,6 +406,23 @@ class LlmAgentRunnerTest {
         public void close() throws IOException {
             closed_ = true;
             server_.close();
+        }
+    }
+
+    @Test
+    void agentClientBlocksCloudMetadataEndpoints() {
+        LlmAgentClient client = new LlmAgentClient();
+        try {
+            assertThrows(WebAutoException.class,
+                    () -> client.setProfile("m1", "http://169.254.169.254/latest/meta-data"));
+            assertThrows(WebAutoException.class,
+                    () -> client.setProfile("m2", "https://169.254.169.254/v1"));
+            assertThrows(WebAutoException.class,
+                    () -> client.setProfile("m3", "http://metadata.google.internal/v1"));
+            assertThrows(WebAutoException.class,
+                    () -> client.setProfile("m4", "http://100.100.100.200/v1"));
+        } finally {
+            client.close();
         }
     }
 }

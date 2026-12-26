@@ -643,4 +643,27 @@ public class FtpTest {
         assertFalse(server_.commands().stream().anyMatch(c -> c.startsWith("STOR expanded-too-large.txt")));
         ftp_.close();
     }
+
+    @Test
+    @DisplayName("remote origin is blocked from FTP open/transfer/mutation unless opted in")
+    void remoteOriginBlockedUnlessOptedIn() throws Exception {
+        Ftp detached = new Ftp();
+        try {
+            assertFalse(detached.isLocalOrigin());
+            assertEquals(Boolean.FALSE, detached.openWithPort("127.0.0.1", server_.port(), "user", "pass"));
+            assertEquals(Boolean.FALSE, detached.put("a.txt", "b.txt"));
+            assertEquals(Boolean.FALSE, detached.get("a.txt", "b.txt"));
+            assertEquals(Boolean.FALSE, detached.delete("a.txt"));
+            assertNotNull(detached.lastError());
+
+            System.setProperty(Ftp.PROPERTY_ALLOW_REMOTE_ORIGIN, "true");
+            try {
+                assertTrue(detached.openWithPort("127.0.0.1", server_.port(), "user", "pass"));
+            } finally {
+                System.clearProperty(Ftp.PROPERTY_ALLOW_REMOTE_ORIGIN);
+            }
+        } finally {
+            detached.close();
+        }
+    }
 }

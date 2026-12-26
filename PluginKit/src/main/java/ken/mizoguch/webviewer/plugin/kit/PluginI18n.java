@@ -179,7 +179,8 @@ public final class PluginI18n {
                 }
             }
         } catch (IOException ex) {
-            throw new IllegalStateException("Failed to load i18n bundle: " + resourcePath, ex);
+            System.err.println("Failed to load i18n bundle: " + resourcePath + " (" + ex.getMessage() + ")");
+            return Collections.emptyMap();
         }
         Map<String, String> map = new LinkedHashMap<>();
         for (String name : props.stringPropertyNames()) {

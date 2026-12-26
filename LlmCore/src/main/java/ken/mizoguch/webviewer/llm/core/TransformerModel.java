@@ -211,14 +211,13 @@ public final class TransformerModel {
 
         float[] nextBias = Arrays.copyOf(weights_[W_HEAD_BIAS], newVocabSize);
 
-        weights_[W_TOKEN] = nextToken;
-        weights_[W_HEAD] = nextHead;
-        weights_[W_HEAD_BIAS] = nextBias;
-        gradients_[W_TOKEN] = new float[nextToken.length];
-        gradients_[W_HEAD] = new float[nextHead.length];
-        gradients_[W_HEAD_BIAS] = new float[nextBias.length];
-
         synchronized (forwardLock_) {
+            weights_[W_TOKEN] = nextToken;
+            weights_[W_HEAD] = nextHead;
+            weights_[W_HEAD_BIAS] = nextBias;
+            gradients_[W_TOKEN] = new float[nextToken.length];
+            gradients_[W_HEAD] = new float[nextHead.length];
+            gradients_[W_HEAD_BIAS] = new float[nextBias.length];
             vocabulary_ = newVocabSize;
             config_.setVocabSize(newVocabSize);
             forwardStep_ = null;
@@ -227,11 +226,13 @@ public final class TransformerModel {
     }
 
     float[][] copyWeights() {
-        float[][] copy = new float[weights_.length][];
-        for (int i = 0; i < weights_.length; i++) {
-            copy[i] = weights_[i].clone();
+        synchronized (forwardLock_) {
+            float[][] copy = new float[weights_.length][];
+            for (int i = 0; i < weights_.length; i++) {
+                copy[i] = weights_[i].clone();
+            }
+            return copy;
         }
-        return copy;
     }
 
     void restoreWeights(int targetVocab, float[][] saved) {
@@ -704,10 +705,18 @@ public final class TransformerModel {
      * @return copy of logits over the vocabulary
      */
     public float[] step(int token, int position, KvCache cache) {
-        return Arrays.copyOf(step(token, position, cache, true), vocabulary_);
+        synchronized (forwardLock_) {
+            return Arrays.copyOf(stepLocked(token, position, cache, true), vocabulary_);
+        }
     }
 
     float[] step(int token, int position, KvCache cache, boolean computeLogits) {
+        synchronized (forwardLock_) {
+            return stepLocked(token, position, cache, computeLogits);
+        }
+    }
+
+    private float[] stepLocked(int token, int position, KvCache cache, boolean computeLogits) {
         if ((cache == null) || (cache.owner() != this)
                 || (cache.logits_.length != vocabulary_)) {
             throw new LlmCoreException(LlmCoreI18n.get("model.kvCache.mismatch"));

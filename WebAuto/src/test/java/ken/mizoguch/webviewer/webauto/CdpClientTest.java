@@ -594,4 +594,19 @@ class CdpClientTest {
             server_.close();
         }
     }
+
+    @Test
+    void resolveDownloadedFileRejectsPathTraversalFallbacks(@TempDir Path dir) {
+        Path norm = dir.toAbsolutePath().normalize();
+        for (String bad : List.of("../escape.txt", "/etc/passwd", "C:\\evil.txt", "sub/../../escape.txt", "..")) {
+            CdpBackend.DownloadEntry e1 = new CdpBackend.DownloadEntry(bad);
+            e1.suggestedFilename = bad;
+            Path resolved = CdpBackend.resolveDownloadedFile(norm, e1);
+            assertTrue(resolved.startsWith(norm), "Escaped dir for " + bad + ": " + resolved);
+            assertEquals(norm.resolve("download.bin"), resolved);
+        }
+        CdpBackend.DownloadEntry safeGuid = new CdpBackend.DownloadEntry("safe-id");
+        safeGuid.suggestedFilename = "../evil.txt";
+        assertEquals(norm.resolve("safe-id"), CdpBackend.resolveDownloadedFile(norm, safeGuid));
+    }
 }

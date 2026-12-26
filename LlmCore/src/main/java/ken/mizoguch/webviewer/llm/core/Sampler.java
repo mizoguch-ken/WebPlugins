@@ -224,7 +224,7 @@ public final class Sampler {
                 best = value;
             }
         }
-        return (identifier >= 0) ? identifier : 0;
+        return identifier;
     }
 
     private float[] applyRepetitionPenalty(float[] logits, int[] recentTokens, int recentLength) {

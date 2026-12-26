@@ -876,6 +876,7 @@ final class ExcelEngine {
         Charset charset = resolveCharset(OfficeJson.optString(opts, "charset", "UTF-8"));
         boolean bom = OfficeJson.optBoolean(opts, "bom", false);
         boolean eval = OfficeJson.optBoolean(opts, "evaluateFormulas", true);
+        boolean sanitizeFormulas = OfficeJson.optBoolean(opts, "sanitizeFormulas", false);
 
         return OfficeClassLoader.runIO(() -> {
             try (Workbook wb = openReadWorkbook(excelFile, password)) {
@@ -919,6 +920,9 @@ final class ExcelEngine {
                                     }
                                     Cell cell = (row != null) ? row.getCell(c) : null;
                                     String val = (cell != null) ? formatCellText(cell, formatter, evaluator) : "";
+                                    if (sanitizeFormulas && isCsvFormulaTrigger(val)) {
+                                        val = "'" + val;
+                                    }
                                     writer.write(escapeCsvField(val, delimiter));
                                 }
                                 writer.write("\r\n");
@@ -939,6 +943,15 @@ final class ExcelEngine {
                 return res;
             }
         });
+    }
+
+    private static boolean isCsvFormulaTrigger(String val) {
+        if ((val == null) || val.isEmpty()) {
+            return false;
+        }
+        char first = val.charAt(0);
+        return (first == '=') || (first == '+') || (first == '-') || (first == '@')
+                || (first == '\t') || (first == '\r');
     }
 
     JsonObject fromCsv(String csvPath, String xlsxPath, String sheetName, String optionsJson) throws IOException {

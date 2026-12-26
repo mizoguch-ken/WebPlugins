@@ -65,9 +65,59 @@ class SerialTest {
         assertFalse(Serial.isScriptFunction("onData\r\n"));
     }
 
+    private static ken.mizoguch.webviewer.plugin.WebViewerPlugin localHost() {
+        return new ken.mizoguch.webviewer.plugin.WebViewerPlugin() {
+            @Override
+            public void initialize(ken.mizoguch.webviewer.plugin.WebViewerPlugin webViewer) {
+            }
+
+            @Override
+            public String functionName() {
+                return "host";
+            }
+
+            @Override
+            public void state(javafx.concurrent.Worker.State state) {
+            }
+
+            @Override
+            public void close() {
+            }
+
+            @Override
+            public javafx.stage.Stage stage() {
+                return null;
+            }
+
+            @Override
+            public java.util.List<javafx.scene.image.Image> icons() {
+                return java.util.List.of();
+            }
+
+            @Override
+            public javafx.scene.web.WebEngine webEngine() {
+                return null;
+            }
+
+            @Override
+            public java.nio.file.Path webPath() {
+                return null;
+            }
+
+            @Override
+            public void writeStackTrace(String name, Throwable throwable) {
+            }
+
+            @Override
+            public void write(String name, String msg, boolean err) {
+            }
+        };
+    }
+
     @Test
     void closedPortOperationsAreSafeAndIdempotent() throws Exception {
         Serial serial = new Serial();
+        serial.initialize(localHost());
         try {
             assertFalse(serial.isOwned());
             assertFalse(serial.isOpen());
@@ -106,6 +156,7 @@ class SerialTest {
     @Test
     void charsetNewlineBinaryHexAndLineRoundTripsWork() throws Exception {
         Serial serial = new Serial();
+        serial.initialize(localHost());
         try {
             assertEquals("UTF-8", serial.getCharset());
             assertTrue(serial.setCharset("Shift_JIS"));
@@ -231,6 +282,7 @@ class SerialTest {
     @Test
     void multiInstanceSerialSupportsIndependentStreamsFacadesAndCleanup() throws Exception {
         Serial root = new Serial();
+        root.initialize(localHost());
         Serial.JsApi api = (Serial.JsApi) root.jsApi();
 
         try {
@@ -421,6 +473,29 @@ class SerialTest {
                 assertEquals(0, serial.available());
             } finally {
                 exec.shutdownNow();
+            }
+        } finally {
+            serial.close();
+        }
+    }
+
+    @Test
+    void remoteOriginIsBlockedUnlessOptedIn() throws Exception {
+        Serial serial = new Serial();
+        ByteArrayOutputStream tx = new ByteArrayOutputStream();
+        setField(serial, "outputStream_", tx);
+        try {
+            assertFalse(serial.open("COM1", 9600, 8, 1.0, "NONE"));
+            assertTrue(serial.lastError().contains("remote"));
+            assertFalse(serial.write("hi"));
+            assertEquals(0, tx.size());
+
+            System.setProperty(Serial.PROPERTY_ALLOW_REMOTE_ORIGIN, "true");
+            try {
+                assertTrue(serial.write("hi"));
+                assertEquals(2, tx.size());
+            } finally {
+                System.clearProperty(Serial.PROPERTY_ALLOW_REMOTE_ORIGIN);
             }
         } finally {
             serial.close();

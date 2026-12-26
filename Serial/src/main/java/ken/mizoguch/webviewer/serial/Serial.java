@@ -49,6 +49,7 @@ import ken.mizoguch.webviewer.plugin.kit.ScriptNotifier;
 public class Serial extends PluginSupport implements SerialPortEventListener {
 
     private static final String FUNCTION_NAME = "serial";
+    public static final String PROPERTY_ALLOW_REMOTE_ORIGIN = "decotofu.serial.allowRemoteOrigin";
     private static final PluginI18n.Bundle I18N = PluginI18n.bundle(Serial.class);
     private static final int MAX_BUFFER_SIZE = 65536;
     private static final char[] HEX_CHARS = "0123456789ABCDEF".toCharArray();
@@ -748,9 +749,20 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
      * @throws gnu.io.PortInUseException
      * @throws gnu.io.UnsupportedCommOperationException
      */
+    private boolean requireLocalOrigin() {
+        if (isLocalOrigin() || Boolean.getBoolean(PROPERTY_ALLOW_REMOTE_ORIGIN)) {
+            return true;
+        }
+        logError(I18N.get(this, "serial.origin.remoteBlocked"));
+        return false;
+    }
+
     public Boolean open(String name, int baud, int databits, double stopbits, String parity)
             throws TooManyListenersException, IOException, NoSuchPortException, PortInUseException,
             UnsupportedCommOperationException {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         synchronized (lifecycleLock_) {
             if (owner_) {
                 logError(I18N.get(this, "serial.alreadyOpen"));
@@ -1018,6 +1030,9 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
      * @throws java.io.IOException
      */
     public Boolean writeBytes(String jsonArray) throws IOException {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if ((outputStream_ == null) || (jsonArray == null)) {
             return false;
         }
@@ -1093,6 +1108,9 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
      * @throws java.io.IOException
      */
     public Boolean writeHex(String hex) throws IOException {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if ((outputStream_ == null) || (hex == null)) {
             return false;
         }
@@ -1225,6 +1243,9 @@ public class Serial extends PluginSupport implements SerialPortEventListener {
      * @throws java.io.IOException
      */
     public Boolean write(String text) throws IOException {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (text == null) {
             return false;
         }

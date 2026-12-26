@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -423,6 +424,48 @@ class RemoteTransportTest {
                 break;
             }
             length -= n;
+        }
+    }
+
+    @Test
+    @DisplayName("enforces loopback-only plaintext HTTP and blocks cloud metadata endpoints")
+    void enforcesHttpAndMetadataPolicy() {
+        assertDoesNotThrow(() -> RemoteConfig.parseAndMerge(null, "http://127.0.0.1:8080/v1"));
+        assertDoesNotThrow(() -> RemoteConfig.parseAndMerge(null,
+                "{\"baseUrl\":\"http://127.0.0.1:8080/v1\",\"apiKey\":\"local-key\"}"));
+        assertDoesNotThrow(() -> RemoteConfig.parseAndMerge(null, "http://localhost:11434/v1"));
+        assertDoesNotThrow(() -> RemoteConfig.parseAndMerge(null,
+                "{\"baseUrl\":\"http://localhost:11434/v1\",\"apiKey\":\"local-key\"}"));
+        assertDoesNotThrow(() -> RemoteConfig.parseAndMerge(null, "https://api.example.com/v1"));
+
+        assertThrows(LlmRemoteException.class,
+                () -> RemoteConfig.parseAndMerge(null, "http://api.example.com/v1"));
+        assertThrows(LlmRemoteException.class,
+                () -> RemoteConfig.parseAndMerge(null,
+                        "{\"baseUrl\":\"http://api.example.com/v1\",\"apiKey\":\"secret\"}"));
+
+        assertThrows(LlmRemoteException.class,
+                () -> RemoteConfig.parseAndMerge(null, "http://169.254.169.254/latest/meta-data"));
+        assertThrows(LlmRemoteException.class,
+                () -> RemoteConfig.parseAndMerge(null, "https://169.254.169.254/v1"));
+        assertThrows(LlmRemoteException.class,
+                () -> RemoteConfig.parseAndMerge(null, "http://metadata.google.internal/v1"));
+        assertThrows(LlmRemoteException.class,
+                () -> RemoteConfig.parseAndMerge(null, "http://100.100.100.200/v1"));
+
+        System.setProperty(RemoteConfig.PROPERTY_ALLOW_INSECURE_HTTP, "true");
+        try {
+            assertDoesNotThrow(() -> RemoteConfig.parseAndMerge(null, "http://api.example.com/v1"));
+            assertDoesNotThrow(() -> RemoteConfig.parseAndMerge(null,
+                    "{\"baseUrl\":\"http://api.example.com/v1\",\"apiKey\":\"secret\"}"));
+            assertThrows(LlmRemoteException.class,
+                    () -> RemoteConfig.parseAndMerge(null, "http://169.254.169.254/latest/meta-data"));
+            assertThrows(LlmRemoteException.class,
+                    () -> RemoteConfig.parseAndMerge(null, "http://metadata.google.internal/v1"));
+            assertThrows(LlmRemoteException.class,
+                    () -> RemoteConfig.parseAndMerge(null, "http://100.100.100.200/v1"));
+        } finally {
+            System.clearProperty(RemoteConfig.PROPERTY_ALLOW_INSECURE_HTTP);
         }
     }
 }

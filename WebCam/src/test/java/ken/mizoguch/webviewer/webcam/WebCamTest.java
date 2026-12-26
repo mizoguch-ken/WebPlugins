@@ -1148,4 +1148,17 @@ public class WebCamTest {
         runFx(() -> webCam_.close());
         assertFalse(webCam_.isOpened());
     }
+
+    @Test
+    @DisplayName("remote origin is blocked from opening camera unless opted in")
+    void remoteOriginBlockedUnlessOptedIn() throws Exception {
+        WebCam detached = new WebCam();
+        try {
+            assertFalse(detached.isLocalOrigin());
+            assertEquals(Boolean.FALSE, detached.open(UNUSABLE_DEVICE_NUMBER));
+            assertNotNull(detached.lastError());
+        } finally {
+            runFx(detached::close);
+        }
+    }
 }

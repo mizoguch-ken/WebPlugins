@@ -104,7 +104,7 @@ final class CdpBackend implements BrowserBackend {
         }
     }
 
-    private static final class DownloadEntry {
+    static final class DownloadEntry {
         final String guid;
         volatile String url = "";
         volatile String suggestedFilename = "";
@@ -1159,29 +1159,53 @@ final class CdpBackend implements BrowserBackend {
         return null;
     }
 
-    private static Path resolveDownloadedFile(Path dir, DownloadEntry entry) {
+    static Path resolveDownloadedFile(Path dir, DownloadEntry entry) {
+        Path normalizedDir = dir.toAbsolutePath().normalize();
         if ((entry.filePath != null) && !entry.filePath.isBlank()) {
             Path p = Path.of(entry.filePath);
-            if (p.isAbsolute() && p.normalize().startsWith(dir)) {
+            if (p.isAbsolute() && p.normalize().startsWith(normalizedDir)) {
                 return p.normalize();
             }
         }
-        if ((entry.suggestedFilename != null) && !entry.suggestedFilename.isBlank()) {
-            Path cand = dir.resolve(entry.suggestedFilename).normalize();
-            if (cand.startsWith(dir) && Files.exists(cand)) {
+        if (isSafeDownloadBasename(entry.suggestedFilename)) {
+            Path cand = normalizedDir.resolve(entry.suggestedFilename).normalize();
+            if (cand.startsWith(normalizedDir) && Files.exists(cand)) {
                 return cand;
             }
         }
-        if ((entry.guid != null) && !entry.guid.isBlank()) {
-            Path byGuid = dir.resolve(entry.guid).normalize();
-            if (byGuid.startsWith(dir) && Files.exists(byGuid)) {
+        if (isSafeDownloadBasename(entry.guid)) {
+            Path byGuid = normalizedDir.resolve(entry.guid).normalize();
+            if (byGuid.startsWith(normalizedDir) && Files.exists(byGuid)) {
                 return byGuid;
             }
         }
-        String fallbackName = ((entry.suggestedFilename != null) && !entry.suggestedFilename.isBlank())
-                ? entry.suggestedFilename
-                : entry.guid;
-        return dir.resolve(fallbackName).normalize();
+        String fallbackName = sanitizeDownloadBasename(entry.suggestedFilename);
+        if (fallbackName == null) {
+            fallbackName = sanitizeDownloadBasename(entry.guid);
+        }
+        if (fallbackName == null) {
+            fallbackName = "download.bin";
+        }
+        Path fallback = normalizedDir.resolve(fallbackName).normalize();
+        if (!fallback.startsWith(normalizedDir) || fallback.equals(normalizedDir)) {
+            return normalizedDir.resolve("download.bin");
+        }
+        return fallback;
+    }
+
+    private static boolean isSafeDownloadBasename(String name) {
+        if ((name == null) || name.isBlank() || ".".equals(name) || "..".equals(name)) {
+            return false;
+        }
+        return (name.indexOf('/') < 0) && (name.indexOf('\\') < 0)
+                && (name.indexOf(':') < 0) && (name.indexOf('\0') < 0);
+    }
+
+    private static String sanitizeDownloadBasename(String raw) {
+        if (isSafeDownloadBasename(raw)) {
+            return raw.trim();
+        }
+        return null;
     }
 
     @Override

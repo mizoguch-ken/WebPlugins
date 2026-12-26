@@ -241,25 +241,45 @@ public final class GCodeParser {
             }
             Matcher assignM = ASSIGN_PATTERN.matcher(remainder);
             if (assignM.matches()) {
-                int varNum = Integer.parseInt(assignM.group(1));
+                int varNum;
+                try {
+                    varNum = Integer.parseInt(assignM.group(1));
+                } catch (NumberFormatException ex) {
+                    return errorBlock(lineNumber, safeRaw, "Invalid variable number '#" + assignM.group(1) + "'");
+                }
                 return new ParsedBlock(lineNumber, safeRaw, blockDeleted, blockSkipLevel, programNumber, nNumber, comment,
                         ControlKind.ASSIGNMENT, varNum, null, assignM.group(2).trim(), null, -1, -1, List.of(), null);
             }
             Matcher ifM = IF_GOTO_PATTERN.matcher(remainder);
             if (ifM.matches()) {
-                int target = Integer.parseInt(ifM.group(2));
+                int target;
+                try {
+                    target = Integer.parseInt(ifM.group(2));
+                } catch (NumberFormatException ex) {
+                    return errorBlock(lineNumber, safeRaw, "Invalid GOTO target 'N" + ifM.group(2) + "'");
+                }
                 return new ParsedBlock(lineNumber, safeRaw, blockDeleted, blockSkipLevel, programNumber, nNumber, comment,
                         ControlKind.IF_GOTO, -1, null, null, ifM.group(1).trim(), target, -1, List.of(), null);
             }
             Matcher whileM = WHILE_DO_PATTERN.matcher(remainder);
             if (whileM.matches()) {
-                int level = Integer.parseInt(whileM.group(2));
+                int level;
+                try {
+                    level = Integer.parseInt(whileM.group(2));
+                } catch (NumberFormatException ex) {
+                    return errorBlock(lineNumber, safeRaw, "Invalid DO level '" + whileM.group(2) + "'");
+                }
                 return new ParsedBlock(lineNumber, safeRaw, blockDeleted, blockSkipLevel, programNumber, nNumber, comment,
                         ControlKind.WHILE_DO, -1, null, null, whileM.group(1).trim(), -1, level, List.of(), null);
             }
             Matcher endM = END_DO_PATTERN.matcher(remainder);
             if (endM.matches()) {
-                int level = Integer.parseInt(endM.group(1));
+                int level;
+                try {
+                    level = Integer.parseInt(endM.group(1));
+                } catch (NumberFormatException ex) {
+                    return errorBlock(lineNumber, safeRaw, "Invalid END level '" + endM.group(1) + "'");
+                }
                 return new ParsedBlock(lineNumber, safeRaw, blockDeleted, blockSkipLevel, programNumber, nNumber, comment,
                         ControlKind.END_DO, -1, null, null, null, -1, level, List.of(), null);
             }
@@ -545,15 +565,25 @@ public final class GCodeParser {
         return toNum(evaluateExpressionOrNull(expr, state));
     }
 
+    private static final int MAX_EXPR_DEPTH = 64;
+
     private static final class ExprParser {
 
         final String src;
         final MachineState state;
         int pos = 0;
+        int depth = 0;
 
         ExprParser(String src, MachineState state) {
             this.src = src;
             this.state = state;
+        }
+
+        private void enterDepth() {
+            depth++;
+            if (depth > MAX_EXPR_DEPTH) {
+                throw new IllegalArgumentException("Macro expression nesting exceeds maximum (" + MAX_EXPR_DEPTH + ")");
+            }
         }
 
         void skipSpaces() {
@@ -563,6 +593,15 @@ public final class GCodeParser {
         }
 
         Double parseExpressionNullable() {
+            enterDepth();
+            try {
+                return parseExpressionNullableInner();
+            } finally {
+                depth--;
+            }
+        }
+
+        private Double parseExpressionNullableInner() {
             Double left = parseTermNullable();
             boolean combined = false;
             double acc = 0.0d;
@@ -627,6 +666,15 @@ public final class GCodeParser {
         }
 
         Double parseFactorNullable() {
+            enterDepth();
+            try {
+                return parseFactorNullableInner();
+            } finally {
+                depth--;
+            }
+        }
+
+        private Double parseFactorNullableInner() {
             skipSpaces();
             if (pos >= src.length()) {
                 throw new IllegalArgumentException("Unexpected end of macro expression");
@@ -670,7 +718,13 @@ public final class GCodeParser {
                 if (pos == start) {
                     throw new IllegalArgumentException("Invalid variable reference '#'");
                 }
-                int id = Integer.parseInt(src.substring(start, pos));
+                String idStr = src.substring(start, pos);
+                int id;
+                try {
+                    id = Integer.parseInt(idStr);
+                } catch (NumberFormatException ex) {
+                    throw new IllegalArgumentException("Variable number out of range: #" + idStr, ex);
+                }
                 return readVariableOrNull(id, state);
             }
             if (Character.isLetter(c)) {
@@ -716,7 +770,17 @@ public final class GCodeParser {
             if (pos == start) {
                 throw new IllegalArgumentException("Unexpected character '" + c + "' in expression");
             }
-            return Double.parseDouble(src.substring(start, pos));
+            String numStr = src.substring(start, pos);
+            double parsed;
+            try {
+                parsed = Double.parseDouble(numStr);
+            } catch (NumberFormatException ex) {
+                throw new IllegalArgumentException("Invalid numeric literal: " + numStr, ex);
+            }
+            if (!Double.isFinite(parsed)) {
+                throw new IllegalArgumentException("Non-finite numeric literal: " + numStr);
+            }
+            return parsed;
         }
 
         private static double evalFunc(String fn, double a, double b) {

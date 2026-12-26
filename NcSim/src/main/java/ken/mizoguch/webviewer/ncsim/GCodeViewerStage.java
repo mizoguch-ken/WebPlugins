@@ -4969,7 +4969,7 @@ final class GCodeViewerStage {
         }
         try {
             JsonObject snap = settingsManager_.exportSettingsJson();
-            Files.writeString(chosen.toPath(), settingsManager_.exportSettingsString(), StandardCharsets.UTF_8);
+            NcSim.atomicWriteString(chosen.toPath(), settingsManager_.exportSettingsString());
             settingsManager_.markSaved(snap);
             editorNotice_ = I18N.get(loc, "gcode.viewer.settings.status.saved", chosen.getName());
             updateEditorStatusLabel(loc);
@@ -5024,7 +5024,7 @@ final class GCodeViewerStage {
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            Files.writeString(defPath, settingsManager_.exportSettingsString(), StandardCharsets.UTF_8);
+            NcSim.atomicWriteString(defPath, settingsManager_.exportSettingsString());
             settingsManager_.markSaved(snap);
             editorNotice_ = I18N.get(loc, "gcode.viewer.settings.status.saved",
                     NcSettingsManager.DEFAULT_SETTINGS_FILENAME);

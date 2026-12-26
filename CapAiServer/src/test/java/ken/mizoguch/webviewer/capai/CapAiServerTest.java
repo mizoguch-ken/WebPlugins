@@ -840,4 +840,17 @@ public class CapAiServerTest {
         assertEquals("N\r", server.handleFrame("10.0.0.9", "AKATTBAD".getBytes(StandardCharsets.US_ASCII)));
         assertEquals("O\r", server.handleFrame("10.0.0.9", "AKATTBAD".getBytes(StandardCharsets.US_ASCII)));
     }
+
+    @Test
+    @DisplayName("remote origin is blocked from opening LinkBox server unless opted in")
+    public void testRemoteOriginBlockedUnlessOptedIn() {
+        CapAiServer detached = new CapAiServer();
+        try {
+            assertFalse(detached.isLocalOrigin());
+            assertEquals(Boolean.FALSE, detached.openLinkBoxServer());
+            assertNotNull(detached.lastError());
+        } finally {
+            detached.close();
+        }
+    }
 }

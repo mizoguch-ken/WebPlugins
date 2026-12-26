@@ -3,6 +3,7 @@ package ken.mizoguch.webviewer.office;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.gson.JsonArray;
@@ -288,6 +289,39 @@ class MacroEngineTest {
         } finally {
             office.close();
         }
+    }
+
+    @Test
+    void stripVbaFromZipRejectsDuplicateAndOversizedEntries() throws Exception {
+        Path bigZip = tempDir.resolve("big.xlsm");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(bigZip))) {
+            zos.putNextEntry(new ZipEntry("data.xml"));
+            zos.write(new byte[4096]);
+            zos.closeEntry();
+        }
+        assertThrows(IOException.class,
+                () -> MacroEngine.stripVbaFromZip(bigZip, "xlsx", 10, 1024, 100_000));
+        assertThrows(IOException.class,
+                () -> MacroEngine.stripVbaFromZip(bigZip, "xlsx", 10, 10_000, 1024));
+        assertThrows(IOException.class,
+                () -> MacroEngine.stripVbaFromZip(bigZip, "xlsx", 0, 10_000, 100_000));
+    }
+
+    @Test
+    void runProcessWithTimeoutTerminatesHangingProcessWithOpenStdout() throws Exception {
+        ProcessBuilder pb = MacroComBridge.isWindows()
+                ? new ProcessBuilder("powershell.exe", "-NoProfile", "-Command",
+                        "Write-Output 'started'; Start-Sleep -Seconds 30")
+                : new ProcessBuilder("sh", "-c", "echo started; sleep 30");
+        pb.redirectErrorStream(true);
+        Process proc = pb.start();
+        long startNanos = System.nanoTime();
+        IOException ex = assertThrows(IOException.class,
+                () -> MacroComBridge.runProcessWithTimeout(proc, 400L, 4096));
+        long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+        assertNotNull(ex.getMessage());
+        assertFalse(proc.isAlive());
+        assertTrue(elapsedMs < 10_000L, "Process timeout took too long: " + elapsedMs + "ms");
     }
 
     private static void restoreProp(String key, String previous) {

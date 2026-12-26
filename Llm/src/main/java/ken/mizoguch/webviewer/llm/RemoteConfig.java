@@ -3,16 +3,19 @@ package ken.mizoguch.webviewer.llm;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import java.net.InetAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Immutable configuration snapshot for a remote OpenAI, Azure OpenAI, or Anthropic endpoint.
@@ -64,6 +67,8 @@ record RemoteConfig(
         }
     }
 
+    public static final String PROPERTY_ALLOW_INSECURE_HTTP = "decotofu.llm.allowInsecureHttp";
+
     static final int DEFAULT_TIMEOUT_SECONDS = 120;
     static final int MAX_TIMEOUT_SECONDS = 3600;
     static final int DEFAULT_CONNECT_TIMEOUT_SECONDS = 20;
@@ -73,6 +78,16 @@ record RemoteConfig(
     static final int MAX_HEADERS = 32;
     static final int MAX_QUERY_PARAMS = 32;
     static final int MAX_VALUE_LENGTH = 8192;
+
+    private static final Pattern IPV4_PATTERN = Pattern.compile("^\\d{1,3}(\\.\\d{1,3}){3}$");
+    private static final Set<String> METADATA_HOSTS = Set.of(
+            "metadata.google.internal",
+            "metadata.goog",
+            "metadata",
+            "169.254.169.254",
+            "169.254.170.2",
+            "100.100.100.200",
+            "fd00:ec2::254");
 
     private static final Set<String> RESTRICTED_HEADERS = Set.of(
             "connection",
@@ -311,6 +326,68 @@ record RemoteConfig(
     private record ParsedUrl(URI baseUri, Map<String, String> queryParams) {
     }
 
+    private static String normalizeHost(String rawHost) {
+        String host = rawHost.trim().toLowerCase(Locale.ROOT);
+        if (host.startsWith("[") && host.endsWith("]")) {
+            host = host.substring(1, host.length() - 1);
+        }
+        while (host.endsWith(".")) {
+            host = host.substring(0, host.length() - 1);
+        }
+        return host;
+    }
+
+    private static boolean isMetadataOrLinkLocalHost(String host) {
+        if (host.isEmpty()) {
+            return true;
+        }
+        if (METADATA_HOSTS.contains(host) || host.startsWith("169.254.")) {
+            return true;
+        }
+        try {
+            InetAddress[] addrs = InetAddress.getAllByName(host);
+            for (InetAddress addr : addrs) {
+                if (addr.isLinkLocalAddress()
+                        || METADATA_HOSTS.contains(addr.getHostAddress().toLowerCase(Locale.ROOT))) {
+                    return true;
+                }
+            }
+        } catch (UnknownHostException ignored) {
+            // Do not reject synthetic test hostnames that cannot be resolved offline.
+        }
+        return false;
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        if ("localhost".equals(host)) {
+            return true;
+        }
+        if (IPV4_PATTERN.matcher(host).matches() || host.contains(":")) {
+            try {
+                return InetAddress.getByName(host).isLoopbackAddress();
+            } catch (UnknownHostException ex) {
+                return false;
+            }
+        }
+        if (host.endsWith(".localhost")) {
+            try {
+                InetAddress[] addrs = InetAddress.getAllByName(host);
+                if (addrs.length == 0) {
+                    return false;
+                }
+                for (InetAddress addr : addrs) {
+                    if (!addr.isLoopbackAddress()) {
+                        return false;
+                    }
+                }
+                return true;
+            } catch (UnknownHostException ex) {
+                return false;
+            }
+        }
+        return false;
+    }
+
     private static ParsedUrl parseUrlAndQuery(String rawUrl) {
         String trimmed = rawUrl.trim();
         if (trimmed.isEmpty()) {
@@ -328,6 +405,14 @@ record RemoteConfig(
         }
         if ((uri.getHost() == null) || uri.getHost().isEmpty()) {
             throw LlmRemoteException.config(LlmI18n.get("llm.remoteCfg.baseUrlHost", trimmed));
+        }
+        String host = normalizeHost(uri.getHost());
+        if (isMetadataOrLinkLocalHost(host)) {
+            throw LlmRemoteException.config(LlmI18n.get("llm.remoteCfg.metadataHostBlocked", host));
+        }
+        if ("http".equals(scheme) && !isLoopbackHost(host)
+                && !Boolean.getBoolean(PROPERTY_ALLOW_INSECURE_HTTP)) {
+            throw LlmRemoteException.config(LlmI18n.get("llm.remoteCfg.insecureHttpBlocked", trimmed));
         }
         if ((uri.getRawUserInfo() != null) || (uri.getRawFragment() != null)) {
             throw LlmRemoteException.config(LlmI18n.get("llm.remoteCfg.baseUrlUserinfoOrFragment"));

@@ -31,6 +31,7 @@ import ken.mizoguch.webviewer.plugin.kit.ScriptValue;
 public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkBoxClientListener {
 
     private static final int RESPONSE_SCRIPT_MAX_LENGTH = 65536;
+    public static final String PROPERTY_ALLOW_REMOTE_ORIGIN = "decotofu.capai.allowRemoteOrigin";
     private static final PluginI18n.Bundle I18N = PluginI18n.bundle(LinkBoxClientPlugin.class);
 
     private final LinkBoxClient linkBoxClient_;
@@ -242,7 +243,18 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
         return true;
     }
 
+    private boolean requireLocalOrigin() {
+        if (isLocalOrigin() || Boolean.getBoolean(PROPERTY_ALLOW_REMOTE_ORIGIN)) {
+            return true;
+        }
+        logError(I18N.get(this, "capai.origin.remoteBlocked"));
+        return false;
+    }
+
     public Boolean openLinkBoxClient() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             syncClientListener();
             return linkBoxClient_.start();
@@ -263,6 +275,9 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     }
 
     public Boolean reconnect(boolean resetPorts) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         syncClientListener();
         return linkBoxClient_.reconnect(resetPorts);
     }
@@ -310,16 +325,25 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     // -------------------------------------------------------------------------
 
     public Boolean portClose() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         syncClientListener();
         return linkBoxClient_.cmdPortClose();
     }
 
     public Boolean portClose(int port) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         syncClientListener();
         return linkBoxClient_.cmdPortClose(port);
     }
 
     public Boolean getPortInfo(int port) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         syncClientListener();
         return linkBoxClient_.cmdGetPortInfo(port);
     }
@@ -329,47 +353,80 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     // -------------------------------------------------------------------------
 
     public Boolean initialConfig(boolean zeroRetry, boolean autoOffBatchDisplay) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning()
                 ? linkBoxClient_.cmdInitialConfig(zeroRetry, autoOffBatchDisplay) : null;
     }
 
     public Boolean initAK() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdInitAK() : null;
     }
 
     public Boolean forceInitAK() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdForceInitAK() : null;
     }
 
     public Boolean mnt() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdMnt() : null;
     }
 
     public Boolean mnt(int ch) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdMnt(ch) : null;
     }
 
     public Boolean mnt(String ch, boolean on) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdMnt(ch, on) : null;
     }
 
     public Boolean chkAK(int unit) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdChkAK(unit) : null;
     }
 
     public Boolean forceChkAK(int unit) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdForceChkAK(unit) : null;
     }
 
     public Boolean addrAK(int unit) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdAddrAK(unit) : null;
     }
 
     public Boolean setAutoATT() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdSetAutoATT() : null;
     }
 
     public Boolean clearAutoATT() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdClearAutoATT() : null;
     }
 
@@ -378,11 +435,17 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     // -------------------------------------------------------------------------
 
     public Boolean set1AK(String addr, int normalByte, int ansByte, int keyByte, int speedByte, int canByte) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning()
                 ? linkBoxClient_.cmdSet1AK(addr, normalByte, ansByte, keyByte, speedByte, canByte) : null;
     }
 
     public Boolean set2AK1(String addr, String dir, String led, String seg, String buz) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -392,6 +455,9 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     }
 
     public Boolean set2AK2(String addr, String dir, String led, String seg, String buz) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -401,6 +467,9 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     }
 
     public Boolean set2AK3(String addr, String dir, String led, String seg, String buz) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -410,15 +479,24 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     }
 
     public Boolean set2AK4(String addr, int canRedisplay, int canKey, int ansKey) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning()
                 ? linkBoxClient_.cmdSet2AK4(addr, canRedisplay, canKey, ansKey) : null;
     }
 
     public Boolean set2AK7(String addr, String view) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdSet2AK7(addr, view) : null;
     }
 
     public Boolean set2AK9(String addr, String ledPattern) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdSet2AK9(addr, ledPattern) : null;
     }
 
@@ -427,6 +505,9 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
             String ansDir, String ansLed, String ansSeg, String ansBuz,
             String canDir, String canLed, String canSeg, String canBuz,
             int canRedisplay, int canKey, int ansKey) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -441,6 +522,9 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     }
 
     public Boolean setAm1(String addr, String dir, String led, String seg, String buz) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -450,6 +534,9 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     }
 
     public Boolean setAm2(String addr, String dir, String led, String seg, String buz) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -459,6 +546,9 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     }
 
     public Boolean setAm3(String addr, String dir, String led, String seg, String buz) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -468,15 +558,24 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     }
 
     public Boolean setAm4(String addr, int canRedisplay, int canKey, int ansKey) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning()
                 ? linkBoxClient_.cmdSetAm4(addr, canRedisplay, canKey, ansKey) : null;
     }
 
     public Boolean setAm7(String addr, String view) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdSetAm7(addr, view) : null;
     }
 
     public Boolean setAm9(String addr, String ledPattern) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdSetAm9(addr, ledPattern) : null;
     }
 
@@ -485,6 +584,9 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     // -------------------------------------------------------------------------
 
     public Boolean lightAK(int accNum, String jsonElement) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -497,6 +599,9 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     }
 
     public Boolean forceLightAK(int accNum, String jsonElement) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -512,6 +617,9 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
             String normalDirection, String normalLed, String normalSeg, String normalBuz,
             String answerDirection, String answerLed, String answerSeg, String answerBuz,
             String jsonElement) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -534,6 +642,9 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
             String normalDirection, String normalLed, String normalSeg, String normalBuz,
             String answerDirection, String answerLed, String answerSeg, String answerBuz,
             String jsonElement) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -553,14 +664,23 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     }
 
     public Boolean demoAK(int unit, String view) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdDemoAK(unit, view) : null;
     }
 
     public Boolean demoAK(String addr, String view) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdDemoAK(addr, view) : null;
     }
 
     public Boolean clearAK(String jsonElement) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -572,6 +692,9 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     }
 
     public Boolean clearAKByAcc(int accNum) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdClearAKByAcc(accNum) : null;
     }
 
@@ -580,10 +703,16 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     // -------------------------------------------------------------------------
 
     public Boolean bd(String addr, String text) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdBD(addr, text) : null;
     }
 
     public Boolean bdRaw(String addr, String hexBytes) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -595,30 +724,51 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     }
 
     public Boolean lightAN(String addr, String text) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdLightAN(addr, text) : null;
     }
 
     public Boolean bayLamp(String addr, boolean on) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdBayLamp(addr, on) : null;
     }
 
     public Boolean dt(int unit) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdDT(unit) : null;
     }
 
     public Boolean openIF(String addr) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdOpenIF(addr) : null;
     }
 
     public Boolean closeIF(String addr) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdCloseIF(addr) : null;
     }
 
     public Boolean watchIF(String addr, int interval) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdWatchIF(addr, interval) : null;
     }
 
     public Boolean initIF(String addr, String hexData) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdInitIF(addr, hexData) : null;
     }
 
@@ -627,18 +777,30 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     // -------------------------------------------------------------------------
 
     public Boolean getAK() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetAK() : null;
     }
 
     public Boolean getAK(int unit) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetAK(unit) : null;
     }
 
     public Boolean getAKByAcc(int accNum) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetAKByAcc(accNum) : null;
     }
 
     public Boolean startDev(String jsonElement) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -663,18 +825,30 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     }
 
     public Boolean getDev() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetDev() : null;
     }
 
     public Boolean getDev2() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetDev2() : null;
     }
 
     public Boolean getNum() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetNum() : null;
     }
 
     public Boolean getNum(String ch) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetNum(ch) : null;
     }
 
@@ -683,10 +857,16 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     // -------------------------------------------------------------------------
 
     public Boolean lock(int unit) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdLock(unit) : null;
     }
 
     public Boolean lockAddresses(String jsonElement) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -695,10 +875,16 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     }
 
     public Boolean unLock(int unit) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdUnLock(unit) : null;
     }
 
     public Boolean unLockAddresses(String jsonElement) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -707,10 +893,16 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     }
 
     public Boolean getLock(int unit) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetLock(unit) : null;
     }
 
     public Boolean getLockAddresses(String jsonElement) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -719,10 +911,16 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     }
 
     public Boolean clearLock(int unit) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdClearLock(unit) : null;
     }
 
     public Boolean clearLockAddresses(String jsonElement) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -735,46 +933,79 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     // -------------------------------------------------------------------------
 
     public Boolean getErrorCode() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetErrCode() : null;
     }
 
     public Boolean clearErrorCode() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdClearErrCode() : null;
     }
 
     public Boolean logControl(boolean enable) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdLogControl(enable) : null;
     }
 
     public Boolean getDate() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetDate() : null;
     }
 
     public Boolean setDate(int year, int month, int day) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdSetDate(year, month, day) : null;
     }
 
     public Boolean getTime() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdGetTime() : null;
     }
 
     public Boolean setTime(int hour, int minute, int second) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdSetTime(hour, minute, second) : null;
     }
 
     public Boolean syncDateTime() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdSyncDateTime() : null;
     }
 
     public Boolean setIPAddr(String address, String mask, String gateway) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdSetIPAddr(address, mask, gateway) : null;
     }
 
     public Boolean resetIPAddr() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdResetIPAddr() : null;
     }
 
     public Boolean setHostAddr(String jsonElement) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         if (!linkBoxClient_.isRunning()) {
             return null;
         }
@@ -796,14 +1027,23 @@ public abstract class LinkBoxClientPlugin extends PluginSupport implements LinkB
     }
 
     public Boolean resetHostAddr() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdResetHostAddr() : null;
     }
 
     public Boolean reboot() {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdReboot() : null;
     }
 
     public Boolean sendRawCommand(String command, String frame) {
+        if (!requireLocalOrigin()) {
+            return false;
+        }
         return linkBoxClient_.isRunning() ? linkBoxClient_.cmdRaw(command, frame) : null;
     }
 
